@@ -15,7 +15,7 @@
  */
 
 import type { IAccessor } from '@univerjs/core';
-import type { IMenuButtonItem, IMenuItem, MenuSchemaType } from '@univerjs/ui';
+import type { IMenuButtonItem, IMenuItem, IRibbonGridLayout, MenuSchemaType } from '@univerjs/ui';
 import { CommandType, generateRandomId, ICommandService, Inject, Injector } from '@univerjs/core';
 import { FBase } from '@univerjs/core/facade';
 import { IMenuManagerService, MenuItemType, MenuManagerPosition, RibbonPosition, RibbonStartGroup } from '@univerjs/ui';
@@ -49,6 +49,8 @@ export interface IFacadeMenuItem {
      * The order of the menu item in the submenu.
      */
     order?: number;
+    /** Placement within a ribbon group when ribbonType is 'grid'. */
+    gridLayout?: IRibbonGridLayout;
 }
 
 /**
@@ -75,6 +77,8 @@ export interface IFacadeSubmenuItem {
      * The order of the menu item in the submenu.
      */
     order?: number;
+    /** Placement within a ribbon group when ribbonType is 'grid'. */
+    gridLayout?: IRibbonGridLayout;
 }
 
 /**
@@ -120,8 +124,7 @@ abstract class FMenuBase extends FBase {
         const paths = typeof path === 'string' ? path.split('|') : path;
         const len = paths.length;
 
-        // eslint-disable-next-line ts/no-explicit-any
-        const menuConfig: Record<string, any> = {};
+        const menuConfig: Record<string, MenuSchemaType> = {};
         let obj = menuConfig;
 
         const schema = this.__getSchema();
@@ -131,7 +134,7 @@ abstract class FMenuBase extends FBase {
             } else {
                 obj[p] = {};
             }
-            obj = obj[p];
+            obj = obj[p] as Record<string, MenuSchemaType>;
         });
 
         this._menuManagerService.mergeMenu(menuConfig);
@@ -150,13 +153,23 @@ abstract class FMenuBase extends FBase {
  * @hideconstructor
  */
 export class FMenu extends FMenuBase {
+    /**
+     * Built-in group identifiers for placing items on the Start ribbon tab.
+     */
     static RibbonStartGroup = RibbonStartGroup;
+    /**
+     * Built-in ribbon tab identifiers for menu placement.
+     */
     static RibbonPosition = RibbonPosition;
+    /**
+     * Top-level menu placement identifiers for the ribbon and context menu.
+     */
     static MenuManagerPosition = MenuManagerPosition;
 
     private _commandToRegister = new Map<string, (accessor: IAccessor) => void>();
     private _buildingSchema: {
         order?: number;
+        gridLayout?: IRibbonGridLayout;
         menuItemFactory?: (accessor: IAccessor) => IMenuItem;
     };
 
@@ -174,24 +187,28 @@ export class FMenu extends FMenuBase {
         }
 
         this._buildingSchema = {
-            // eslint-disable-next-line ts/explicit-function-return-type
-            menuItemFactory: () => ({
+            menuItemFactory: (): IMenuButtonItem => ({
                 id: _item.id,
                 type: MenuItemType.BUTTON, // we only support button for now
                 icon: _item.icon,
                 title: _item.title,
                 tooltip: _item.tooltip,
                 commandId,
-            } as IMenuButtonItem),
+            }),
         };
 
         if (typeof _item.order !== 'undefined') {
             this._buildingSchema.order = _item.order;
         }
+
+        if (_item.gridLayout) {
+            this._buildingSchema.gridLayout = _item.gridLayout;
+        }
     }
 
     /**
      * @ignore
+     * @returns The generated menu schema.
      */
     __getSchema(): { [key: string]: MenuSchemaType } {
         this._commandToRegister.forEach((command, id) => {
@@ -223,6 +240,7 @@ export class FSubmenu extends FMenuBase {
 
     private _buildingSchema: {
         order?: number;
+        gridLayout?: IRibbonGridLayout;
         menuItemFactory?: (accessor: IAccessor) => IMenuItem;
     };
 
@@ -234,8 +252,7 @@ export class FSubmenu extends FMenuBase {
         super();
 
         this._buildingSchema = {
-            // eslint-disable-next-line ts/explicit-function-return-type
-            menuItemFactory: () => ({
+            menuItemFactory: (): IMenuItem => ({
                 id: _item.id,
                 type: MenuItemType.SUBITEMS,
                 icon: _item.icon,
@@ -246,6 +263,10 @@ export class FSubmenu extends FMenuBase {
 
         if (typeof _item.order !== 'undefined') {
             this._buildingSchema.order = _item.order;
+        }
+
+        if (_item.gridLayout) {
+            this._buildingSchema.gridLayout = _item.gridLayout;
         }
     }
 
@@ -326,6 +347,7 @@ export class FSubmenu extends FMenuBase {
 
     /**
      * @ignore
+     * @returns The generated submenu schema.
      */
     __getSchema(): { [key: string]: MenuSchemaType } {
         const schema: { [key: string]: MenuSchemaType } = {};

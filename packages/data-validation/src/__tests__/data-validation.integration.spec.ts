@@ -26,7 +26,11 @@ import {
     UniverInstanceType,
 } from '@univerjs/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AddDataValidationMutation, RemoveDataValidationMutation, UpdateDataValidationMutation } from '../commands/mutations/data-validation.mutation';
+import {
+    AddDataValidationMutation,
+    RemoveDataValidationMutation,
+    UpdateDataValidationMutation,
+} from '../commands/mutations/data-validation.mutation';
 import { DataValidationResourceController } from '../controllers/dv-resource.controller';
 import { DataValidationModel } from '../models/data-validation-model';
 import { UpdateRuleType } from '../types/enum/update-rule-type';
@@ -218,6 +222,21 @@ describe('data validation integration', () => {
         expect(changes.every((change) => change.source === 'command')).toBe(true);
 
         sub.unsubscribe();
+    });
+
+    it('keeps saved resources unchanged after reading rules from an unconfigured sheet', async () => {
+        await commandService.executeCommand(AddDataValidationMutation.id, {
+            unitId: 'unit-1',
+            subUnitId: 'sheet-1',
+            rule: createRule('sheet-1-rule'),
+        });
+        const before = resourceLoaderService.saveUnit('unit-1')?.resources;
+        expect(dataValidationModel.getRules('unit-1', 'sheet-2')).toEqual([]);
+        expect(resourceLoaderService.saveUnit('unit-1')?.resources).toEqual(before);
+        resourceManagerService.unloadResources('unit-1', UniverInstanceType.UNIVER_SHEET);
+        resourceManagerService.loadResources('unit-1', before);
+        expect(dataValidationModel.getRules('unit-1', 'sheet-2')).toEqual([]);
+        expect(resourceLoaderService.saveUnit('unit-1')?.resources).toEqual(before);
     });
 
     it('serializes, unloads, and loads rule resources through the resource manager', async () => {

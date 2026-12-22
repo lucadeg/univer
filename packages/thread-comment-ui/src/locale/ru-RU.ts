@@ -17,11 +17,11 @@
 import type enUS from './en-US';
 
 const locale: typeof enUS = {
-    threadCommentUI: {
+    'thread-comment-ui': {
+        mobile: { back: 'Назад' },
         panel: {
             title: 'Управление комментариями',
             empty: 'Комментариев пока нет',
-            filterEmpty: 'Нет совпадений',
             reset: 'Сбросить фильтр',
             addComment: 'Добавить комментарий',
             solved: 'Решено',
@@ -29,12 +29,21 @@ const locale: typeof enUS = {
         editor: {
             placeholder: 'Отметьте пользователей через @',
             reply: 'Добавить комментарий',
+            cancelReply: 'Отменить ответ на комментарий',
             cancel: 'Отмена',
             save: 'Сохранить',
+            saveUnconfirmed: 'Не удалось подтвердить сохранение. Черновик остался здесь. Автоматического повтора не будет. Проверьте обсуждение перед повторной попыткой.',
         },
         item: {
+            reply: 'Ответить',
+            showOriginal: 'Показать исходный комментарий',
+            backToReply: 'Вернуться к ответу',
+            deletedComment: 'Удалённый комментарий',
+            markResolved: 'Отметить как решённое',
+            markUnresolved: 'Отметить как нерешённое',
             edit: 'Редактировать',
             delete: 'Удалить',
+            more: 'Больше',
         },
         filter: {
             sheet: {

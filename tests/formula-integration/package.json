@@ -7,26 +7,19 @@
         "test": "vitest run",
         "test:watch": "vitest",
         "coverage": "vitest run --coverage",
-        "typecheck": "tsc --noEmit"
+        "typecheck": "tsrs --noEmit"
     },
     "dependencies": {
         "@univerjs/core": "workspace:*",
-        "@univerjs/data-validation": "workspace:*",
-        "@univerjs/docs": "workspace:*",
         "@univerjs/engine-formula": "workspace:*",
-        "@univerjs/mockdata": "workspace:*",
-        "@univerjs/rpc": "workspace:*",
         "@univerjs/sheets": "workspace:*",
-        "@univerjs/sheets-conditional-formatting": "workspace:*",
-        "@univerjs/sheets-data-validation": "workspace:*",
         "@univerjs/sheets-filter": "workspace:*",
-        "@univerjs/sheets-formula": "workspace:*",
-        "@univerjs/sheets-numfmt": "workspace:*",
-        "univer-examples": "workspace:*"
+        "@univerjs/sheets-formula": "workspace:*"
     },
     "devDependencies": {
         "@univerjs-infra/shared": "workspace:*",
-        "typescript": "^6.0.3",
-        "vitest": "^4.1.5"
+        "@univerjs/sheets-numfmt": "workspace:*",
+        "tsrs": "7.1.0-rc.3",
+        "vitest": "^5.1.2"
     }
 }

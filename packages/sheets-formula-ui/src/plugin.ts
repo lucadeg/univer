@@ -16,35 +16,52 @@
 
 import type { Dependency } from '@univerjs/core';
 import type { IUniverSheetsFormulaUIConfig } from './config/config';
-import { DependentOn, IConfigService, Inject, Injector, merge, Plugin, registerDependencies, touchDependencies, UniverInstanceType } from '@univerjs/core';
-import { IRenderManagerService } from '@univerjs/engine-render';
+import {
+    DependentOn,
+    IConfigService,
+    Inject,
+    Injector,
+    merge,
+    Plugin,
+    registerDependencies,
+    touchDependencies,
+    UniverInstanceType,
+} from '@univerjs/core';
+import { UniverFormulaEnginePlugin } from '@univerjs/engine-formula';
+import { IRenderManagerService, UniverRenderEnginePlugin } from '@univerjs/engine-render';
+import { UniverSheetsPlugin } from '@univerjs/sheets';
 import { UniverSheetsFormulaPlugin } from '@univerjs/sheets-formula';
-import { EMBEDDING_FORMULA_EDITOR_COMPONENT_KEY, RANGE_SELECTOR_COMPONENT_KEY } from '@univerjs/sheets-ui';
-import { BuiltInUIPart, ComponentManager, connectInjector, IUIPartsService } from '@univerjs/ui';
+import { UniverSheetsUIPlugin } from '@univerjs/sheets-ui';
+import { BuiltInUIPart, connectInjector, IUIPartsService } from '@univerjs/ui';
 import pkg from '../package.json';
 import { FORMULA_UI_PLUGIN_NAME } from './common/plugin-name';
 import {
     defaultPluginConfig,
     PLUGIN_CONFIG_KEY_BASE,
 } from './config/config';
+import { ComponentsController } from './controllers/components.controller';
 import { FormulaAlertRenderController } from './controllers/formula-alert-render.controller';
 import { FormulaClipboardController } from './controllers/formula-clipboard.controller';
 import { FormulaEditorShowController } from './controllers/formula-editor-show.controller';
 import { FormulaRenderManagerController } from './controllers/formula-render.controller';
-import { FormulaReorderController } from './controllers/formula-reorder.controller';
-import { FormulaUIController } from './controllers/formula-ui.controller';
 import { ImageFormulaRenderController } from './controllers/image-formula-render.controller';
+import { FormulaUIController } from './controllers/ui.controller';
+import { FormulaMenuController } from './menu/formula-menu.controller';
 import { FormulaPromptService, IFormulaPromptService } from './services/prompt.service';
 import { GlobalRangeSelectorService } from './services/range-selector.service';
-import { RefSelectionsRenderService } from './services/render-services/ref-selections.render-service';
-import { FormulaEditor } from './views/formula-editor/index';
-import { RangeSelector } from './views/range-selector';
+import { RefSelectionsRenderService } from './services/render-services/ref-selections.render.service';
 import { GlobalRangeSelector } from './views/range-selector/Global';
 
 /**
  * The configuration of the formula UI plugin.
  */
-@DependentOn(UniverSheetsFormulaPlugin)
+@DependentOn(
+    UniverFormulaEnginePlugin,
+    UniverRenderEnginePlugin,
+    UniverSheetsPlugin,
+    UniverSheetsFormulaPlugin,
+    UniverSheetsUIPlugin
+)
 export class UniverSheetsFormulaUIPlugin extends Plugin {
     static override pluginName = FORMULA_UI_PLUGIN_NAME;
     static override packageName = pkg.name;
@@ -72,14 +89,16 @@ export class UniverSheetsFormulaUIPlugin extends Plugin {
     }
 
     override onStarting(): void {
+        this._injector.add([ComponentsController]);
+        this._injector.get(ComponentsController);
         registerDependencies(this._injector, [
             [IFormulaPromptService, { useClass: FormulaPromptService }],
             [GlobalRangeSelectorService],
             [FormulaUIController],
+            [FormulaMenuController],
             [FormulaClipboardController],
             [FormulaEditorShowController],
             [FormulaRenderManagerController],
-            [FormulaReorderController],
             [ImageFormulaRenderController],
         ]);
 
@@ -104,20 +123,14 @@ export class UniverSheetsFormulaUIPlugin extends Plugin {
 
         touchDependencies(this._injector, [
             [FormulaUIController], // FormulaProgressBar relies on TriggerCalculationController, but it is necessary to ensure that the formula calculation is done after rendered.
+            [FormulaMenuController],
             [FormulaClipboardController],
             [FormulaRenderManagerController],
             [ImageFormulaRenderController],
         ]);
     }
 
-    override onSteady(): void {
-        this._injector.get(FormulaReorderController);
-    }
-
     private _initUIPart(): void {
-        const componentManager = this._injector.get(ComponentManager);
-        this.disposeWithMe(componentManager.register(RANGE_SELECTOR_COMPONENT_KEY, RangeSelector));
-        this.disposeWithMe(componentManager.register(EMBEDDING_FORMULA_EDITOR_COMPONENT_KEY, FormulaEditor));
         this.disposeWithMe(this._uiPartsService.registerComponent(BuiltInUIPart.GLOBAL, () => connectInjector(GlobalRangeSelector, this._injector)));
     }
 }

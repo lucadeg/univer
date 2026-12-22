@@ -17,9 +17,9 @@
 import type enUS from './en-US';
 
 const locale: typeof enUS = {
-    hyperLink: {
+    'sheets-hyper-link-ui': {
         form: {
-            editTitle: 'Редактировать ссылку',
+            tooltip: 'Подсказка',
             addTitle: 'Вставить ссылку',
             label: 'Метка',
             type: 'Тип',
@@ -38,6 +38,9 @@ const locale: typeof enUS = {
         menu: {
             add: 'Вставить ссылку',
         },
+        permission: {
+            editErr: 'Диапазон защищен, и у вас нет разрешения на редактирование. Для редактирования свяжитесь с создателем.',
+        },
         message: {
             noSheet: 'Целевой лист был удален',
             refError: 'Недопустимый диапазон',
@@ -45,6 +48,8 @@ const locale: typeof enUS = {
             coped: 'Ссылка скопирована в буфер обмена',
         },
         popup: {
+            title: 'Гиперссылка',
+            open: 'Открыть ссылку',
             copy: 'Копировать ссылку',
             edit: 'Редактировать ссылку',
             cancel: 'Отменить ссылку',

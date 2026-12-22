@@ -14,23 +14,29 @@
  * limitations under the License.
  */
 
-import type { Nullable } from '@univerjs/core';
-
+import type { IRange, Nullable } from '@univerjs/core';
+import type { BaseReferenceObject, FunctionVariantType } from '../../../engine/reference-object/base-reference-object';
 import type { ArrayValueObject } from '../../../engine/value-object/array-value-object';
 import type { BaseValueObject } from '../../../engine/value-object/base-value-object';
 import { ErrorType } from '../../../basics/error-type';
+import { compareToken } from '../../../basics/token';
 import { ArrayOrderSearchType, getMatchModeValue, getSearchModeValue } from '../../../engine/utils/compare';
+import { handleRegExp } from '../../../engine/utils/regexp-check';
 import { baseValueObjectToArrayValueObject } from '../../../engine/utils/value-object';
-import { ErrorValueObject } from '../../../engine/value-object/base-value-object';
-import { NumberValueObject } from '../../../engine/value-object/primitive-object';
+import { ErrorValueObject, formatValueForFormulaText } from '../../../engine/value-object/base-value-object';
+import { NullValueObject, NumberValueObject } from '../../../engine/value-object/primitive-object';
 import { BaseFunction } from '../../base-function';
+import { asVector, exactPosition } from '../excel-match';
 
 export class Xlookup extends BaseFunction {
     override minParams = 3;
 
     override maxParams = 6;
 
-    // eslint-disable-next-line
+    override lazyIfReferenceArrayArgumentIndexes = [1, 2];
+
+    override needsReferenceObject = true;
+
     override calculate(
         lookupValue: BaseValueObject,
         lookupArray: BaseValueObject,
@@ -38,7 +44,42 @@ export class Xlookup extends BaseFunction {
         ifNotFound?: BaseValueObject,
         matchMode?: BaseValueObject,
         searchMode?: BaseValueObject
-    ): BaseValueObject {
+    ): BaseValueObject;
+    override calculate(
+        lookupValue: FunctionVariantType,
+        lookupArray: FunctionVariantType,
+        returnArray: FunctionVariantType,
+        ifNotFound?: FunctionVariantType,
+        matchMode?: FunctionVariantType,
+        searchMode?: FunctionVariantType
+    ): FunctionVariantType;
+    // eslint-disable-next-line
+    override calculate(
+        lookupValueArg: FunctionVariantType,
+        lookupArrayArg: FunctionVariantType,
+        returnArrayArg: FunctionVariantType,
+        ifNotFoundArg?: FunctionVariantType,
+        matchModeArg?: FunctionVariantType,
+        searchModeArg?: FunctionVariantType
+    ): FunctionVariantType {
+        const lookupValue = this._toValue(lookupValueArg);
+        const lookupArray = this._toValue(lookupArrayArg);
+        const ifNotFound = ifNotFoundArg == null ? undefined : this._toValue(ifNotFoundArg);
+        const matchMode = matchModeArg == null ? undefined : this._toValue(matchModeArg);
+        const searchMode = searchModeArg == null ? undefined : this._toValue(searchModeArg);
+        let returnArray: ArrayValueObject | BaseReferenceObject;
+        let returnRange: IRange | undefined;
+        if (returnArrayArg.isReferenceObject()) {
+            const reference = returnArrayArg as BaseReferenceObject;
+            if (!reference.isMultiArea() && (!reference.getForcedSheetName() || reference.getForcedSheetId())) {
+                returnRange = reference.getRangePosition();
+                returnArray = reference;
+            } else {
+                returnArray = reference.toArrayValueObject();
+            }
+        } else {
+            returnArray = baseValueObjectToArrayValueObject(returnArrayArg as BaseValueObject);
+        }
         let _ifNotFound = ifNotFound ?? ErrorValueObject.create(ErrorType.NA);
         if (ifNotFound?.isNull()) {
             _ifNotFound = ErrorValueObject.create(ErrorType.NA);
@@ -54,14 +95,18 @@ export class Xlookup extends BaseFunction {
             _searchMode = NumberValueObject.create(1);
         }
 
-        if (lookupValue.isError()) {
-            return lookupValue;
+        const _lookupValue = this.currentFormulaRowCount > 1 || this.currentFormulaColumnCount > 1
+            ? lookupValue
+            : this._legacyImplicitLookupValue(lookupValue);
+
+        if (_lookupValue.isError()) {
+            return _lookupValue;
         }
 
         const rowCountLookup = lookupArray.isArray() ? (lookupArray as ArrayValueObject).getRowCount() : 1;
         const columnCountLookup = lookupArray.isArray() ? (lookupArray as ArrayValueObject).getColumnCount() : 1;
-        const rowCountReturn = returnArray.isArray() ? (returnArray as ArrayValueObject).getRowCount() : 1;
-        const columnCountReturn = returnArray.isArray() ? (returnArray as ArrayValueObject).getColumnCount() : 1;
+        const rowCountReturn = returnRange == null ? returnArray.getRowCount() : returnRange.endRow - returnRange.startRow + 1;
+        const columnCountReturn = returnRange == null ? returnArray.getColumnCount() : returnRange.endColumn - returnRange.startColumn + 1;
 
         if (
             (rowCountLookup !== 1 && columnCountLookup !== 1) ||
@@ -92,166 +137,285 @@ export class Xlookup extends BaseFunction {
         }
 
         return this._getResult(
-            lookupValue,
+            _lookupValue,
             baseValueObjectToArrayValueObject(lookupArray),
-            baseValueObjectToArrayValueObject(returnArray),
+            returnArray,
             _ifNotFound,
             matchModeValue,
             searchModeValue,
             rowCountLookup,
             columnCountLookup,
             rowCountReturn,
-            columnCountReturn
+            columnCountReturn,
+            ifNotFoundArg?.isReferenceObject() ? ifNotFoundArg as BaseReferenceObject : undefined,
+            returnRange
         );
+    }
+
+    private _toValue(value: FunctionVariantType): BaseValueObject {
+        return value.isReferenceObject() ? (value as BaseReferenceObject).toArrayValueObject() : value as BaseValueObject;
     }
 
     private _getResult(
         lookupValue: BaseValueObject,
         lookupArray: ArrayValueObject,
-        returnArray: ArrayValueObject,
+        returnArray: ArrayValueObject | BaseReferenceObject,
         ifNotFound: BaseValueObject,
         matchModeValue: number,
         searchModeValue: number,
         rowCountLookup: number,
         columnCountLookup: number,
         rowCountReturn: number,
-        columnCountReturn: number
+        columnCountReturn: number,
+        fallbackReference?: BaseReferenceObject,
+        returnRange?: IRange
     ) {
         const lookupValueRowCount = lookupValue.isArray() ? (lookupValue as ArrayValueObject).getRowCount() : 1;
         const lookupValueColumnCount = lookupValue.isArray() ? (lookupValue as ArrayValueObject).getColumnCount() : 1;
 
         if (lookupValueRowCount > 1 || lookupValueColumnCount > 1) {
-            let resultArray: Nullable<ArrayValueObject>;
-
-            if (rowCountLookup === 1) {
-                resultArray = (returnArray as ArrayValueObject).slice([0, 1]);
-            } else {
-                resultArray = (returnArray as ArrayValueObject).slice(undefined, [0, 1]);
-            }
+            const array = baseValueObjectToArrayValueObject(this._toValue(returnArray));
+            const resultArray = rowCountLookup === 1 ? array.slice([0, 1]) : array.slice(undefined, [0, 1]);
 
             if (resultArray == null) {
                 return ErrorValueObject.create(ErrorType.NA);
             }
 
             return lookupValue.map((value) => {
-                const checkErrorCombination = this._checkErrorCombination(matchModeValue, searchModeValue);
-
-                if (checkErrorCombination) {
-                    return checkErrorCombination;
-                }
-
-                const result = this._handleSingleObject(value, lookupArray, resultArray!, matchModeValue, searchModeValue);
-
-                if (result.isError()) {
-                    return ifNotFound;
-                }
-
-                return result;
+                return this._getLookupResult(value, lookupArray, resultArray!, ifNotFound, matchModeValue, searchModeValue);
             });
         }
 
         const _lookupValue = lookupValue.isArray() ? (lookupValue as ArrayValueObject).get(0, 0) as BaseValueObject : lookupValue;
 
-        if (columnCountLookup === columnCountReturn && rowCountLookup === rowCountReturn) {
-            const checkErrorCombination = this._checkErrorCombination(matchModeValue, searchModeValue);
-
-            if (checkErrorCombination) {
-                return checkErrorCombination;
-            }
-
-            const result = this._handleSingleObject(_lookupValue, lookupArray, returnArray!, matchModeValue, searchModeValue);
-
-            if (result.isError()) {
-                return ifNotFound!;
-            }
-
-            return result;
-        }
-
-        let axis = 0;
-        /**
-         * 0 for rows
-         * 1 for columns
-         */
-        if (columnCountLookup === columnCountReturn) {
-            axis = 1;
-        }
-
-        const resultArray = this._handleExpandObject(_lookupValue, lookupArray, returnArray, matchModeValue, searchModeValue, axis);
-
-        if (resultArray == null) {
-            return ErrorValueObject.create(ErrorType.NA);
-        }
-
-        return resultArray;
+        const sameShape = columnCountLookup === columnCountReturn && rowCountLookup === rowCountReturn;
+        const axis = sameShape ? undefined : Number(columnCountLookup === columnCountReturn);
+        return this._getLookupResult(_lookupValue, lookupArray, returnArray, fallbackReference ?? ifNotFound, matchModeValue, searchModeValue, axis, returnRange);
     }
 
-    private _handleExpandObject(
+    private _legacyImplicitLookupValue(lookupValue: BaseValueObject): BaseValueObject {
+        if (!lookupValue.isArray()) {
+            return lookupValue;
+        }
+
+        const array = lookupValue as ArrayValueObject;
+
+        if (
+            array.getUnitId() === '' ||
+            array.getSheetId() === '' ||
+            array.getCurrentRow() < 0 ||
+            array.getCurrentColumn() < 0
+        ) {
+            return lookupValue;
+        }
+
+        const startRow = array.getCurrentRow();
+        const startColumn = array.getCurrentColumn();
+        const rowCount = array.getRowCount();
+        const columnCount = array.getColumnCount();
+
+        let rowIndex = -1;
+        let columnIndex = -1;
+        if (rowCount === 1 && columnCount === 1) {
+            rowIndex = 0;
+            columnIndex = 0;
+        } else if (rowCount === 1) {
+            rowIndex = 0;
+            columnIndex = this.column - startColumn;
+        } else if (columnCount === 1) {
+            rowIndex = this.row - startRow;
+            columnIndex = 0;
+        } else {
+            rowIndex = this.row - startRow;
+            columnIndex = this.column - startColumn;
+        }
+
+        if (rowIndex < 0 || rowIndex >= rowCount || columnIndex < 0 || columnIndex >= columnCount) {
+            return ErrorValueObject.create(ErrorType.VALUE);
+        }
+
+        return array.get(rowIndex, columnIndex) as BaseValueObject || ErrorValueObject.create(ErrorType.VALUE);
+    }
+
+    private _getLookupResult(
         value: BaseValueObject,
         searchArray: ArrayValueObject,
         resultArray: ArrayValueObject,
+        ifNotFound: BaseValueObject,
         matchModeValue: number,
         searchModeValue: number,
-        axis: number = 0
-    ) {
-        if ((searchModeValue === 2 || searchModeValue === -2) && matchModeValue !== 2) {
-            const searchType = getSearchModeValue(searchModeValue);
-            const matchType = getMatchModeValue(matchModeValue);
-            return this.binarySearchExpand(
-                value,
-                searchArray,
-                resultArray,
-                axis,
-                searchType,
-                matchType
-            );
-        }
-
-        if (matchModeValue === 2) {
-            return this.fuzzySearchExpand(value, searchArray, resultArray, searchModeValue !== -1, axis);
-        }
-        if (matchModeValue === -1 || matchModeValue === 1) {
-            return this.orderSearchExpand(
-                value,
-                searchArray,
-                resultArray,
-                matchModeValue === 1 ? ArrayOrderSearchType.MAX : ArrayOrderSearchType.MIN,
-                searchModeValue === -1,
-                axis
-            );
-        }
-
-        return this.equalSearchExpand(value, searchArray, resultArray, searchModeValue !== -1, axis);
-    }
-
-    private _handleSingleObject(
+        axis?: number
+    ): BaseValueObject;
+    private _getLookupResult(
         value: BaseValueObject,
         searchArray: ArrayValueObject,
-        resultArray: ArrayValueObject,
+        resultArray: ArrayValueObject | BaseReferenceObject,
+        ifNotFound: FunctionVariantType,
+        matchModeValue: number,
+        searchModeValue: number,
+        axis: number | undefined,
+        returnRange: IRange | undefined
+    ): FunctionVariantType;
+    private _getLookupResult(
+        value: BaseValueObject,
+        searchArray: ArrayValueObject,
+        resultArray: ArrayValueObject | BaseReferenceObject,
+        ifNotFound: FunctionVariantType,
+        matchModeValue: number,
+        searchModeValue: number,
+        axis?: number,
+        returnRange?: IRange
+    ): FunctionVariantType {
+        if (value.isError()) {
+            return value;
+        }
+
+        const checkErrorCombination = this._checkErrorCombination(matchModeValue, searchModeValue);
+        if (checkErrorCombination) {
+            return checkErrorCombination;
+        }
+
+        const position = this._findPosition(value, searchArray, matchModeValue, searchModeValue);
+        if (position instanceof ErrorValueObject) return position;
+        if (position == null) {
+            return ifNotFound;
+        }
+
+        if (returnRange != null) {
+            const { startRow, endRow, startColumn, endColumn } = returnRange;
+            const row = startRow + position.row;
+            const column = startColumn + position.column;
+            return this.createReferenceObject(resultArray as BaseReferenceObject, {
+                startRow: row,
+                endRow: axis === 1 ? endRow : row,
+                startColumn: column,
+                endColumn: axis === 0 ? endColumn : column,
+            });
+        }
+
+        const array = resultArray as ArrayValueObject;
+        if (axis === 0) {
+            return array.slice([position.row, position.row + 1]) ?? ErrorValueObject.create(ErrorType.NA);
+        }
+        if (axis === 1) {
+            return array.slice(undefined, [position.column, position.column + 1]) ?? ErrorValueObject.create(ErrorType.NA);
+        }
+
+        const result = array.get(position.row, position.column) ?? NullValueObject.create();
+        return this._blankResultAsZero(result);
+    }
+
+    private _findPosition(
+        value: BaseValueObject,
+        searchArray: ArrayValueObject,
         matchModeValue: number,
         searchModeValue: number
-    ) {
+    ): Nullable<{ row: number; column: number }> | ErrorValueObject {
+        if (matchModeValue === 3) {
+            const pattern = value.isNull() ? '' : formatValueForFormulaText(value.getValue());
+            const ignoreCase = pattern.startsWith('(?i)');
+            const { regExp } = handleRegExp(ignoreCase ? pattern.slice(4) : pattern, false, ignoreCase);
+            if (!regExp) return ErrorValueObject.create(ErrorType.VALUE);
+            let position: Nullable<{ row: number; column: number }>;
+            const find = (candidate: Nullable<BaseValueObject>, row: number, column: number) => {
+                if (candidate != null && !candidate.isError() && regExp.test(candidate.isNull() ? '' : formatValueForFormulaText(candidate.getValue()))) {
+                    position = { row, column };
+                    return false;
+                }
+            };
+            if (searchModeValue === -1) searchArray.iteratorReverse(find);
+            else searchArray.iterator(find);
+            return position;
+        }
         if ((searchModeValue === 2 || searchModeValue === -2) && matchModeValue !== 2) {
             const searchType = getSearchModeValue(searchModeValue);
             const matchType = getMatchModeValue(matchModeValue);
-            return this.binarySearch(value, searchArray, resultArray, searchType, matchType);
+            const rowOrColumn = searchArray.binarySearch(value, searchType, matchType);
+            if (rowOrColumn == null) {
+                return null;
+            }
+
+            return searchArray.getRowCount() === 1
+                ? { row: 0, column: rowOrColumn }
+                : { row: rowOrColumn, column: 0 };
         }
 
         if (matchModeValue === 2) {
-            return this.fuzzySearch(value, searchArray, resultArray, searchModeValue !== -1);
+            if (value.isString() && String(value.getValue()).includes('~')) {
+                return this._findExactPosition(value, searchArray, searchModeValue !== -1, true);
+            }
+            const matches = searchArray.compare(value, compareToken.EQUALS) as ArrayValueObject;
+            return searchModeValue === -1 ? matches.getLastTruePosition() : matches.getFirstTruePosition();
         }
 
         if (matchModeValue === -1 || matchModeValue === 1) {
-            return this.orderSearch(
+            return searchArray.orderSearch(
                 value,
-                searchArray,
-                resultArray,
                 matchModeValue === 1 ? ArrayOrderSearchType.MAX : ArrayOrderSearchType.MIN,
-                searchModeValue === -1
+                searchModeValue === -1,
+                false,
+                true,
+                true
             );
         }
 
-        return this.equalSearch(value, searchArray, resultArray, searchModeValue !== -1);
+        return this._findExactPosition(value, searchArray, searchModeValue !== -1);
+    }
+
+    private _findExactPosition(
+        value: BaseValueObject,
+        searchArray: ArrayValueObject,
+        isFirst: boolean,
+        wildcard = false
+    ): Nullable<{ row: number; column: number }> {
+        if (value.isString()) {
+            // The lookup shape is validated before dispatch. Match mode 0 treats wildcards literally.
+            const index = exactPosition(asVector(searchArray, false)!, value, !isFirst, wildcard);
+            if (index === undefined) {
+                return null;
+            }
+            return searchArray.getRowCount() === 1 ? { row: 0, column: index } : { row: index, column: 0 };
+        }
+
+        let position: Nullable<{ row: number; column: number }>;
+        const find = (candidate: Nullable<BaseValueObject>, row: number, column: number) => {
+            if (candidate != null && this._isExactMatch(candidate, value)) {
+                position = { row, column };
+                return false;
+            }
+        };
+
+        if (isFirst) {
+            searchArray.iterator(find);
+        } else {
+            searchArray.iteratorReverse(find);
+        }
+
+        return position;
+    }
+
+    private _isExactMatch(candidate: BaseValueObject, value: BaseValueObject): boolean {
+        if (candidate.isError() || value.isError()) {
+            return candidate.isError() && value.isError() && candidate.getValue() === value.getValue();
+        }
+        if (
+            candidate.isNull() !== value.isNull() ||
+            candidate.isNumber() !== value.isNumber() ||
+            candidate.isString() !== value.isString() ||
+            candidate.isBoolean() !== value.isBoolean()
+        ) {
+            return false;
+        }
+
+        return candidate.isEqual(value).getValue() === true;
+    }
+
+    private _blankResultAsZero(value: BaseValueObject) {
+        if (value.isNull()) {
+            return NumberValueObject.create(0);
+        }
+
+        return value;
     }
 
     /**
@@ -261,7 +425,8 @@ export class Xlookup extends BaseFunction {
      * @returns
      */
     private _checkErrorCombination(matchModeValue: number, searchModeValue: number) {
-        if (matchModeValue === 2 && (searchModeValue === -2 || searchModeValue === 2)) {
+        if (![-1, 0, 1, 2, 3].includes(matchModeValue) || ![-2, -1, 1, 2].includes(searchModeValue) ||
+            ((matchModeValue === 2 || matchModeValue === 3) && (searchModeValue === -2 || searchModeValue === 2))) {
             return ErrorValueObject.create(ErrorType.VALUE);
         }
 

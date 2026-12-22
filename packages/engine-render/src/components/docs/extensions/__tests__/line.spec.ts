@@ -16,6 +16,7 @@
 
 import { BaselineOffset, BooleanNumber, TextDecoration } from '@univerjs/core';
 import { describe, expect, it, vi } from 'vitest';
+import { GlyphType } from '../../../../basics/i-document-skeleton-cached';
 import { Line } from '../line';
 
 function createCtx() {
@@ -61,6 +62,24 @@ function createGlyph() {
 }
 
 describe('docs line extension', () => {
+    it.each([0, -3, -6])('limits explicit marker decorations to aligned ink, not tab advance (%s)', (xOffset) => {
+        const extension = new Line();
+        extension.extensionOffset = {};
+        const ctx = createCtx();
+        const glyph = createGlyph();
+        glyph.glyphType = GlyphType.LIST;
+        glyph.xOffset = xOffset;
+        glyph.width = 24;
+        glyph.bBox.width = 6;
+        glyph.ts = { ul: { s: BooleanNumber.TRUE, t: TextDecoration.SINGLE } };
+        extension.draw(ctx, { scaleX: 1, scaleY: 1 }, glyph);
+        expect(ctx.moveTo.mock.calls[0][0]).toBeCloseTo(10 + xOffset);
+        expect(ctx.moveTo.mock.calls[0][1]).toBeCloseTo(8);
+        expect(ctx.lineTo.mock.calls[0][0]).toBeCloseTo(16 + xOffset);
+        expect(ctx.lineTo.mock.calls[0][1]).toBeCloseTo(8);
+        expect(glyph.width).toBe(24);
+    });
+
     it('draws underline/bottom-border/strikethrough/overline', () => {
         const line = new Line();
         (line as any).extensionOffset = {};
@@ -73,6 +92,46 @@ describe('docs line extension', () => {
         expect(ctx.stroke).toHaveBeenCalled();
         expect(ctx.moveTo).toHaveBeenCalled();
         expect(ctx.lineTo).toHaveBeenCalled();
+    });
+
+    it('applies a custom underline offset without moving other decorations', () => {
+        const line = new Line();
+        (line as any).extensionOffset = {};
+        const ctx = createCtx();
+        const glyph = createGlyph();
+        glyph.ts.ul.offset = 2.5;
+        glyph.ts.st = undefined;
+        glyph.ts.ol = undefined;
+        glyph.ts.bbl = undefined;
+
+        line.draw(ctx, { scaleX: 1, scaleY: 1 } as any, glyph);
+
+        expect(ctx.moveTo.mock.calls[0][0]).toBeCloseTo(10);
+        expect(ctx.moveTo.mock.calls[0][1]).toBeCloseTo(10.5);
+        expect(ctx.lineTo.mock.calls[0][0]).toBeCloseTo(22);
+        expect(ctx.lineTo.mock.calls[0][1]).toBeCloseTo(10.5);
+    });
+
+    it('keeps a baseline-relative underline in place when the line descent changes', () => {
+        const line = new Line();
+        line.extensionOffset = {};
+        const ctx = createCtx();
+        const glyph = createGlyph();
+        glyph.ts.ul = { s: BooleanNumber.TRUE, offset: 2.5, offsetReference: 'baseline' };
+        glyph.ts.st = undefined;
+        glyph.ts.ol = undefined;
+        glyph.ts.bbl = undefined;
+
+        for (const descent of [0, 2, 5]) {
+            glyph.parent.parent.dsc = descent;
+            line.draw(ctx, { scaleX: 1, scaleY: 1 }, glyph);
+        }
+
+        expect(ctx.moveTo).toHaveBeenCalledTimes(3);
+        expect(ctx.lineTo).toHaveBeenCalledTimes(3);
+        for (const call of [...ctx.moveTo.mock.calls, ...ctx.lineTo.mock.calls]) {
+            expect(call[1]).toBeCloseTo(8.5);
+        }
     });
 
     it('handles early return and baseline offset variants', () => {
@@ -90,6 +149,30 @@ describe('docs line extension', () => {
         subGlyph.ts.va = BaselineOffset.SUBSCRIPT;
         line.draw(ctx, { scaleX: 1, scaleY: 1 } as any, subGlyph);
         expect(ctx.beginPath).toHaveBeenCalled();
+    });
+
+    it('draws accounting underline across the cell view bound once', () => {
+        const line = new Line();
+        line.extensionOffset = {};
+
+        const ctx = createCtx();
+        const glyph = createGlyph();
+        glyph.ts.ul.t = TextDecoration.DOUBLE_ACCOUNTING;
+        glyph.parent.parent.divides = [glyph.parent];
+        glyph.parent.glyphGroup = [glyph, { ...glyph }];
+
+        line.draw(ctx, { scaleX: 1, scaleY: 1 }, glyph, undefined, {
+            viewRanges: [],
+            viewportKey: '',
+            viewBound: { left: 0, top: 0, right: 40, bottom: 20 },
+        });
+
+        expect(ctx.moveTo.mock.calls[0][0]).toBeCloseTo(0);
+        expect(ctx.moveTo.mock.calls[0][1]).toBeCloseTo(7.2);
+        expect(ctx.lineTo.mock.calls[0][0]).toBeCloseTo(40);
+        expect(ctx.lineTo.mock.calls[0][1]).toBeCloseTo(7.2);
+        expect(ctx.lineTo.mock.calls[1][0]).toBeCloseTo(40);
+        expect(ctx.lineTo.mock.calls[1][1]).toBeCloseTo(9.2);
     });
 
     it('covers private line helpers and line type switch', () => {
@@ -132,7 +215,10 @@ describe('docs line extension', () => {
         expect(line._isWave(TextDecoration.WAVE)).toBe(true);
         expect(line._isWave(TextDecoration.SINGLE)).toBe(false);
         expect(line._isDouble(TextDecoration.WAVY_DOUBLE)).toBe(true);
+        expect(line._isDouble(TextDecoration.DOUBLE_ACCOUNTING)).toBe(true);
         expect(line._isDouble(TextDecoration.DASH)).toBe(false);
+        expect(line._isAccounting(TextDecoration.SINGLE_ACCOUNTING)).toBe(true);
+        expect(line._isAccounting(TextDecoration.SINGLE)).toBe(false);
     });
 
     it('clears cache state', () => {

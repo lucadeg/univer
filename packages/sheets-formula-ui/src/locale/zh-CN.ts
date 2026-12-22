@@ -15,51 +15,32 @@
  */
 
 import type enUS from './en-US';
-import array from './function-list/array/zh-CN';
-import compatibility from './function-list/compatibility/zh-CN';
-import cube from './function-list/cube/zh-CN';
-import database from './function-list/database/zh-CN';
-import date from './function-list/date/zh-CN';
-import engineering from './function-list/engineering/zh-CN';
-import financial from './function-list/financial/zh-CN';
-import information from './function-list/information/zh-CN';
-import logical from './function-list/logical/zh-CN';
-import lookup from './function-list/lookup/zh-CN';
-import math from './function-list/math/zh-CN';
-import statistical from './function-list/statistical/zh-CN';
-import text from './function-list/text/zh-CN';
-import univer from './function-list/univer/zh-CN';
-import web from './function-list/web/zh-CN';
 
 const locale: typeof enUS = {
-    shortcut: {
-        'sheets-formula-ui': {
+    'sheets-formula-ui': {
+        calculation: {
+            circularTitle: '循环引用',
+            title: '计算选项',
+            enable: '启用迭代计算',
+            iterations: '最大迭代次数（1～{0}）',
+            change: '最大误差',
+            workbook: '设置应用于当前工作簿。',
+            invalidIterations: '最大迭代次数必须是 1～{0} 的整数。',
+            invalidChange: '最大误差必须是有限正数。',
+            cancel: '取消',
+            confirm: '确定',
+            circular: '此公式存在循环引用。如需使用迭代计算，请打开计算选项。',
+            action: '迭代计算',
+        },
+
+        shortcut: {
             'quick-sum': '快速求和',
         },
-    },
-    formula: {
+
         insert: {
             tooltip: '函数',
             common: '常用函数',
         },
-        functionList: {
-            ...financial,
-            ...date,
-            ...math,
-            ...statistical,
-            ...lookup,
-            ...database,
-            ...text,
-            ...logical,
-            ...information,
-            ...engineering,
-            ...cube,
-            ...compatibility,
-            ...web,
-            ...array,
-            ...univer,
-        },
-
         prompt: {
             helpExample: '示例',
             helpAbstract: '简介',
@@ -112,9 +93,28 @@ const locale: typeof enUS = {
             syntax: '语法',
         },
 
+        mobileFunction: {
+            title: '插入函数',
+            recommended: '推荐',
+            recent: '最近',
+            details: '详情',
+            insert: '插入函数',
+            empty: '暂无函数',
+            close: '关闭',
+        },
         operation: {
             copyFormulaOnly: '仅复制公式',
             pasteFormula: '仅粘贴公式',
+        },
+
+        rangeSelector: {
+            title: '选择一个数据范围',
+            removeRange: '移除区域 {0}',
+            addAnotherRange: '添加范围',
+            buttonTooltip: '选择数据范围',
+            placeHolder: '框选范围或输入',
+            confirm: '确认',
+            cancel: '取消',
         },
     },
 };

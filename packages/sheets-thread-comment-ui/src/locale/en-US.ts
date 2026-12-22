@@ -15,10 +15,17 @@
  */
 
 const locale = {
-    sheetThreadComment: {
+    'sheets-thread-comment-ui': {
+        panel: {
+            title: 'Comment Management',
+        },
+        permission: {
+            commentErr: 'You do not have permission to use comments.',
+        },
         menu: {
-            addComment: 'Add Comment',
-            commentManagement: 'Comment Management',
+            addComment: 'Add comment',
+            openComments: 'Open comments',
+            commentManagement: 'Comment management',
         },
     },
 };

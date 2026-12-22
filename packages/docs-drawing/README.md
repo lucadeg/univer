@@ -8,9 +8,9 @@
 
 ## Package Overview
 
-| Package | UMD global | CSS | Locales | Facade entry |
-| --- | --- | :---: | :---: | :---: |
-| `@univerjs/docs-drawing` | `UniverDocsDrawing` | No | No | No |
+| Package | UMD global | CSS | Locales | Facade entry | Worker entry |
+| --- | --- | :---: | :---: | :---: | :---: |
+| `@univerjs/docs-drawing` | `UniverDocsDrawing` | No | No | Yes | No |
 
 ## Installation
 
@@ -20,9 +20,9 @@ pnpm add @univerjs/docs-drawing
 npm install @univerjs/docs-drawing
 ```
 
-Keep all `@univerjs/*` packages on the same version.
-
 ## Usage
+
+Start with the [integration setup](https://docs.univer.ai/) for your document type, including its required plugins, styles, and locale resources. The snippet below assumes that setup is complete.
 
 ```ts
 import { UniverDocsDrawingPlugin } from '@univerjs/docs-drawing';
@@ -30,9 +30,12 @@ import { UniverDocsDrawingPlugin } from '@univerjs/docs-drawing';
 univer.registerPlugin(UniverDocsDrawingPlugin);
 ```
 
+## Integration Notes
+
+- Import `@univerjs/docs-drawing/facade` when using this package through Univer Facade APIs.
+
 ## Resources
 
 - [Documentation](https://docs.univer.ai)
 - [NPM package](https://npmjs.com/package/@univerjs/docs-drawing)
 - [GitHub repository](https://github.com/dream-num/univer)
-

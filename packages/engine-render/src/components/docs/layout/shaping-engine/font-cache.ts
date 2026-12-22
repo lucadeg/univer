@@ -15,9 +15,10 @@
  */
 
 import type { Nullable } from '@univerjs/core';
-import type { IDocumentSkeletonBoundingBox, IDocumentSkeletonFontStyle } from '../../../../basics/i-document-skeleton-cached';
-import type { IOpenTypeGlyphInfo } from './text-shaping';
-import { ptToPixel } from '../../../../basics/tools';
+import type {
+    IDocumentSkeletonBoundingBox,
+    IDocumentSkeletonFontStyle,
+} from '../../../../basics/i-document-skeleton-cached';
 
 export const DEFAULT_MEASURE_TEXT = '0';
 
@@ -29,12 +30,16 @@ export interface IMeasureTextCache {
     width: number;
 }
 
-const getDefaultBaselineOffset = (fontSize: number) => ({
-    sbr: 0.6,
+const getDefaultBaselineOffset = (fontSize: number, scriptSizeRatio = 0.6) => ({
+    sbr: scriptSizeRatio,
     sbo: fontSize,
-    spr: 0.6,
+    spr: scriptSizeRatio,
     spo: fontSize,
 });
+
+function getNormalFontKey(font: string): string {
+    return font.replace(/\d+(?:\.\d+)?(?:pt|px)/, '1000pt').trim();
+}
 
 interface IFontData {
     notDefWidth: number;
@@ -57,17 +62,53 @@ interface IGlyphHorizonData {
     pixelsPerEm?: number[];
 }
 
+/** Invalidates selected CSS font keys in both measurement caches; registered font data is retained. */
+export function invalidateDocumentFontMetrics(matches: (fontStyle: string) => boolean): boolean {
+    return FontCache.invalidateMetrics(matches);
+}
+
 export class FontCache {
+    private static _normalLineHeightCache = new Map<string, number>();
+
     private static _getTextHeightCache: { [key: string]: { width: number; height: number } } = {};
 
-    private static _context: CanvasRenderingContext2D;
+    private static _context: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
 
     private static _fontDataMap: Map<string, IFontData> = new Map();
 
     private static _globalFontMeasureCache: Map<string, Map<string, IMeasureTextCache>> = new Map();
 
+    private static _pairKerning = new WeakMap<IMeasureTextCache, { pair: string; font: string; split: number; adjustment: number }>();
+
+    private static _metricsRevision = 0;
+
+    static get metricsRevision(): number {
+        return this._metricsRevision;
+    }
+
     static get globalFontMeasureCache() {
         return this._globalFontMeasureCache;
+    }
+
+    static invalidateMetrics(matches: (fontStyle: string) => boolean): boolean {
+        this._metricsRevision++;
+        this._pairKerning = new WeakMap();
+        let changed = false;
+        const keys = new Set([
+            ...this._globalFontMeasureCache.keys(),
+            ...Object.keys(this._getTextHeightCache),
+            ...this._normalLineHeightCache.keys(),
+        ]);
+        for (const key of keys) {
+            if (matches(key)) {
+                this._globalFontMeasureCache.delete(key);
+                delete this._getTextHeightCache[key];
+                this._normalLineHeightCache.delete(key);
+                this._normalLineHeightCache.delete(getNormalFontKey(key));
+                changed = true;
+            }
+        }
+        return changed;
     }
 
     static setFontMeasureCache(fontStyle: string, content: string, tm: IMeasureTextCache) {
@@ -77,11 +118,15 @@ export class FontCache {
 
         const fontMeasureCache = this._globalFontMeasureCache.get(fontStyle);
         if (fontMeasureCache) {
+            if (fontMeasureCache.has(content)) {
+                this._pairKerning = new WeakMap();
+            }
             fontMeasureCache.set(content, tm);
         }
     }
 
     static clearFontMeasureCache(path: string) {
+        this._pairKerning = new WeakMap();
         const pathArr = path.split('/');
         if (pathArr.length === 1) {
             const fontStyle = pathArr[0];
@@ -93,7 +138,23 @@ export class FontCache {
         } else {
             return false;
         }
+        this._metricsRevision++;
         return true;
+    }
+
+    static getPairKerningAdjustment(left: string, right: string, fontString: string): number {
+        const pair = left + right;
+        const measured = this.getMeasureText(pair, fontString, 'normal');
+        const cached = this._pairKerning.get(measured);
+        if (cached?.pair === pair && cached.font === fontString && cached.split === left.length) {
+            return cached.adjustment;
+        }
+        // Isolate kerning from ligature and script shaping. The measured pair owns the cached result.
+        const delta = (text: string) => this.getMeasureText(text, fontString, 'normal').width -
+            this.getMeasureText(text, fontString, 'none').width;
+        const adjustment = measured.width - this.getMeasureText(pair, fontString, 'none').width - delta(left) - delta(right);
+        this._pairKerning.set(measured, { pair, font: fontString, split: left.length, adjustment });
+        return adjustment;
     }
 
     static getFontMeasureCache(fontStyle: string, content: string): Nullable<IMeasureTextCache> {
@@ -104,7 +165,6 @@ export class FontCache {
     static autoCleanFontMeasureCache(cacheLimit: number = 1000000) {
         let allSize = 0;
         let isDelete = false;
-        let i = 0;
 
         for (const item of this._globalFontMeasureCache) {
             const [, values] = item;
@@ -113,7 +173,6 @@ export class FontCache {
                 isDelete = true;
                 break;
             }
-            i++;
         }
 
         if (isDelete) {
@@ -137,9 +196,9 @@ export class FontCache {
         return false;
     }
 
-    static getBaselineOffsetInfo(fontFamily: string, fontSize: number) {
+    static getBaselineOffsetInfo(fontFamily: string, fontSize: number, defaultScriptSizeRatio = 0.6) {
         if (this._fontDataMap.size === 0) {
-            return getDefaultBaselineOffset(fontSize);
+            return getDefaultBaselineOffset(fontSize, defaultScriptSizeRatio);
         }
 
         const fontFamilyList = fontFamily.split(',');
@@ -160,12 +219,19 @@ export class FontCache {
                 spo: superscriptOffset * fontSize,
             };
         }
-        return getDefaultBaselineOffset(fontSize);
+        return getDefaultBaselineOffset(fontSize, defaultScriptSizeRatio);
     }
 
     static getTextSizeByDom(text: string, fontStyle: string) {
         if (fontStyle in this._getTextHeightCache) {
             return this._getTextHeightCache[fontStyle];
+        }
+
+        if (typeof document === 'undefined') {
+            return {
+                width: 0,
+                height: this._getFontSizeFromStyle(fontStyle),
+            };
         }
 
         let dom = document.getElementById('universheetTextSizeTest');
@@ -185,37 +251,79 @@ export class FontCache {
         return result;
     }
 
-    static getTextSize(content: string, fontStyle: IDocumentSkeletonFontStyle): IDocumentSkeletonBoundingBox {
+    /** CSS normal spacing includes font leading that Canvas bounding boxes omit. */
+    static getNormalLineHeight(fontStyle: IDocumentSkeletonFontStyle): number | undefined {
+        const key = getNormalFontKey(fontStyle.fontString);
+        let ratio = this._normalLineHeightCache.get(key);
+        if (ratio == null && typeof document !== 'undefined' && document.body != null) {
+            const element = document.createElement('div');
+            element.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;white-space:pre;margin:0;padding:0;border:0;';
+            element.style.font = key;
+            element.style.lineHeight = 'normal';
+            element.textContent = 'Hg\nHg';
+            document.body.appendChild(element);
+            try {
+                // Measuring large text preserves subpixel font metrics at ordinary document sizes.
+                const height = element.getBoundingClientRect().height / 2000;
+                if (Number.isFinite(height) && height > 0) {
+                    ratio = height;
+                    if (this._normalLineHeightCache.size >= 1024) {
+                        this._normalLineHeightCache.clear();
+                    }
+                    this._normalLineHeightCache.set(key, ratio);
+                }
+            } finally {
+                element.remove();
+            }
+        }
+        return ratio == null ? undefined : ratio * fontStyle.originFontSize;
+    }
+
+    /** Transfers browser-only normal spacing measurements to the document layout Worker. */
+    static getNormalLineHeightCache(): Record<string, number> {
+        return Object.fromEntries(this._normalLineHeightCache);
+    }
+
+    static setNormalLineHeightCache(metrics: Record<string, number>): void {
+        for (const [font, ratio] of Object.entries(metrics)) {
+            if (Number.isFinite(ratio) && ratio > 0) {
+                if (this._normalLineHeightCache.size >= 1024 && !this._normalLineHeightCache.has(font)) {
+                    this._normalLineHeightCache.clear();
+                }
+                this._normalLineHeightCache.set(font, ratio);
+            }
+        }
+    }
+
+    static getTextSize(
+        content: string,
+        fontStyle: IDocumentSkeletonFontStyle,
+        includeNormalFontLeading = false,
+        useUnhintedMetrics = includeNormalFontLeading
+    ): IDocumentSkeletonBoundingBox {
         const { fontString, fontSize, fontFamily } = fontStyle;
 
         let bBox = this._getBoundingBoxByFont(fontFamily, fontSize);
 
         if (!bBox) {
-            // if (content === DataStreamTreeTokenType.PARAGRAPH) {
-            //     content = '0';
-            // }
-            const measureText = this.getMeasureText(content, fontString);
+            const measureText = this.getMeasureText(content, fontString, fontStyle.fontKerning);
             bBox = this._calculateBoundingBoxByMeasureText(measureText, fontStyle);
+            if (useUnhintedMetrics) {
+                // Native-size font boxes and bitmap strikes round to device pixels. Print layout
+                // needs scalable advances and line metrics; retain native-size ink bounds.
+                const outlineFont = fontString.replace(/\b\d+(?:\.\d+)?(?:pt|px)\b/, '1024px');
+                const outlineMetrics = this.getMeasureText(content, outlineFont, fontStyle.fontKerning);
+                bBox.width = outlineMetrics.width * (fontSize / 0.75) / 1024;
+                const metricScale = (fontStyle.originFontSize / 0.75) / 1024;
+                bBox.ba = outlineMetrics.fontBoundingBoxAscent * metricScale;
+                bBox.bd = outlineMetrics.fontBoundingBoxDescent * metricScale;
+            }
         }
 
-        return bBox;
-    }
-
-    static getBBoxFromGlyphInfo(glyphInfo: IOpenTypeGlyphInfo, fontStyle: IDocumentSkeletonFontStyle) {
-        const glyph = glyphInfo.glyph!;
-        const font = glyphInfo.font!;
-        const { y1, y2 } = glyphInfo.boundingBox!;
-        const scale = ptToPixel(fontStyle.fontSize) / font.unitsPerEm;
-
-        const { ascender, descender } = font;
-
-        return this._calculateBoundingBoxByMeasureText({
-            width: (glyph.advanceWidth ?? 0) * scale,
-            fontBoundingBoxAscent: ascender * scale,
-            fontBoundingBoxDescent: Math.abs(descender * scale),
-            actualBoundingBoxAscent: y2 * scale,
-            actualBoundingBoxDescent: Math.abs(y1 * scale),
-        }, fontStyle);
+        return {
+            ...bBox,
+            normalLineHeight: (includeNormalFontLeading ? this.getNormalLineHeight(fontStyle) : undefined) ?? bBox.ba + bBox.bd,
+        };
     }
 
     /**
@@ -224,10 +332,15 @@ export class FontCache {
      * @param fontString
      * @returns IMeasureTextCache
      */
-    static getMeasureText(content: string, fontString: string): IMeasureTextCache {
+    static getMeasureText(content: string, fontString: string, kerning: CanvasFontKerning = 'auto'): IMeasureTextCache {
+        const cacheKey = kerning === 'auto' ? fontString : `${fontString}\u0000${kerning}`;
+        const mtc = this.getFontMeasureCache(cacheKey, content);
+        if (mtc != null) {
+            return mtc;
+        }
+
         if (!this._context) {
-            const canvas = document.createElement('canvas');
-            this._context = canvas.getContext('2d')!;
+            this._context = this._createMeasureContext();
         }
         if (!this._context) {
             return {
@@ -242,11 +355,10 @@ export class FontCache {
 
         const ctx = this._context;
 
-        const mtc = this.getFontMeasureCache(fontString, content);
-        if (mtc != null) {
-            return mtc;
-        }
         ctx.font = fontString;
+        if ('fontKerning' in ctx) {
+            ctx.fontKerning = kerning;
+        }
 
         const textMetrics = ctx.measureText(content);
 
@@ -273,7 +385,10 @@ export class FontCache {
             Number.isNaN(fontBoundingBoxAscent) ||
             Number.isNaN(fontBoundingBoxDescent)
         ) {
-            const oneLineTextHeight = this.getTextSizeByDom(DEFAULT_MEASURE_TEXT, fontString).height;
+            const measuredHeight = actualBoundingBoxAscent + actualBoundingBoxDescent;
+            const oneLineTextHeight = typeof document === 'undefined' && typeof OffscreenCanvas !== 'undefined' && Number.isFinite(measuredHeight) && measuredHeight > 0
+                ? measuredHeight
+                : this.getTextSizeByDom(DEFAULT_MEASURE_TEXT, fontString).height;
 
             if (ctx.textBaseline === 'top') {
                 cache.fontBoundingBoxAscent = cache.actualBoundingBoxAscent = oneLineTextHeight;
@@ -287,9 +402,26 @@ export class FontCache {
             }
         }
 
-        this.setFontMeasureCache(fontString, content, cache);
+        this.setFontMeasureCache(cacheKey, content, cache);
 
         return cache;
+    }
+
+    private static _createMeasureContext(): CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null {
+        if (typeof document !== 'undefined') {
+            return document.createElement('canvas').getContext('2d');
+        }
+
+        if (typeof OffscreenCanvas !== 'undefined') {
+            return new OffscreenCanvas(1, 1).getContext('2d');
+        }
+
+        return null;
+    }
+
+    private static _getFontSizeFromStyle(fontStyle: string): number {
+        const match = /(?:^|\s)(\d+(?:\.\d+)?)px(?:\s|\/|$)/.exec(fontStyle);
+        return match == null ? 0 : Number(match[1]);
     }
 
     private static _clearMeasureCache(limit: number, values: Map<string, IMeasureTextCache>) {

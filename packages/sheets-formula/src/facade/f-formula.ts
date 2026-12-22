@@ -14,14 +14,18 @@
  * limitations under the License.
  */
 
-import type { ICommandInfo, IDisposable, ILocales } from '@univerjs/core';
-import type { IFunctionInfo, ISetFormulaCalculationResultMutation } from '@univerjs/engine-formula';
-import type { CalculationMode, IRegisterAsyncFunction, IRegisterFunction, ISingleFunctionRegisterParams, IUniverSheetsFormulaBaseConfig } from '@univerjs/sheets-formula';
-import { debounce, IConfigService, ILogService, LifecycleService, LifecycleStages } from '@univerjs/core';
-import { FormulaExecuteStageType, SetFormulaCalculationResultMutation, SetTriggerFormulaCalculationStartMutation } from '@univerjs/engine-formula';
+import type { IDisposable, ILocales } from '@univerjs/core';
+import type {
+    IFunctionInfo,
+    IRegisterAsyncFunction,
+    IRegisterFunction,
+    ISingleFunctionRegisterParams,
+} from '@univerjs/engine-formula';
+import type { CalculationMode, IUniverSheetsFormulaBaseConfig } from '@univerjs/sheets-formula';
+import { IConfigService, ILogService, LifecycleService, LifecycleStages } from '@univerjs/core';
+import { IRegisterFunctionService } from '@univerjs/engine-formula';
 import { FFormula } from '@univerjs/engine-formula/facade';
-import { SetRangeValuesMutation } from '@univerjs/sheets';
-import { IRegisterFunctionService, PLUGIN_CONFIG_KEY_BASE, RegisterFunctionService } from '@univerjs/sheets-formula';
+import { PLUGIN_CONFIG_KEY_BASE } from '@univerjs/sheets-formula';
 
 /**
  * @ignore
@@ -57,7 +61,8 @@ export interface IFFormulaSheetsMixin {
      *
      * // Use the function in a cell
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const cellA1 = fWorksheet.getRange('A1');
      * cellA1.setValue('World');
      * const cellA2 = fWorksheet.getRange('A2');
@@ -82,7 +87,8 @@ export interface IFFormulaSheetsMixin {
      *
      * // Use the function in a cell
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const cellA1 = fWorksheet.getRange('A1');
      * cellA1.setValue(100);
      * const cellA2 = fWorksheet.getRange('A2');
@@ -122,7 +128,8 @@ export interface IFFormulaSheetsMixin {
      *
      * // Use the function in a cell
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const cellA1 = fWorksheet.getRange('A1');
      * cellA1.setValue(1);
      * const cellA2 = fWorksheet.getRange('A2');
@@ -157,14 +164,14 @@ export interface IFFormulaSheetsMixin {
      *   {
      *     description: 'customFunction.HELLO.description',
      *     locales: {
-     *       'zhCN': {
+     *       'zh-CN': {
      *         'customFunction': {
      *           'HELLO': {
      *             'description': '一个简单的问候函数'
      *           }
      *         }
      *       },
-     *       'enUS': {
+     *       'en-US': {
      *         'customFunction': {
      *           'HELLO': {
      *             'description': 'A simple greeting function'
@@ -177,7 +184,8 @@ export interface IFFormulaSheetsMixin {
      *
      * // Use the function in a cell
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const cellA1 = fWorksheet.getRange('A1');
      * cellA1.setValue('World');
      * const cellA2 = fWorksheet.getRange('A2');
@@ -213,7 +221,8 @@ export interface IFFormulaSheetsMixin {
      *
      * // Use the function in a cell
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const cellA1 = fWorksheet.getRange('A1');
      * cellA1.setValue({ f: '=RANDOM_DELAYED()' });
      *
@@ -243,14 +252,14 @@ export interface IFFormulaSheetsMixin {
      *   {
      *     description: 'customFunction.FETCH_USER_SCORE.description',
      *     locales: {
-     *       'zhCN': {
+     *       'zh-CN': {
      *         'customFunction': {
      *           'FETCH_USER_SCORE': {
      *             'description': '从数据库中获取用户分数'
      *           }
      *         }
      *       },
-     *       'enUS': {
+     *       'en-US': {
      *         'customFunction': {
      *           'FETCH_USER_SCORE': {
      *             'description': 'Mock fetching user score from database'
@@ -263,7 +272,8 @@ export interface IFFormulaSheetsMixin {
      *
      * // Use the function in a cell
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const cellA1 = fWorksheet.getRange('A1');
      * cellA1.setValue({ f: '=FETCH_USER_SCORE(42)' });
      *
@@ -272,87 +282,9 @@ export interface IFFormulaSheetsMixin {
      */
     registerAsyncFunction(name: string, func: IRegisterAsyncFunction, { locales, description }: { locales?: ILocales; description?: string | IFunctionInfo }): IDisposable;
 
-    /**
-     * Listens for the moment when formula-calculation results are applied.
-     *
-     * This event fires after the engine completes a calculation cycle and
-     * dispatches a `SetFormulaCalculationResultMutation`.
-     * The callback is invoked during an idle frame to avoid blocking UI updates.
-     *
-     * @param {Function} callback - A function called with the calculation result payload
-     * once the result-application mutation is emitted.
-     * @returns {IDisposable} A disposable used to unsubscribe from the event.
-     *
-     * @example
-     * ```ts
-     * const formulaEngine = univerAPI.getFormula();
-     *
-     * const dispose = formulaEngine.calculationResultApplied((result) => {
-     *   console.log('Calculation results applied:', result);
-     * });
-     *
-     * // Later…
-     * dispose.dispose();
-     * ```
-     */
-    calculationResultApplied(callback: (result: ISetFormulaCalculationResultMutation) => void): IDisposable;
-
-    /**
-     * Waits for formula-calculation results to be applied.
-     *
-     * This method resolves under three conditions:
-     * 1. A real calculation runs and the engine emits a "calculation started" signal,
-     *    followed by a "calculation result applied" signal.
-     * 2. No calculation actually starts within 500 ms — the method assumes there is
-     *    nothing to wait for and resolves automatically.
-     * 3. A global 30 s timeout triggers, in which case the promise rejects.
-     *
-     * The API internally listens to both “calculation in progress” events and
-     * “calculation result applied” events, ensuring it behaves correctly whether
-     * formulas are recalculated or skipped due to cache/state.
-     *
-     * @returns {Promise<void>} A promise that resolves when calculation results are applied
-     * or when no calculation occurs within the start-detection window.
-     *
-     * @example
-     * ```ts
-     * const formulaEngine = univerAPI.getFormula();
-     *
-     * // Wait for formula updates to apply before reading values.
-     * await formulaEngine.onCalculationResultApplied();
-     *
-     * const value = sheet.getRange("C24").getValue();
-     * console.log("Updated value:", value);
-     * ```
-     */
-    onCalculationResultApplied(): Promise<void>;
 }
 
 export class FFormulaSheetsMixin extends FFormula implements IFFormulaSheetsMixin {
-    /**
-     * RegisterFunction may be executed multiple times, triggering multiple formula forced refreshes.
-     */
-    declare private _debouncedFormulaCalculation: () => void;
-
-    /**
-     * Initialize the FUniver instance.
-     * @ignore
-     */
-    override _initialize(): void {
-        this._debouncedFormulaCalculation = debounce(() => {
-            this._commandService.executeCommand(
-                SetTriggerFormulaCalculationStartMutation.id,
-                {
-                    commands: [],
-                    forceCalculation: true,
-                },
-                {
-                    onlyLocal: true,
-                }
-            );
-        }, 10);
-    }
-
     override setInitialFormulaComputing(calculationMode: CalculationMode): void {
         const lifecycleService = this._injector.get(LifecycleService);
         const lifecycleStage = lifecycleService.stage;
@@ -381,12 +313,7 @@ export class FFormulaSheetsMixin extends FFormula implements IFFormulaSheetsMixi
         func: IRegisterFunction,
         options?: string | { locales?: ILocales; description?: string | IFunctionInfo }
     ): IDisposable {
-        let registerFunctionService = this._injector.get(IRegisterFunctionService);
-
-        if (!registerFunctionService) {
-            this._injector.add([IRegisterFunctionService, { useClass: RegisterFunctionService }]);
-            registerFunctionService = this._injector.get(IRegisterFunctionService);
-        }
+        const registerFunctionService = this._injector.get(IRegisterFunctionService);
 
         const params: ISingleFunctionRegisterParams = {
             name,
@@ -396,7 +323,7 @@ export class FFormulaSheetsMixin extends FFormula implements IFFormulaSheetsMixi
         };
 
         const functionsDisposable = registerFunctionService.registerFunction(params);
-        this._debouncedFormulaCalculation();
+        this.executeCalculation();
         return functionsDisposable;
     }
 
@@ -407,12 +334,7 @@ export class FFormulaSheetsMixin extends FFormula implements IFFormulaSheetsMixi
         func: IRegisterAsyncFunction,
         options?: string | { locales?: ILocales; description?: string | IFunctionInfo }
     ): IDisposable {
-        let registerFunctionService = this._injector.get(IRegisterFunctionService);
-
-        if (!registerFunctionService) {
-            this._injector.add([IRegisterFunctionService, { useClass: RegisterFunctionService }]);
-            registerFunctionService = this._injector.get(IRegisterFunctionService);
-        }
+        const registerFunctionService = this._injector.get(IRegisterFunctionService);
 
         const params: ISingleFunctionRegisterParams = {
             name,
@@ -422,100 +344,8 @@ export class FFormulaSheetsMixin extends FFormula implements IFFormulaSheetsMixi
         };
 
         const functionsDisposable = registerFunctionService.registerAsyncFunction(params);
-        this._debouncedFormulaCalculation();
+        this.executeCalculation();
         return functionsDisposable;
-    }
-
-    override calculationResultApplied(callback: (result: ISetFormulaCalculationResultMutation) => void): IDisposable {
-        let setFormulaCalculationResult = false;
-        let applyFormulaCalculationResult = false;
-        let result: ISetFormulaCalculationResultMutation | null = null;
-
-        return this._commandService.onCommandExecuted((command: ICommandInfo, options) => {
-            if (command.id !== SetFormulaCalculationResultMutation.id && command.id !== SetRangeValuesMutation.id) {
-                return;
-            }
-
-            if (command.id === SetFormulaCalculationResultMutation.id) {
-                setFormulaCalculationResult = true;
-                result = command.params as ISetFormulaCalculationResultMutation;
-                applyFormulaCalculationResult = applyFormulaCalculationResult || !this._hasFormulaResultToApply(result);
-            }
-
-            if (command.id === SetRangeValuesMutation.id && options?.applyFormulaCalculationResult) {
-                applyFormulaCalculationResult = true;
-            }
-
-            if (!setFormulaCalculationResult || !applyFormulaCalculationResult) {
-                return;
-            }
-
-            requestIdleCallback(() => {
-                callback(result!);
-            });
-        });
-    }
-
-    private _hasFormulaResultToApply(result: ISetFormulaCalculationResultMutation): boolean {
-        const { unitData } = result;
-        return Object.values(unitData ?? {}).some((sheetData) =>
-            sheetData != null && Object.values(sheetData).some((cellData) => cellData != null)
-        );
-    }
-
-    override onCalculationResultApplied(): Promise<void> {
-        return new Promise((resolve, reject) => {
-            let started = false;
-            let finished = false;
-
-            // Global timeout: reject if the whole calculation hangs
-            const mainTimer = setTimeout(() => {
-                cleanup();
-                reject(new Error('Calculation end timeout'));
-            }, 60_000);
-
-            // Watchdog: if no "calculation started" signal is received within 500ms,
-            // assume there is no real calculation running and resolve immediately.
-            const startWatchdog = setTimeout(() => {
-                if (!started) {
-                    cleanup();
-                    resolve();
-                }
-            }, 500);
-
-            // Listen for "calculation in progress" signal (stageInfo)
-            const processingDisposable = this.calculationProcessing((stageInfo) => {
-                // If no formulas to calculate, resolve immediately
-                const { stage, totalArrayFormulasToCalculate, totalFormulasToCalculate } = stageInfo;
-                if (stage === FormulaExecuteStageType.START_CALCULATION && totalArrayFormulasToCalculate + totalFormulasToCalculate === 0) {
-                    cleanup();
-                    resolve();
-                    return;
-                }
-
-                if (started) return;
-                started = true;
-
-                // A start signal is received → no need for the watchdog anymore
-                clearTimeout(startWatchdog);
-            });
-
-            // Listen for the "calculation completed" signal
-            const endDisposable = this.calculationResultApplied(() => {
-                if (finished) return;
-                finished = true;
-
-                cleanup();
-                resolve();
-            });
-
-            function cleanup(): void {
-                clearTimeout(mainTimer);
-                clearTimeout(startWatchdog);
-                processingDisposable.dispose();
-                endDisposable.dispose();
-            }
-        });
     }
 }
 

@@ -15,31 +15,94 @@
  */
 
 import type { Editor } from '@univerjs/docs-ui';
-import { CommandType, Direction, DisposableCollection, ICommandService } from '@univerjs/core';
-import { MoveCursorOperation, MoveSelectionOperation } from '@univerjs/docs-ui';
+import {
+    CommandType,
+    Direction,
+    DisposableCollection,
+    DOCS_FORMULA_BAR_EDITOR_UNIT_ID_KEY,
+    DOCS_NORMAL_EDITOR_UNIT_ID_KEY,
+    FOCUSING_FX_BAR_EDITOR,
+    generateRandomId,
+    ICommandService,
+    IContextService,
+} from '@univerjs/core';
+import { IEditorService, MoveCursorOperation, MoveSelectionOperation } from '@univerjs/docs-ui';
 import { DeviceInputEventType } from '@univerjs/engine-render';
 import { ExpandSelectionCommand, JumpOver, MoveSelectionCommand } from '@univerjs/sheets-ui';
 import { IShortcutService, KeyCode, MetaKeys, useDependency } from '@univerjs/ui';
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { FormulaSelectingType } from './use-formula-selection';
 
-// eslint-disable-next-line max-lines-per-function
-export const useLeftAndRightArrow = (isNeed: boolean, shouldMoveSelection: FormulaSelectingType, editor?: Editor, onMoveInEditor?: (keyCode: KeyCode, metaKey?: MetaKeys) => void) => {
+export function shouldMoveFormulaSelectionFromCurrentSelection(selectingType: FormulaSelectingType, refSelectionCount: number): boolean {
+    if (selectingType === FormulaSelectingType.NEED_ADD) {
+        return refSelectionCount === 0;
+    }
+
+    return selectingType === FormulaSelectingType.EDIT_OTHER_SHEET_REFERENCE;
+}
+
+export interface IFormulaEditorInteractionOwnerOptions {
+    fxBarFocused?: boolean;
+    formulaBarEditorId?: string;
+    normalEditorId?: string;
+    allowMissingFocus?: boolean;
+}
+
+export function isFormulaEditorInteractionOwner(
+    focusEditorId: string | null | undefined | void,
+    editorId: string,
+    options?: IFormulaEditorInteractionOwnerOptions
+): boolean {
+    if (focusEditorId === editorId) {
+        return true;
+    }
+
+    if (!options?.fxBarFocused) {
+        return false;
+    }
+
+    return editorId === (options.formulaBarEditorId ?? DOCS_FORMULA_BAR_EDITOR_UNIT_ID_KEY) &&
+        (
+            focusEditorId === (options.normalEditorId ?? DOCS_NORMAL_EDITOR_UNIT_ID_KEY) ||
+            Boolean(options.allowMissingFocus && !focusEditorId)
+        );
+}
+
+export const useLeftAndRightArrow = (
+    isNeed: boolean,
+    shouldMoveSelection: FormulaSelectingType,
+    editor?: Editor,
+    onMoveInEditor?: (keyCode: KeyCode, metaKey?: MetaKeys) => void,
+    getRefSelectionCount?: () => number
+) => {
     const commandService = useDependency(ICommandService);
     const shortcutService = useDependency(IShortcutService);
+    const editorService = useDependency(IEditorService);
+    const contextService = useDependency(IContextService);
+    const operationNamespace = useMemo(() => generateRandomId(4), []);
     const shouldMoveSelectionRef = useRef(shouldMoveSelection);
     shouldMoveSelectionRef.current = shouldMoveSelection;
     const onMoveInEditorRef = useRef(onMoveInEditor);
     onMoveInEditorRef.current = onMoveInEditor;
+    const getRefSelectionCountRef = useRef(getRefSelectionCount);
+    getRefSelectionCountRef.current = getRefSelectionCount;
 
-    // eslint-disable-next-line max-lines-per-function
     useEffect(() => {
         if (!editor || !isNeed) {
             return;
         }
         const editorId = editor.getEditorId();
-        const operationId = `sheet.formula-embedding-editor.${editorId}`;
+        const operationId = `sheet.formula-embedding-editor.${editorId}.${operationNamespace}`;
         const d = new DisposableCollection();
+        const shouldHandleShortcut = () => {
+            try {
+                const fxBarFocused = contextService.getContextValue(FOCUSING_FX_BAR_EDITOR);
+                return isFormulaEditorInteractionOwner(editorService.getFocusId(), editorId, { fxBarFocused }) &&
+                    (editor.docSelectionRenderService.isFocusing || fxBarFocused);
+            } catch {
+                return false;
+            }
+        };
         const handleMoveInEditor = (keycode: KeyCode, metaKey?: MetaKeys) => {
             if (onMoveInEditorRef.current) {
                 onMoveInEditorRef.current(keycode, metaKey);
@@ -56,11 +119,11 @@ export const useLeftAndRightArrow = (isNeed: boolean, shouldMoveSelection: Formu
             }
 
             if (metaKey === MetaKeys.SHIFT) {
-                commandService.executeCommand(MoveSelectionOperation.id, {
+                return commandService.syncExecuteCommand(MoveSelectionOperation.id, {
                     direction,
                 });
             } else {
-                commandService.executeCommand(MoveCursorOperation.id, {
+                return commandService.syncExecuteCommand(MoveCursorOperation.id, {
                     direction,
                 });
             }
@@ -78,33 +141,40 @@ export const useLeftAndRightArrow = (isNeed: boolean, shouldMoveSelection: Formu
                 direction = Direction.RIGHT;
             }
             if (shouldMoveSelectionRef.current) {
+                const refSelectionCount = getRefSelectionCountRef.current?.() ?? 0;
+                const fromCurrentSelection = shouldMoveFormulaSelectionFromCurrentSelection(
+                    shouldMoveSelectionRef.current,
+                    refSelectionCount
+                );
                 if (metaKey === MetaKeys.CTRL_COMMAND) {
-                    commandService.executeCommand(MoveSelectionCommand.id, {
+                    return commandService.executeCommand(MoveSelectionCommand.id, {
                         direction,
                         jumpOver: JumpOver.moveGap,
                         extra: 'formula-editor',
-                        fromCurrentSelection: shouldMoveSelectionRef.current === FormulaSelectingType.NEED_ADD || shouldMoveSelectionRef.current === FormulaSelectingType.EDIT_OTHER_SHEET_REFERENCE,
+                        fromCurrentSelection,
                     });
                 } else if (metaKey === MetaKeys.SHIFT) {
-                    commandService.executeCommand(ExpandSelectionCommand.id, {
+                    return commandService.executeCommand(ExpandSelectionCommand.id, {
                         direction,
                         extra: 'formula-editor',
+                        fromCurrentSelection: refSelectionCount === 0,
                     });
                 } else if (metaKey === (MetaKeys.CTRL_COMMAND | MetaKeys.SHIFT)) {
-                    commandService.executeCommand(ExpandSelectionCommand.id, {
+                    return commandService.executeCommand(ExpandSelectionCommand.id, {
                         direction,
                         jumpOver: JumpOver.moveGap,
                         extra: 'formula-editor',
+                        fromCurrentSelection: refSelectionCount === 0,
                     });
                 } else {
-                    commandService.executeCommand(MoveSelectionCommand.id, {
+                    return commandService.executeCommand(MoveSelectionCommand.id, {
                         direction,
                         extra: 'formula-editor',
-                        fromCurrentSelection: shouldMoveSelectionRef.current === FormulaSelectingType.NEED_ADD || shouldMoveSelectionRef.current === FormulaSelectingType.EDIT_OTHER_SHEET_REFERENCE,
+                        fromCurrentSelection,
                     });
                 }
             } else {
-                handleMoveInEditor(keycode, metaKey);
+                return handleMoveInEditor(keycode, metaKey);
             }
         };
 
@@ -113,7 +183,7 @@ export const useLeftAndRightArrow = (isNeed: boolean, shouldMoveSelection: Formu
             type: CommandType.OPERATION,
             handler(_event, params) {
                 const { keyCode, metaKey } = params as { eventType: DeviceInputEventType; keyCode: KeyCode; metaKey?: MetaKeys };
-                handleKeycode(keyCode, metaKey);
+                return handleKeycode(keyCode, metaKey);
             },
         }));
 
@@ -140,7 +210,9 @@ export const useLeftAndRightArrow = (isNeed: boolean, shouldMoveSelection: Formu
             return {
                 id: operationId,
                 binding: metaKey ? keyCode | metaKey : keyCode,
-                preconditions: () => true,
+                // Text navigation uses the shared editor shortcuts; point mode owns reference movement.
+                preconditions: () => shouldHandleShortcut() &&
+                    (!(metaKey && (metaKey & MetaKeys.CTRL_COMMAND)) || Boolean(shouldMoveSelectionRef.current)),
                 priority: 900,
                 staticParameters: {
                     eventType: DeviceInputEventType.Keyboard,
@@ -155,5 +227,5 @@ export const useLeftAndRightArrow = (isNeed: boolean, shouldMoveSelection: Formu
         return () => {
             d.dispose();
         };
-    }, [commandService, editor, isNeed, shortcutService]);
+    }, [commandService, contextService, editor, editorService, isNeed, operationNamespace, shortcutService]);
 };

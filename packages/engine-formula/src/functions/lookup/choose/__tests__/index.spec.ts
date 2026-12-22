@@ -14,19 +14,33 @@
  * limitations under the License.
  */
 
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { Choose } from '../index';
+import { getRegisteredFunction } from '../../../__tests__/registered-function-case';
 import { ErrorType } from '../../../../basics/error-type';
 import { ArrayValueObject, transformToValueObject } from '../../../../engine/value-object/array-value-object';
 import { ErrorValueObject } from '../../../../engine/value-object/base-value-object';
 import { NumberValueObject, StringValueObject } from '../../../../engine/value-object/primitive-object';
 import { getObjectValue } from '../../../util';
 import { FUNCTION_NAMES_LOOKUP } from '../../function-names';
-import { Choose } from '../index';
 
 describe('Test choose function', () => {
-    const testFunction = new Choose(FUNCTION_NAMES_LOOKUP.CHOOSE);
+    let testFunction: Choose;
+
+    beforeEach(() => {
+        testFunction = getRegisteredFunction(FUNCTION_NAMES_LOOKUP.CHOOSE);
+    });
 
     describe('Choose', () => {
+        it('keeps a one-element array selector as an array result', () => {
+            const result = testFunction.calculate(
+                ArrayValueObject.create('{2}'),
+                NumberValueObject.create(11),
+                NumberValueObject.create(22)
+            );
+            expect(result.isArray()).toBe(true);
+            expect(getObjectValue(result)).toEqual([[22]]);
+        });
         it('Index num and value', async () => {
             const indexNum = NumberValueObject.create(2);
             const value1 = NumberValueObject.create(11);
@@ -62,6 +76,22 @@ describe('Test choose function', () => {
 
             const resultObject = testFunction.calculate(indexNum, value1, value2);
             expect(getObjectValue(resultObject)).toStrictEqual([[11, 'second', ErrorType.VALUE]]);
+        });
+
+        it('combines two vertical dynamic arrays into columns', () => {
+            const indexNum = ArrayValueObject.create('{1,2}');
+            const values = ArrayValueObject.create('{"Red";"Green";"Blue";"Purple";"White"}');
+            const counts = ArrayValueObject.create('{4;3;2;2;1}');
+
+            const resultObject = testFunction.calculate(indexNum, values, counts);
+
+            expect(getObjectValue(resultObject)).toStrictEqual([
+                ['Red', 4],
+                ['Green', 3],
+                ['Blue', 2],
+                ['Purple', 2],
+                ['White', 1],
+            ]);
         });
 
         it('Index num number, value1 array', async () => {

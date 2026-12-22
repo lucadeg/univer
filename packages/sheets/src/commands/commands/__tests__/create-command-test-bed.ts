@@ -30,7 +30,7 @@ import {
     UniverInstanceType,
 } from '@univerjs/core';
 import enUS from '../../../locale/en-US';
-import { RangeProtectionRuleModel } from '../../../model/range-protection-rule.model';
+import { RangeProtectionRuleModel } from '../../../models/range-protection-rule.model';
 import { BorderStyleManagerService } from '../../../services/border-style-manager.service';
 import { SheetLazyExecuteScheduleService } from '../../../services/lazy-execute-schedule.service';
 import { WorkbookPermissionService } from '../../../services/permission/workbook-permission/workbook-permission.service';
@@ -129,7 +129,7 @@ export function createCommandTestBed(workbookData?: IWorkbookData, dependencies?
     logService.setLogLevel(LogLevel.SILENT); // change this to `LogLevel.VERBOSE` to debug tests via logs
 
     const localeService = injector.get(LocaleService);
-    localeService.load({ enUS });
+    localeService.load({ 'en-US': enUS });
 
     return {
         univer,

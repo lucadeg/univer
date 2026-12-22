@@ -1,0 +1,19 @@
+
+name: 🔮 Sync Mirror
+
+on:
+  workflow_dispatch:
+  # Automatic triggers removed; invoke through FounderOS/Admin Gate.
+jobs:
+    sync:
+        if: github.repository == 'dream-num/univer'
+        runs-on: minimum-runner
+        steps:
+            - name: Sync Gitee
+              uses: jikkai/sync-gitee@main
+              with:
+                  repository: dream-num/univer
+                  username: ${{ secrets.GITEE_USERNAME }}
+                  password: ${{ secrets.GITEE_PASSWORD }}
+                  tags: true
+                  branches: main dev

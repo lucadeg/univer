@@ -15,14 +15,14 @@
  */
 
 import type { EventState, Nullable } from '@univerjs/core';
-
+import { Disposable, Tools } from '@univerjs/core';
+import { Subscription } from 'rxjs';
 import type { IMouseEvent, IPointerEvent } from '../basics/i-events';
 import type { Vector2 } from '../basics/vector2';
 import type { UniverRenderingContext } from '../context';
 import type { Scene } from '../scene';
 import type { Viewport } from '../viewport';
-import { Disposable, Tools } from '@univerjs/core';
-import { Subscription } from 'rxjs';
+import { hasScrollableOverflow } from '../basics/tools';
 import { Transform } from '../basics/transform';
 import { Rect } from './rect';
 
@@ -49,6 +49,8 @@ export interface IScrollBarProps {
     enableHorizontal?: boolean;
     /** Enable the vertical scroll bar. True by default. */
     enableVertical?: boolean;
+    /** Hide the track when the corresponding content axis does not overflow. False by default. */
+    hideTrackWhenUnscrollable?: boolean;
     /** The min width of horizon thumb. Default is 17 px. */
     minThumbSizeH?: number;
     /** The min height of vertical thumb. Default is 17 px. */
@@ -57,13 +59,16 @@ export interface IScrollBarProps {
 
 const MIN_THUMB_SIZE = 17;
 const DEFAULT_TRACK_SIZE = 10;
-const HOVER_TRACK_SIZE = 10;
+const DEFAULT_TRACK_BORDER_SIZE = 1;
 const DEFAULT_THUMB_MARGIN = 2;
 const HOVER_THUMB_MARGIN = 1;
 
 export class ScrollBar extends Disposable {
+    static readonly DEFAULT_TOTAL_SIZE = DEFAULT_TRACK_SIZE + DEFAULT_TRACK_BORDER_SIZE;
+
     _enableHorizontal: boolean = true;
     _enableVertical: boolean = true;
+    private _hideTrackWhenUnscrollable = false;
 
     horizontalThumbSize: number = 0;
     horizontalMinusMiniThumb: number = 0;
@@ -88,16 +93,22 @@ export class ScrollBar extends Disposable {
     private _isHorizonMove = false;
     private _isVerticalMove = false;
 
+    private _pendingBarDeltaX = 0;
+    private _pendingBarDeltaY = 0;
+    private _pendingBarScrollFrameId: number | null = null;
+
     private _horizonPointerMoveSub: Nullable<Subscription>;
     private _horizonPointerUpSub: Nullable<Subscription>;
     private _verticalPointerMoveSub: Nullable<Subscription>;
     private _verticalPointerUpSub: Nullable<Subscription>;
 
-    private _thumbDefaultBackgroundColor = 'rgba(24, 28, 42, 0.20)';
-    private _thumbHoverBackgroundColor = 'rgba(24, 28, 42, 0.30)';
-    private _thumbActiveBackgroundColor = 'rgba(24, 28, 42, 0.40)';
-    private _trackBackgroundColor = 'rgba(255,255,255,0.5)';
-    private _trackBorderColor = 'rgba(255,255,255,0.7)';
+    private _thumbDefaultBackgroundColor = 'gray.300';
+    private _thumbHoverBackgroundColor = 'gray.400';
+    private _thumbActiveBackgroundColor = 'gray.500';
+    private _trackBackgroundColor = 'gray.0';
+    private _trackBorderColor = 'gray.0';
+    private _trackBackgroundOpacity = 0.5;
+    private _trackBorderOpacity = 0.7;
 
     /**
      * The thickness of a scrolling track
@@ -116,7 +127,7 @@ export class ScrollBar extends Disposable {
     private _hThumbMargin = DEFAULT_THUMB_MARGIN;
 
     // origin: barBorder, used for strokeWidth of scroll track, is draw on the center of the track border, so the visible border thickness is barBorder / 2 at both side of the track, and the visible track thickness is `trackThickness - barBorder`.
-    private _trackBorderThickness = 1;
+    private _trackBorderThickness = DEFAULT_TRACK_BORDER_SIZE;
     private _thumbLengthRatio = 1;
 
     /**
@@ -155,12 +166,20 @@ export class ScrollBar extends Disposable {
 
         themeKeys.forEach((key) => {
             if (props[key as keyof IScrollBarProps] !== undefined) {
-                (this as Record<string, any>)[`_${key}`] = props[key as keyof IScrollBarProps];
+                (this as unknown as Record<string, unknown>)[`_${key}`] = props[key as keyof IScrollBarProps];
             }
         });
 
         if (Tools.isDefine(props.thumbBackgroundColor)) {
             this._thumbDefaultBackgroundColor = props.thumbBackgroundColor;
+        }
+
+        if (Tools.isDefine(props.trackBackgroundColor)) {
+            this._trackBackgroundOpacity = 1;
+        }
+
+        if (Tools.isDefine(props.trackBorderColor)) {
+            this._trackBorderOpacity = 1;
         }
 
         if (Tools.isDefine(props.barSize)) {
@@ -191,6 +210,22 @@ export class ScrollBar extends Disposable {
 
     set enableVertical(val: boolean) {
         this._enableVertical = val;
+    }
+
+    get hideTrackWhenUnscrollable() {
+        return this._hideTrackWhenUnscrollable;
+    }
+
+    set hideTrackWhenUnscrollable(val: boolean) {
+        if (this._hideTrackWhenUnscrollable === val) {
+            return;
+        }
+
+        this._hideTrackWhenUnscrollable = val;
+        this._resizeHorizontal();
+        this._resizeVertical();
+        this._resizeRightBottomCorner();
+        this.makeDirty(true);
     }
 
     get limitX() {
@@ -331,6 +366,8 @@ export class ScrollBar extends Disposable {
 
     override dispose() {
         super.dispose();
+        this._flushPendingBarScroll();
+        (this._mainScene || this._viewport.scene).endScrollbarDrag(this._viewport);
         this.horizonScrollTrack?.dispose();
         this.horizonThumbRect?.dispose();
         this.verticalScrollTrack?.dispose();
@@ -350,6 +387,47 @@ export class ScrollBar extends Disposable {
         this._eventSub.unsubscribe();
         this._mainScene = null;
         this._viewport.removeScrollBar();
+    }
+
+    private _scheduleBarScrollDelta(delta: Partial<{ x: number; y: number }>) {
+        this._pendingBarDeltaX += delta.x ?? 0;
+        this._pendingBarDeltaY += delta.y ?? 0;
+
+        if (this._pendingBarScrollFrameId !== null) {
+            return;
+        }
+
+        this._pendingBarScrollFrameId = requestAnimationFrame(() => {
+            this._pendingBarScrollFrameId = null;
+            this._applyPendingBarScroll({ isBarDragging: true });
+        });
+    }
+
+    private _flushPendingBarScroll(isBarDragEnd = false) {
+        if (this._pendingBarScrollFrameId !== null) {
+            cancelAnimationFrame(this._pendingBarScrollFrameId);
+            this._pendingBarScrollFrameId = null;
+        }
+        return this._applyPendingBarScroll({ isBarDragEnd });
+    }
+
+    private _applyPendingBarScroll(options?: { isBarDragging?: boolean; isBarDragEnd?: boolean }) {
+        const x = this._pendingBarDeltaX;
+        const y = this._pendingBarDeltaY;
+        if (x === 0 && y === 0) {
+            return false;
+        }
+
+        this._pendingBarDeltaX = 0;
+        this._pendingBarDeltaY = 0;
+        this._viewport.scrollByBarDeltaValue({
+            ...(x === 0 ? null : { x }),
+            ...(y === 0 ? null : { y }),
+        }, true, options);
+        if (options?.isBarDragging) {
+            (this._mainScene || this._viewport.scene).updateScrollbarDrag(this._viewport);
+        }
+        return true;
     }
 
     render(ctx: UniverRenderingContext, left: number = 0, top: number = 0) {
@@ -406,7 +484,11 @@ export class ScrollBar extends Disposable {
         });
 
         // content is smaller than viewport size
-        if (this.horizontalThumbSize >= viewportW - (this._trackThickness + 2)) {
+        const scrollable = hasScrollableOverflow(contentWidth, viewportW);
+        this.horizonScrollTrack?.setProps({
+            visible: !this._hideTrackWhenUnscrollable || scrollable,
+        });
+        if (!scrollable) {
             this.horizonThumbRect?.setProps({
                 visible: false,
             });
@@ -453,7 +535,11 @@ export class ScrollBar extends Disposable {
         });
 
         // content is smaller than viewport size
-        if (this.verticalThumbSize >= viewportH - this._trackThickness) {
+        const scrollable = hasScrollableOverflow(contentHeight, viewportH);
+        this.verticalScrollTrack?.setProps({
+            visible: !this._hideTrackWhenUnscrollable || scrollable,
+        });
+        if (!scrollable) {
             this.verticalThumbRect?.setProps({
                 visible: false,
             });
@@ -476,6 +562,10 @@ export class ScrollBar extends Disposable {
         const viewportH = this._viewportH;
         const viewportW = this._viewportW;
         if (this._enableHorizontal && this._enableVertical) {
+            this.placeholderBarRect?.setProps({
+                visible: !this._hideTrackWhenUnscrollable
+                    || Boolean(this.horizonScrollTrack?.visible && this.verticalScrollTrack?.visible),
+            });
             this.placeholderBarRect?.transformByState({
                 left: viewportW - this._trackThickness,
                 top: viewportH - this._trackThickness,
@@ -502,7 +592,7 @@ export class ScrollBar extends Disposable {
         contentWidth: number = 0,
         contentHeight: number = 0
     ) {
-        if (viewportWidth === 0 && viewportWidth === 0) {
+        if (!(viewportWidth > 0) || !(viewportHeight > 0)) {
             return;
         }
 
@@ -516,14 +606,18 @@ export class ScrollBar extends Disposable {
         this._resizeRightBottomCorner();
     }
 
-    makeDirty(state: boolean) {
+    makeDirty(state: boolean, viewportScroll = false) {
         this.horizonScrollTrack?.makeDirty(state);
         this.horizonThumbRect?.makeDirty(state);
         this.verticalScrollTrack?.makeDirty(state);
         this.verticalThumbRect?.makeDirty(state);
         this.placeholderBarRect?.makeDirty(state);
 
-        this.makeViewDirty(state);
+        if (viewportScroll && state && !this._mainScene) {
+            this._viewport.scene.makeDirtyForViewportScroll(this._viewport);
+        } else {
+            this.makeViewDirty(state);
+        }
     }
 
     makeViewDirty(state: boolean) {
@@ -555,8 +649,10 @@ export class ScrollBar extends Disposable {
         if (this._enableHorizontal) {
             this.horizonScrollTrack = new Rect('__horizonBarRect__', {
                 fill: this._trackBackgroundColor!,
+                fillOpacity: this._trackBackgroundOpacity,
                 strokeWidth: this._trackBorderThickness,
                 stroke: this._trackBorderColor!,
+                strokeOpacity: this._trackBorderOpacity,
             });
 
             this.horizonThumbRect = new Rect('__horizonThumbRect__', {
@@ -568,8 +664,10 @@ export class ScrollBar extends Disposable {
         if (this._enableVertical) {
             this.verticalScrollTrack = new Rect('__verticalBarRect__', {
                 fill: this._trackBackgroundColor!,
+                fillOpacity: this._trackBackgroundOpacity,
                 strokeWidth: this._trackBorderThickness,
                 stroke: this._trackBorderColor!,
+                strokeOpacity: this._trackBorderOpacity,
             });
 
             this.verticalThumbRect = new Rect('__verticalThumbRect__', {
@@ -581,8 +679,10 @@ export class ScrollBar extends Disposable {
         if (this._enableHorizontal && this._enableVertical) {
             this.placeholderBarRect = new Rect('__placeholderBarRect__', {
                 fill: this._trackBackgroundColor!,
+                fillOpacity: this._trackBackgroundOpacity,
                 strokeWidth: this._trackBorderThickness,
                 stroke: this._trackBorderColor!,
+                strokeOpacity: this._trackBorderOpacity,
             });
         }
     }
@@ -605,7 +705,6 @@ export class ScrollBar extends Disposable {
             }));
         }
 
-        // events for pointerdown at scroll track
         if (this.verticalScrollTrack) {
             this._eventSub.add(this.verticalScrollTrack.onPointerDown$.subscribeEvent((evt: unknown, state: EventState) => {
                 const e = evt as IPointerEvent | IMouseEvent;
@@ -617,16 +716,14 @@ export class ScrollBar extends Disposable {
             }));
         }
 
-        // drag events for vertical scrollbar
-        // scene.input-manager@_onPointerDown --> base-object@triggerPointerDown!
         if (this.verticalThumbRect) {
             this._eventSub.add(this.verticalThumbRect.onPointerDown$.subscribeEvent((evt: unknown, state: EventState) => {
                 const e = evt as IPointerEvent | IMouseEvent;
                 const srcElement = this.verticalThumbRect;
                 this._isVerticalMove = true;
+                mainScene.beginScrollbarDrag(this._viewport);
                 this._lastX = e.offsetX;
                 this._lastY = e.offsetY;
-                // srcElement.fill = this._thumbHoverBackgroundColor!;
                 srcElement?.setProps({
                     fill: this._thumbActiveBackgroundColor!,
                 });
@@ -637,13 +734,12 @@ export class ScrollBar extends Disposable {
             }));
         }
 
-        // pointer down then move on scrollbar
         this._verticalPointerMoveSub = mainScene.onPointerMove$.subscribeEvent((evt: unknown, _state: EventState) => {
             const e = evt as IPointerEvent | IMouseEvent;
             if (!this._isVerticalMove) {
                 return;
             }
-            this._viewport.scrollByBarDeltaValue({
+            this._scheduleBarScrollDelta({
                 y: e.offsetY - this._lastY,
             });
 
@@ -652,8 +748,16 @@ export class ScrollBar extends Disposable {
         });
 
         this._verticalPointerUpSub = mainScene.onPointerUp$.subscribeEvent((_evt: unknown, _state: EventState) => {
+            if (!this._isVerticalMove) {
+                return;
+            }
             const srcElement = this.verticalThumbRect;
+            const hasPendingScroll = this._flushPendingBarScroll(true);
+            if (!hasPendingScroll) {
+                this._viewport.scrollByBarDeltaValue({ y: 0 }, true, { isBarDragEnd: true });
+            }
             this._isVerticalMove = false;
+            mainScene.endScrollbarDrag(this._viewport);
             mainScene.releaseCapturedObject();
             mainScene.enableObjectsEvent();
             srcElement?.setProps({
@@ -664,7 +768,6 @@ export class ScrollBar extends Disposable {
     }
 
     private _horizonHoverFunc(color: string, evt: unknown, state: EventState) {
-        // this._trackThickness = HOVER_TRACK_SIZE;
         this._hThumbMargin = HOVER_THUMB_MARGIN;
         this._resizeHorizontal();
         this._resizeRightBottomCorner();
@@ -698,7 +801,6 @@ export class ScrollBar extends Disposable {
             thumb.setProps({
                 fill: color,
             });
-            // this._trackThickness = HOVER_TRACK_SIZE;
             this._resizeHorizontal();
             this.makeViewDirty(true);
         };
@@ -738,6 +840,7 @@ export class ScrollBar extends Disposable {
             this._eventSub.add(this.horizonThumbRect.onPointerDown$.subscribeEvent((evt: unknown, state: EventState) => {
                 const e = evt as IPointerEvent | IMouseEvent;
                 this._isHorizonMove = true;
+                mainScene.beginScrollbarDrag(this._viewport);
                 this._lastX = e.offsetX;
                 this._lastY = e.offsetY;
                 this.horizonThumbRect?.setProps({
@@ -756,15 +859,22 @@ export class ScrollBar extends Disposable {
             if (!this._isHorizonMove) {
                 return;
             }
-            this._viewport.scrollByBarDeltaValue({
+            this._scheduleBarScrollDelta({
                 x: e.offsetX - this._lastX,
             });
             this._lastX = e.offsetX;
             mainScene.getEngine()?.setCapture();
         });
-        this._horizonPointerUpSub = mainScene.onPointerUp$.subscribeEvent((evt: unknown, state: EventState) => {
-            ;
+        this._horizonPointerUpSub = mainScene.onPointerUp$.subscribeEvent(() => {
+            if (!this._isHorizonMove) {
+                return;
+            }
+            const hasPendingScroll = this._flushPendingBarScroll(true);
+            if (!hasPendingScroll) {
+                this._viewport.scrollByBarDeltaValue({ x: 0 }, true, { isBarDragEnd: true });
+            }
             this._isHorizonMove = false;
+            mainScene.endScrollbarDrag(this._viewport);
             mainScene.releaseCapturedObject();
             mainScene.enableObjectsEvent();
             this.horizonThumbRect?.setProps({

@@ -15,11 +15,15 @@
  */
 
 import type { IDataValidationRule, IRange, Nullable, ObjectMatrix } from '@univerjs/core';
-import type { IDataValidationError } from './f-workbook';
 import { DataValidationStatus } from '@univerjs/core';
 import { DataValidationModel } from '@univerjs/data-validation';
-import { SheetDataValidationModel, SheetsDataValidationValidatorService } from '@univerjs/sheets-data-validation';
+import {
+    getRangesInWorksheet,
+    SheetDataValidationModel,
+    SheetsDataValidationValidatorService,
+} from '@univerjs/sheets-data-validation';
 import { FWorksheet } from '@univerjs/sheets/facade';
+import type { IDataValidationError } from './f-workbook';
 import { FDataValidation } from './f-data-validation';
 
 /**
@@ -29,9 +33,11 @@ export interface IFWorksheetDataValidationMixin {
     /**
      * Get all data validation rules in current sheet.
      * @returns {FDataValidation[]} All data validation rules
+     * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const rules = fWorksheet.getDataValidations();
      * console.log(rules);
      * ```
@@ -39,16 +45,13 @@ export interface IFWorksheetDataValidationMixin {
     getDataValidations(): FDataValidation[];
 
     /**
-     * @deprecated use `getValidatorStatusAsync` instead
-     */
-    getValidatorStatus(): Promise<ObjectMatrix<Nullable<DataValidationStatus>>>;
-
-    /**
      * Get data validation validator status for current sheet.
      * @returns {Promise<ObjectMatrix<Nullable<DataValidationStatus>>>} matrix of validator status
+     * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const status = await fWorksheet.getValidatorStatusAsync();
      * console.log(status);
      * ```
@@ -59,9 +62,11 @@ export interface IFWorksheetDataValidationMixin {
      * get data validation rule by rule id
      * @param ruleId - the rule id
      * @returns {Nullable<FDataValidation>} data validation rule
+     * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const rules = fWorksheet.getDataValidations();
      * console.log(fWorksheet.getDataValidation(rules[0]?.rule.uid));
      * ```
@@ -70,12 +75,13 @@ export interface IFWorksheetDataValidationMixin {
 
     /**
      * Get all data validation errors for current worksheet.
-     * @returns A promise that resolves to an array of validation errors.
+     * @returns {Promise<IDataValidationError[]>} A promise that resolves to an array of validation errors.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
-     * const errors = await fWorksheet.getAllDataValidationError();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
+     * const errors = await fWorksheet.getAllDataValidationErrorAsync();
      * console.log(errors);
      * ```
      */
@@ -91,16 +97,12 @@ export class FWorksheetDataValidationMixin extends FWorksheet implements IFWorks
         return dataValidationModel.getRules(this._workbook.getUnitId(), this._worksheet.getSheetId()).map((rule) => new FDataValidation(rule, this._worksheet, this._injector));
     }
 
-    override getValidatorStatus(): Promise<ObjectMatrix<Nullable<DataValidationStatus>>> {
+    override getValidatorStatusAsync(): Promise<ObjectMatrix<Nullable<DataValidationStatus>>> {
         const validatorService = this._injector.get(SheetsDataValidationValidatorService);
         return validatorService.validatorWorksheet(
             this._workbook.getUnitId(),
             this._worksheet.getSheetId()
         );
-    }
-
-    override getValidatorStatusAsync(): Promise<ObjectMatrix<Nullable<DataValidationStatus>>> {
-        return this.getValidatorStatus();
     }
 
     override getDataValidation(ruleId: string): Nullable<FDataValidation> {
@@ -140,7 +142,7 @@ export class FWorksheetDataValidationMixin extends FWorksheet implements IFWorks
         const sheetName = worksheet.getName();
         const errors: IDataValidationError[] = [];
 
-        for (const range of ranges) {
+        for (const range of getRangesInWorksheet(ranges, worksheet)) {
             const promises: Promise<void>[] = [];
 
             for (let row = range.startRow; row <= range.endRow; row++) {
@@ -149,12 +151,11 @@ export class FWorksheetDataValidationMixin extends FWorksheet implements IFWorks
                         try {
                             const status = await validatorService.validatorCell(unitId, sheetId, row, col);
 
-                            // Only collect errors (non-VALID status)
-                            if (status !== DataValidationStatus.VALID) {
+                            if (status === DataValidationStatus.INVALID) {
                                 const dataValidationModel = this._injector.get(SheetDataValidationModel);
                                 const rule = dataValidationModel.getRuleByLocation(unitId, sheetId, row, col);
                                 if (rule) {
-                                    const cellValue = worksheet.getCell(row, col)?.v || null;
+                                    const cellValue = worksheet.getCell(row, col)?.v ?? null;
                                     const error = this._createDataValidationError(
                                         sheetName,
                                         row,
@@ -199,6 +200,5 @@ export class FWorksheetDataValidationMixin extends FWorksheet implements IFWorks
 
 FWorksheet.extend(FWorksheetDataValidationMixin);
 declare module '@univerjs/sheets/facade' {
-    // eslint-disable-next-line ts/naming-convention
     interface FWorksheet extends IFWorksheetDataValidationMixin {}
 }

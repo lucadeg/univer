@@ -18,6 +18,22 @@ import type enUS from './en-US';
 
 const locale: typeof enUS = {
     design: {
+        Accessibility: {
+            notifications: 'Thông báo',
+            clearInput: 'Xóa nội dung nhập',
+            closeBadge: 'Đóng huy hiệu',
+            close: 'Đóng',
+            menu: 'Trình đơn',
+            previous: 'Trước',
+            next: 'Tiếp theo',
+            imageGallery: 'Thư viện ảnh',
+            image: 'Ảnh {0} trên {1}',
+            zoomIn: 'Phóng to',
+            zoomOut: 'Thu nhỏ',
+            resetZoom: 'Đặt lại thu phóng',
+            increment: 'Tăng',
+            decrement: 'Giảm',
+        },
         Confirm: {
             cancel: 'Hủy bỏ',
             confirm: 'Xác nhận',
@@ -42,24 +58,31 @@ const locale: typeof enUS = {
                 'Tháng 11',
                 'Tháng 12',
             ],
-        },
-        Select: {
-            empty: 'Không có',
+            ariaLabels: {
+                previousMonth: 'Tháng trước',
+                nextMonth: 'Tháng sau',
+                selectYear: 'Chọn năm',
+                selectMonth: 'Chọn tháng',
+            },
         },
         ColorPicker: {
+            hue: 'Sắc độ',
+            opacity: 'Độ đục',
+            spectrum: 'Phổ màu',
             more: 'Màu sắc khác',
             cancel: 'Hủy bỏ',
             confirm: 'Xác nhận',
         },
         GradientColorPicker: {
+            add: 'Thêm điểm chuyển màu',
             linear: 'Tuyến tính',
             radial: 'Tỏa ra',
             angular: 'Góc',
             diamond: 'Hình thoi',
             offset: 'Độ lệch',
             angle: 'Góc',
-            flip: 'Lật',
             delete: 'Xóa',
+            transparency: 'Độ trong suốt',
         },
     },
 };

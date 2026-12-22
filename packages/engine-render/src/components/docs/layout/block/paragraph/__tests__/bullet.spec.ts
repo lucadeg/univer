@@ -14,105 +14,307 @@
  * limitations under the License.
  */
 
-import { ListGlyphType } from '@univerjs/core';
+import type { IBullet, ILists, INestingLevel } from '@univerjs/core';
+import { BulletAlignment, ListGlyphType } from '@univerjs/core';
 import { describe, expect, it } from 'vitest';
 import { dealWithBullet, getDefaultBulletSke } from '../bullet';
 
-describe('paragraph bullet', () => {
-    it('returns default bullet skeleton for missing list definitions', () => {
-        expect(dealWithBullet()).toBeUndefined();
+function createNestingLevel(overrides: Partial<INestingLevel> = {}): INestingLevel {
+    return {
+        bulletAlignment: BulletAlignment.START,
+        glyphFormat: '%1.',
+        startNumber: 1,
+        ...overrides,
+    };
+}
 
-        const fallbackNoList = dealWithBullet(
-            { listId: 'l1', listType: 'decimal', nestingLevel: 0 } as any,
-            {} as any,
-            []
-        );
-        expect(fallbackNoList).toEqual(expect.objectContaining({
-            listId: 'l1',
-            symbol: '\u25CF',
-        }));
+function createLists(nestingLevels: INestingLevel[]): ILists {
+    return {
+        'test-list': {
+            listType: 'test-list',
+            nestingLevel: nestingLevels,
+        },
+    };
+}
 
-        const fallbackNoNesting = dealWithBullet(
-            { listId: 'l2', listType: 'decimal', nestingLevel: 2 } as any,
-            {
-                decimal: {
-                    nestingLevel: [{}],
+function createBullet(overrides: Partial<IBullet> = {}): IBullet {
+    return {
+        listId: 'list-1',
+        listType: 'test-list',
+        nestingLevel: 0,
+        ...overrides,
+    };
+}
+
+it('uses the document font classification for list-marker glyphs', () => {
+    const lists = createLists([createNestingLevel({ textStyle: { ff: 'Authored Roman' } })]);
+    const result = dealWithBullet(createBullet(), lists, undefined, undefined, false, undefined, {
+        fontFamilyClasses: { 'Authored Roman': 'roman' },
+    });
+    expect(result?.fontStyle?.fontFamily).toBe('"Authored Roman", serif');
+    expect(result?.ts?.ff).toBe('Authored Roman');
+});
+
+describe('bullet', () => {
+    describe('dealWithBullet', () => {
+        it('reads a single placeholder digit and preserves following digits and literal percent signs', () => {
+            const lists = createLists([
+                createNestingLevel({ glyphType: ListGlyphType.DECIMAL, startNumber: 0, glyphFormat: '%1%' }),
+                createNestingLevel({ glyphType: ListGlyphType.DECIMAL, startNumber: 0, glyphFormat: '%135.%2' }),
+            ]);
+            const first = dealWithBullet(createBullet(), lists)!;
+            expect(first.symbol).toBe('1%');
+            expect(dealWithBullet(createBullet({ nestingLevel: 1 }), lists, [first])?.symbol).toBe('135.1');
+        });
+
+        it('keeps an explicitly unnumbered level empty even when its format contains a counter', () => {
+            const lists = createLists([createNestingLevel({ glyphType: ListGlyphType.NONE, glyphFormat: '.%1' })]);
+            expect(dealWithBullet(createBullet(), lists)?.symbol).toBe('');
+        });
+
+        it('returns undefined when bullet is missing', () => {
+            expect(dealWithBullet(undefined, {} as unknown as ILists)).toBeUndefined();
+        });
+
+        it('returns undefined when lists is missing', () => {
+            expect(dealWithBullet(createBullet(), undefined as unknown as ILists)).toBeUndefined();
+        });
+
+        it('falls back to default bullet when list is missing', () => {
+            const bullet = createBullet();
+            const result = dealWithBullet(bullet, {} as unknown as ILists);
+            expect(result).toBeDefined();
+            expect(result!.symbol).toBe('\u25CF');
+            expect(result!.listId).toBe('list-1');
+        });
+
+        it('falls back to default bullet when nestingLevel is missing', () => {
+            const bullet = createBullet();
+            const lists = {
+                'test-list': {
+                    listType: 'test-list',
                 },
-            } as any,
-            [{ startIndexItem: 2 } as any, null, { startIndexItem: 8 } as any]
-        );
-        expect(fallbackNoNesting?.startIndexItem).toBe(8);
+            };
+            const result = dealWithBullet(bullet, lists as unknown as ILists);
+            expect(result).toBeDefined();
+            expect(result?.symbol).toBe('\u25CF');
+        });
 
-        expect(getDefaultBulletSke('lx', 3).startIndexItem).toBe(3);
+        it('falls back to default bullet when nesting level index is out of bounds', () => {
+            const bullet = createBullet({ nestingLevel: 5 });
+            const lists = createLists([createNestingLevel()]);
+            const result = dealWithBullet(bullet, lists as unknown as ILists);
+            expect(result).toBeDefined();
+            expect(result?.symbol).toBe('\u25CF');
+        });
+
+        it('generates ordered list symbol with glyphFormat', () => {
+            const bullet = createBullet();
+            const lists = createLists([
+                createNestingLevel({ glyphFormat: '%1.', glyphType: ListGlyphType.DECIMAL }),
+            ]);
+            const result = dealWithBullet(bullet, lists as unknown as ILists);
+            expect(result).toBeDefined();
+            expect(result!.symbol).toBe('2.');
+            expect(result!.bulletType).toBe(true);
+        });
+
+        it.each([
+            [0, '一、'],
+            [9, '十、'],
+            [10, '十一、'],
+            [100, '一百零一、'],
+        ])('generates Chinese counting symbol %s', (startNumber, expected) => {
+            const bullet = createBullet();
+            const lists = createLists([
+                createNestingLevel({ glyphFormat: '%1、', glyphType: ListGlyphType.CHINESE_COUNTING, startNumber }),
+            ]);
+            const result = dealWithBullet(bullet, lists as unknown as ILists);
+            expect(result?.symbol).toBe(expected);
+        });
+
+        it('uses glyphSymbol directly for unordered list', () => {
+            const bullet = createBullet();
+            const lists = createLists([
+                createNestingLevel({ glyphSymbol: '\u2022' }),
+            ]);
+            const result = dealWithBullet(bullet, lists as unknown as ILists);
+            expect(result).toBeDefined();
+            expect(result!.symbol).toBe('\u2022');
+            expect(result!.bulletType).toBe(false);
+        });
+
+        it('maps a legacy Wingdings character code to its Unicode visual equivalent', () => {
+            const bullet = createBullet({ textStyle: { ff: 'Wingdings' } });
+            const lists = createLists([
+                createNestingLevel({ glyphSymbol: '\u00A7' }),
+            ]);
+            const result = dealWithBullet(bullet, lists as unknown as ILists);
+            expect(result).toBeDefined();
+            expect(result!.symbol).toBe('\u25AA');
+            expect(result!.ts.ff).toBe('Wingdings');
+        });
+
+        it('maps the Wingdings arrow used by PowerPoint bullet lists', () => {
+            const bullet = createBullet({ textStyle: { ff: 'Wingdings' } });
+            const lists = createLists([
+                createNestingLevel({ glyphSymbol: '\u00D8' }),
+            ]);
+            const result = dealWithBullet(bullet, lists as unknown as ILists);
+            expect(result?.symbol).toBe('\u27A2');
+        });
+
+        it('preserves explicitly requested compact spacing', () => {
+            const bullet = createBullet();
+            const lists = createLists([createNestingLevel({ glyphSymbol: '\u2022' })]);
+            const result = dealWithBullet(
+                bullet,
+                lists as unknown as ILists,
+                undefined,
+                undefined,
+                true,
+                { fs: 15 }
+            );
+            expect(result!.compactSpacing).toBe(true);
+            expect(result!.preserveTextLineHeight).toBe(true);
+            expect(result!.ts.fs).toBe(15);
+        });
+
+        it('handles multi-level glyphFormat', () => {
+            const bullet = createBullet({ nestingLevel: 1 });
+            const lists = createLists([
+                createNestingLevel({ glyphFormat: '%1.', glyphType: ListGlyphType.DECIMAL }),
+                createNestingLevel({ glyphFormat: '%1.%2.', glyphType: ListGlyphType.DECIMAL }),
+            ]);
+            const listLevelAncestors: Array<Record<string, unknown> | null> = [
+                { startIndexItem: 2, symbol: '2.' },
+                null,
+            ];
+            const result = dealWithBullet(bullet, lists as unknown as ILists, listLevelAncestors as unknown as Parameters<typeof dealWithBullet>[2]);
+            expect(result).toBeDefined();
+            expect(result?.symbol).toBe('2.2.');
+        });
+
+        it('renders legal numbering placeholders as decimal values', () => {
+            const bullet = createBullet({ nestingLevel: 1 });
+            const lists = createLists([
+                createNestingLevel({ glyphType: ListGlyphType.UPPER_ROMAN }),
+                createNestingLevel({
+                    glyphFormat: '%1.%2.',
+                    glyphType: ListGlyphType.DECIMAL,
+                    isLegal: true,
+                }),
+            ]);
+            const listLevelAncestors: Array<Record<string, unknown> | null> = [
+                { startIndexItem: 3, startNumber: 0, symbol: 'III.' },
+                null,
+            ];
+
+            const result = dealWithBullet(
+                bullet,
+                lists as unknown as ILists,
+                listLevelAncestors as unknown as Parameters<typeof dealWithBullet>[2]
+            );
+
+            expect(result?.symbol).toBe('2.2.');
+        });
+
+        it('merges textStyle from bullet and nestingLevel', () => {
+            const bullet = createBullet({ textStyle: { fs: 14 } });
+            const lists = createLists([
+                createNestingLevel({ textStyle: { ff: 'Arial' }, glyphType: ListGlyphType.DECIMAL }),
+            ]);
+            const result = dealWithBullet(bullet, lists as unknown as ILists);
+            expect(result).toBeDefined();
+            expect(result!.ts.fs).toBe(14);
+            expect(result!.ts.ff).toBe('Arial');
+        });
+
+        it('inherits paragraph text style when the bullet has no explicit style', () => {
+            const bullet = createBullet();
+            const lists = createLists([createNestingLevel({ glyphSymbol: '\u2022' })]);
+
+            const result = dealWithBullet(
+                bullet,
+                lists as unknown as ILists,
+                undefined,
+                undefined,
+                true,
+                { ff: 'Arial', fs: 24 }
+            );
+
+            expect(result!.ts.ff).toBe('Arial');
+            expect(result!.ts.fs).toBe(24);
+        });
+
+        it('includes paragraphProperties from nestingLevel', () => {
+            const bullet = createBullet();
+            const lists = createLists([
+                createNestingLevel({
+                    glyphType: ListGlyphType.DECIMAL,
+                    paragraphProperties: {
+                        indentFirstLine: { v: 10 },
+                    },
+                }),
+            ]);
+            const result = dealWithBullet(bullet, lists as unknown as ILists);
+            expect(result).toBeDefined();
+            expect(result!.paragraphProperties).toBeDefined();
+        });
+
+        it('inherits startIndexItem from listLevelAncestors', () => {
+            const bullet = createBullet();
+            const lists = createLists([
+                createNestingLevel({ glyphFormat: '%1.', glyphType: ListGlyphType.DECIMAL }),
+            ]);
+            const listLevelAncestors: Array<Record<string, unknown> | null> = [
+                { startIndexItem: 5, symbol: '5.' },
+            ];
+            const result = dealWithBullet(bullet, lists as unknown as ILists, listLevelAncestors as unknown as Parameters<typeof dealWithBullet>[2]);
+            expect(result).toBeDefined();
+            expect(result?.startIndexItem).toBe(6);
+        });
+
+        it('restarts an ordered sequence without changing the parent level counter', () => {
+            const lists = createLists([
+                createNestingLevel({ glyphFormat: '%1.', glyphType: ListGlyphType.DECIMAL, startNumber: 0 }),
+                createNestingLevel({ glyphFormat: '%2.', glyphType: ListGlyphType.LOWER_LETTER, startNumber: 0 }),
+            ]);
+            const listLevelAncestors: Array<Record<string, unknown> | null> = [
+                { startIndexItem: 3, startNumber: 0, symbol: '2.' },
+                { startIndexItem: 3, startNumber: 0, symbol: 'b.' },
+            ];
+
+            const restarted = dealWithBullet(
+                createBullet({ nestingLevel: 1, startNumber: 0 }),
+                lists as unknown as ILists,
+                listLevelAncestors as unknown as Parameters<typeof dealWithBullet>[2]
+            );
+
+            expect(restarted?.symbol).toBe('a.');
+            expect(restarted?.startIndexItem).toBe(2);
+            expect(restarted?.startNumber).toBe(0);
+            expect(listLevelAncestors[0]?.startIndexItem).toBe(3);
+        });
     });
 
-    it('builds ordered and unordered list symbols from nesting rules', () => {
-        const listLevelAncestors = [
-            { startIndexItem: 4 } as any,
-            { startIndexItem: 3 } as any,
-        ];
-        const lists = {
-            custom: {
-                nestingLevel: [
-                    {
-                        startNumber: 1,
-                        glyphType: ListGlyphType.DECIMAL,
-                        glyphFormat: '%1.',
-                        paragraphProperties: {},
-                        textStyle: {
-                            ff: 'Times New Roman',
-                        },
-                    },
-                    {
-                        startNumber: 1,
-                        glyphType: ListGlyphType.UPPER_LETTER,
-                        glyphFormat: '%1.%2)',
-                        paragraphProperties: {},
-                        textStyle: {
-                            ff: 'Arial',
-                            fs: 11,
-                        },
-                    },
-                ],
-            },
-            unordered: {
-                nestingLevel: [
-                    {
-                        glyphSymbol: '•',
-                        glyphFormat: '',
-                        paragraphProperties: {},
-                        textStyle: {},
-                    },
-                ],
-            },
-        } as any;
+    describe('getDefaultBulletSke', () => {
+        it('returns a default bullet skeleton without an absolute font style', () => {
+            const result = getDefaultBulletSke('list-default');
+            expect(result.listId).toBe('list-default');
+            expect(result.symbol).toBe('\u25CF');
+            expect(result.ts.ff).toBeUndefined();
+            expect(result.ts.fs).toBeUndefined();
+            expect(result.startIndexItem).toBe(1);
+            expect(result.paragraphProperties).toMatchObject({
+                hanging: { v: 21 },
+                indentStart: { v: 21 },
+            });
+        });
 
-        const ordered = dealWithBullet(
-            {
-                listId: 'l-order',
-                listType: 'custom',
-                nestingLevel: 1,
-                textStyle: {
-                    bl: 1,
-                },
-            } as any,
-            lists,
-            listLevelAncestors
-        );
-        expect(ordered?.symbol).toBe('4.D)');
-        expect(ordered?.startIndexItem).toBe(4);
-        expect(ordered?.bulletType).toBe(true);
-
-        const unordered = dealWithBullet(
-            {
-                listId: 'l-unorder',
-                listType: 'unordered',
-                nestingLevel: 0,
-            } as any,
-            lists,
-            listLevelAncestors
-        );
-        expect(unordered?.symbol).toBe('•');
-        expect(unordered?.bulletType).toBe(false);
+        it('uses custom startIndex', () => {
+            const result = getDefaultBulletSke('list-default', 10);
+            expect(result.startIndexItem).toBe(10);
+        });
     });
 });

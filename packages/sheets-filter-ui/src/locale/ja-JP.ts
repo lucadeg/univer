@@ -17,22 +17,29 @@
 import type enUS from './en-US';
 
 const locale: typeof enUS = {
-    'sheets-filter': {
+    'sheets-filter-ui': {
         toolbar: {
             'smart-toggle-filter-tooltip': 'フィルタの切替',
             'clear-filter-criteria': 'フィルタ条件をクリア',
             're-calc-filter-conditions': 'フィルタ条件を再計算',
         },
-        command: {
-            'not-valid-filter-range': '選択範囲に1行しか含まれていないため、フィルタを適用できません。',
-        },
         shortcut: {
             'smart-toggle-filter': 'フィルタの切替',
+        },
+        permission: {
+            filterErr: '範囲は保護されており、フィルターを設定する権限がありません。フィルターを設定するには、作成者に連絡してください。',
         },
         panel: {
             'clear-filter': 'フィルタをクリア',
             cancel: 'キャンセル',
             confirm: '確認',
+            mobile: {
+                resize: 'フィルターパネルのサイズを変更',
+                back: '戻る',
+                column: '{0} 列',
+                'previous-column': '前の列',
+                'next-column': '次の列',
+            },
             'by-values': '値でフィルタ',
             'by-colors': '色でフィルタ',
             'filter-by-cell-fill-color': 'セルの塗りつぶし色でフィルタ',
@@ -42,6 +49,8 @@ const locale: typeof enUS = {
             'filter-only': 'フィルタのみ表示',
             'search-placeholder': '検索語はスペースで区切る',
             'select-all': 'すべて選択',
+            'clear-selection': '選択を解除',
+            'selection-count': '{1} 件中 {0} 件を選択',
             'input-values-placeholder': '値を入力',
             and: 'AND',
             or: 'OR',
@@ -67,9 +76,6 @@ const locale: typeof enUS = {
             between: '範囲内',
             'not-between': '範囲外',
             custom: 'カスタム',
-        },
-        msg: {
-            'filter-header-forbidden': 'フィルタヘッダー行は移動できません。',
         },
         date: {
             1: '1月',

@@ -15,25 +15,49 @@
  */
 
 import type { MenuSchemaType } from '@univerjs/ui';
-import { ContextMenuGroup, ContextMenuPosition, RibbonInsertGroup } from '@univerjs/ui';
+import { FLOAT_TOOLBAR_MENU_POSITION } from '@univerjs/docs-ui';
+import { ContextMenuGroup, ContextMenuPosition, FloatingObjectToolbarPosition, RibbonInsertGroup } from '@univerjs/ui';
 import {
+    AddDocDrawingCommentOperation,
     StartAddCommentOperation,
     ToggleCommentPanelOperation,
 } from '../commands/operations/show-comment-panel.operation';
-import { AddDocCommentMenuItemFactory, ToolbarDocCommentMenuItemFactory } from './menu';
+import {
+    AddDocCommentMenuItemFactory,
+    AddDocDrawingCommentMenuItemFactory,
+    ToolbarDocCommentMenuItemFactory,
+} from './menu';
 
 export const menuSchema: MenuSchemaType = {
-    [RibbonInsertGroup.MEDIA]: {
+    [RibbonInsertGroup.OTHERS]: {
         [ToggleCommentPanelOperation.id]: {
-            order: 3,
+            order: 0,
+            gridLayout: { row: 1, column: 1, showLabel: true },
             menuItemFactory: ToolbarDocCommentMenuItemFactory,
         },
+        [StartAddCommentOperation.id]: {
+            order: 0.1,
+            gridLayout: { row: 2, column: 1, showLabel: true },
+            menuItemFactory: AddDocCommentMenuItemFactory,
+        },
     },
-    [ContextMenuPosition.MAIN_AREA]: {
+    [FLOAT_TOOLBAR_MENU_POSITION]: {
+        [StartAddCommentOperation.id]: {
+            order: 21,
+            menuItemFactory: AddDocCommentMenuItemFactory,
+        },
+    },
+    [FloatingObjectToolbarPosition.DOC]: {
+        [AddDocDrawingCommentOperation.id]: {
+            order: 10,
+            menuItemFactory: AddDocDrawingCommentMenuItemFactory,
+        },
+    },
+    [ContextMenuPosition.DRAWING]: {
         [ContextMenuGroup.DATA]: {
-            [StartAddCommentOperation.id]: {
+            [AddDocDrawingCommentOperation.id]: {
                 order: 1,
-                menuItemFactory: AddDocCommentMenuItemFactory,
+                menuItemFactory: AddDocDrawingCommentMenuItemFactory,
             },
         },
     },

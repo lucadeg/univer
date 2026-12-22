@@ -14,16 +14,28 @@
  * limitations under the License.
  */
 
+import type { IAccessor } from '@univerjs/core';
 import type { IShortcutItem } from '@univerjs/ui';
-import { KeyCode } from '@univerjs/ui';
+import { IUniverInstanceService, UniverInstanceType } from '@univerjs/core';
+import { DocSkeletonManagerService } from '@univerjs/docs';
+import { DocumentEditArea, IRenderManagerService, withCurrentTypeOfRenderer } from '@univerjs/engine-render';
+import { KeyCode, MetaKeys } from '@univerjs/ui';
 import { EnterCommand } from '../commands/commands/auto-format.command';
+import { BreakLineCommand } from '../commands/commands/break-line.command';
 import { DeleteLeftCommand, DeleteRightCommand } from '../commands/commands/doc-delete.command';
-import { whenDocAndEditorFocused, whenDocAndEditorFocusedWithBreakLine } from './utils';
+import { CloseHeaderFooterCommand } from '../commands/commands/doc-header-footer.command';
+import { whenDocAndEditorFocused, whenDocAndEditorFocusedWithBreakLine, whenTextEditorFocused } from './utils';
 
 export const BreakLineShortcut: IShortcutItem = {
     id: EnterCommand.id,
     preconditions: whenDocAndEditorFocusedWithBreakLine,
     binding: KeyCode.ENTER,
+};
+
+export const SoftBreakLineShortcut: IShortcutItem = {
+    id: BreakLineCommand.id,
+    preconditions: whenDocAndEditorFocusedWithBreakLine,
+    binding: KeyCode.ENTER | MetaKeys.SHIFT,
 };
 
 export const DeleteLeftShortcut: IShortcutItem = {
@@ -38,14 +50,56 @@ export const DeleteRightShortcut: IShortcutItem = {
     binding: KeyCode.DELETE,
 };
 
-// export const TabShortcut: IShortcutItem = {
-//     id: DocTabCommand.id,
-//     preconditions: whenDocAndEditorFocused,
-//     binding: KeyCode.TAB,
-// };
+export function createCloseHeaderFooterShortcut(accessor: IAccessor): IShortcutItem {
+    return {
+        id: CloseHeaderFooterCommand.id,
+        binding: KeyCode.ESC,
+        preconditions: (context) => {
+            // Matching a shortcut consumes Escape even when its command returns false.
+            // Leave it available to an open sidebar while the caret is in the body.
+            if (!whenDocAndEditorFocused(context)) {
+                return false;
+            }
 
-// export const ShiftTabShortcut: IShortcutItem = {
-//     id: DocShiftTabCommand.id,
-//     preconditions: whenDocAndEditorFocused,
-//     binding: KeyCode.TAB | MetaKeys.SHIFT,
-// };
+            // Formula editors also register Docs shortcuts without a document renderer.
+            const skeleton = withCurrentTypeOfRenderer(
+                UniverInstanceType.UNIVER_DOC,
+                DocSkeletonManagerService,
+                accessor.get(IUniverInstanceService),
+                accessor.get(IRenderManagerService)
+            );
+            const area = skeleton?.getViewModel()?.getEditArea();
+            return area === DocumentEditArea.HEADER || area === DocumentEditArea.FOOTER;
+        },
+    };
+}
+
+export const DeleteWordLeftShortcut: IShortcutItem = {
+    id: DeleteLeftCommand.id,
+    preconditions: whenTextEditorFocused,
+    binding: KeyCode.BACKSPACE | MetaKeys.CTRL_COMMAND,
+    mac: KeyCode.BACKSPACE | MetaKeys.ALT,
+    staticParameters: { granularity: 'word' },
+};
+
+export const DeleteWordRightShortcut: IShortcutItem = {
+    id: DeleteRightCommand.id,
+    preconditions: whenTextEditorFocused,
+    mac: KeyCode.DELETE | MetaKeys.ALT,
+    staticParameters: { granularity: 'word' },
+};
+
+export const DeleteLineStartShortcut: IShortcutItem = {
+    id: DeleteLeftCommand.id,
+    preconditions: whenTextEditorFocused,
+    mac: KeyCode.BACKSPACE | MetaKeys.CTRL_COMMAND,
+    staticParameters: { granularity: 'line' },
+};
+
+export const DeleteLineEndShortcut: IShortcutItem = {
+    id: DeleteRightCommand.id,
+    preconditions: whenTextEditorFocused,
+    binding: KeyCode.DELETE | MetaKeys.CTRL_COMMAND,
+    mac: KeyCode.DELETE | MetaKeys.MAC_CTRL,
+    staticParameters: { granularity: 'line' },
+};

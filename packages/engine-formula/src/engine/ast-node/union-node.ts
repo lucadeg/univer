@@ -14,11 +14,15 @@
  * limitations under the License.
  */
 
-import type { BaseReferenceObject, FunctionVariantType } from '../reference-object/base-reference-object';
+import type { FunctionVariantType } from '../reference-object/base-reference-object';
+import type { MultiAreaReferenceObject } from '../reference-object/multi-area-reference-object';
 import { ErrorType } from '../../basics/error-type';
 import { matchToken } from '../../basics/token';
+import { IFormulaCurrentConfigService } from '../../services/current-data.service';
 import { IFunctionService } from '../../services/function.service';
 import { LexerNode } from '../analysis/lexer-node';
+import { BaseReferenceObject } from '../reference-object/base-reference-object';
+import { createThreeDimensionalReference, expandSheetSpan } from '../utils/three-dimensional-reference';
 import { getRangeReferenceObjectFromCache } from '../utils/value-object';
 import { ErrorValueObject } from '../value-object/base-value-object';
 import { BaseAstNode } from './base-ast-node';
@@ -28,12 +32,25 @@ import { NODE_ORDER_MAP, NodeType } from './node-type';
 // const UNION_EXECUTOR_NAME = 'UNION';
 
 export class UnionNode extends BaseAstNode {
-    constructor(operatorString: string) {
+    constructor(
+        operatorString: string,
+        private readonly _currentConfigService: IFormulaCurrentConfigService
+    ) {
         super(operatorString);
     }
 
     override get nodeType() {
         return NodeType.UNION;
+    }
+
+    override isAddress() {
+        return this.getToken() === matchToken.COLON && this.getChildren().some((child) => {
+            if (child.nodeType === NodeType.UNION) {
+                return child.isAddress();
+            }
+            // Literal references and sheet-name tokens have fixed endpoints.
+            return child.nodeType !== NodeType.REFERENCE && child.nodeType !== NodeType.VALUE;
+        });
     }
 
     override execute() {
@@ -51,25 +68,69 @@ export class UnionNode extends BaseAstNode {
 
         let result: FunctionVariantType;
         if (this.getToken() === matchToken.COLON) {
-            result = this._unionFunction(leftNode, rightNode) as FunctionVariantType;
+            result = this._createThreeDimensionalReference(leftChild.getToken(), rightChild)
+                ?? this._unionFunction(leftNode, rightNode);
         } else {
             result = ErrorValueObject.create(ErrorType.NAME);
+        }
+        if (result instanceof BaseReferenceObject) {
+            result = expandSheetSpan(result, this._currentConfigService) ?? result;
         }
         this.setValue(result);
     }
 
-    private _unionFunction(variant1: FunctionVariantType, variant2: FunctionVariantType) {
-        if (variant1.isError() || variant2.isError()) {
-            return ErrorValueObject.create(ErrorType.REF);
+    private _createThreeDimensionalReference(
+        firstSheetToken: string,
+        rightChild: BaseAstNode
+    ): MultiAreaReferenceObject | ErrorValueObject | undefined {
+        const rightNode = rightChild.getValue();
+        if (!(rightNode instanceof BaseReferenceObject)) {
+            return;
         }
 
-        if (!variant1.isReferenceObject() || !variant2.isReferenceObject()) {
-            return ErrorValueObject.create(ErrorType.REF);
+        const source = rightNode;
+        // Merged rectangular references lose their tokens; inspect the original endpoint.
+        let lastSheetNode = rightChild;
+        while (lastSheetNode.getToken() === matchToken.COLON) {
+            lastSheetNode = lastSheetNode.getChildren()[0];
+        }
+        if (firstSheetToken.trim().startsWith("'") && firstSheetToken.trim().endsWith("'")) {
+            return ErrorValueObject.create(ErrorType.NAME);
+        }
+        const firstSheetName = firstSheetToken.trim();
+        const lastSheetName = source.getForcedSheetName();
+        if (!firstSheetName || !lastSheetName) {
+            return;
         }
 
-        variant1 = variant1 as BaseReferenceObject;
+        const sheetsInfo = this._currentConfigService.getSheetsInfo(source.getUnitId());
+        if (
+            lastSheetNode.getToken().trim().startsWith("'") &&
+            Object.values(sheetsInfo.sheetNameMap).some((name) => name.toLocaleLowerCase() === firstSheetName.toLocaleLowerCase())
+        ) {
+            return ErrorValueObject.create(ErrorType.NAME);
+        }
+        return createThreeDimensionalReference(firstSheetName, lastSheetName, source, sheetsInfo);
+    }
 
-        variant2 = variant2 as BaseReferenceObject;
+    private _unionFunction(
+        variant1: FunctionVariantType,
+        variant2: FunctionVariantType
+    ): FunctionVariantType {
+        if (variant1.isError()) {
+            return variant1;
+        }
+        if (variant2.isError()) {
+            return variant2;
+        }
+
+        if (!(variant1 instanceof BaseReferenceObject) || !(variant2 instanceof BaseReferenceObject)) {
+            return ErrorValueObject.create(ErrorType.VALUE);
+        }
+
+        if (this.isAddress() && (variant1.getUnitId() !== variant2.getUnitId() || variant1.getSheetId() !== variant2.getSheetId())) {
+            return ErrorValueObject.create(ErrorType.VALUE);
+        }
 
         return getRangeReferenceObjectFromCache(variant1, variant2);
 
@@ -90,7 +151,10 @@ export class UnionNode extends BaseAstNode {
 }
 
 export class UnionNodeFactory extends BaseAstNodeFactory {
-    constructor(@IFunctionService private readonly _functionService: IFunctionService) {
+    constructor(
+        @IFunctionService private readonly _functionService: IFunctionService,
+        @IFormulaCurrentConfigService private readonly _currentConfigService: IFormulaCurrentConfigService
+    ) {
         super();
     }
 
@@ -99,7 +163,7 @@ export class UnionNodeFactory extends BaseAstNodeFactory {
     }
 
     override create(param: string): BaseAstNode {
-        return new UnionNode(param);
+        return new UnionNode(param, this._currentConfigService);
     }
 
     override checkAndCreateNodeType(param: LexerNode | string) {

@@ -16,11 +16,33 @@
 
 import type { IDisposable } from '@univerjs/core';
 import type { IMessageProps } from '@univerjs/design';
-import type { BuiltInUIPart, ComponentType, IComponentOptions, IDialogPartMethodOptions, IFontConfig, ISidebarMethodOptions } from '@univerjs/ui';
-import type { IFacadeMenuItem, IFacadeSubmenuItem } from './f-menu-builder';
+import type {
+    BuiltInUIPart,
+    ComponentType,
+    IComponentOptions,
+    IDialogPartMethodOptions,
+    IFontConfig,
+    ISidebarMethodOptions,
+    MenuConfig,
+    RibbonType,
+} from '@univerjs/ui';
+import { IConfigService } from '@univerjs/core';
 import { FUniver } from '@univerjs/core/facade';
 import { IRenderManagerService } from '@univerjs/engine-render';
-import { ComponentManager, connectInjector, CopyCommand, IDialogService, IFontService, IMessageService, ISidebarService, IUIPartsService, PasteCommand } from '@univerjs/ui';
+import {
+    ComponentManager,
+    connectInjector,
+    CopyCommand,
+    IDialogService,
+    IFontService,
+    IMenuManagerService,
+    IMessageService,
+    ISidebarService,
+    IUIPartsService,
+    PasteCommand,
+    UI_PLUGIN_CONFIG_KEY,
+} from '@univerjs/ui';
+import type { IFacadeMenuItem, IFacadeSubmenuItem } from './f-menu-builder';
 import { FMenu, FSubmenu } from './f-menu-builder';
 import { FShortcut } from './f-shortcut';
 
@@ -53,7 +75,8 @@ export interface IFUniverUIMixin {
      *
      * // Trigger a shortcut
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1');
      * fRange.activate();
      * fRange.setValue('Hello Univer');
@@ -81,7 +104,8 @@ export interface IFUniverUIMixin {
      * // this example listens for the cell click event and executes the copy and paste code.
      * univerAPI.addEvent(univerAPI.Event.CellClicked, async (params) => {
      *   const fWorkbook = univerAPI.getActiveWorkbook();
-     *   const fWorksheet = fWorkbook.getActiveSheet();
+     *   const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     *   if (!fWorksheet) return;
      *
      *   // Copy the range A1:B2 to the clipboard
      *   const fRange = fWorksheet.getRange('A1:B2');
@@ -112,7 +136,8 @@ export interface IFUniverUIMixin {
      * // this example listens for the cell click event and executes the copy and paste code.
      * univerAPI.addEvent(univerAPI.Event.CellClicked, async (params) => {
      *   const fWorkbook = univerAPI.getActiveWorkbook();
-     *   const fWorksheet = fWorkbook.getActiveSheet();
+     *   const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     *   if (!fWorksheet) return;
      *
      *   // Copy the range A1:B2 to the clipboard
      *   const fRange = fWorksheet.getRange('A1:B2');
@@ -139,7 +164,7 @@ export interface IFUniverUIMixin {
      * @param {IFacadeMenuItem} menuItem the menu item
      * @returns the {@link FMenu} object
      * @example
-     * ```ts
+     * ```tsx
      * // Univer Icon can be viewed at https://docs.univer.ai/icons
      * import { SmileIcon } from '@univerjs/icons'
      *
@@ -221,12 +246,28 @@ export interface IFUniverUIMixin {
     createSubmenu(submenuItem: IFacadeSubmenuItem): FSubmenu;
 
     /**
-     * Open a sidebar.
-     * @deprecated Please use `univerAPI.openSidebar` instead.
-     * @param {ISidebarMethodOptions} params the sidebar options
-     * @returns {IDisposable} the disposable object
+     * Merge menu overrides and refresh the UI immediately. Overrides also apply to menus registered later.
+     * Use the same configuration as the UI plugin or preset's `menu` option.
+     * @param {MenuConfig} config Overrides keyed by menu item ID, ribbon tab key, or ribbon group key.
+     * Unspecified properties keep their current values. Lower `order` values come first among siblings.
+     * `gridLayout` applies only to the grid ribbon and uses 1-based positions within a two-row group.
+     * @returns the {@link FUniver} instance for chaining
+     * @example
+     * ```ts
+     * univerAPI.updateMenuConfig({
+     *   'ribbon.insert': { order: -1 },
+     *   'ribbon.start.format': { order: -1 },
+     *   'sheet.command.set-range-bold': {
+     *     order: 0,
+     *     gridLayout: { row: 2, column: 2, showLabel: true, width: 80 },
+     *   },
+     *   'sheet.command.set-range-italic': {
+     *     gridLayout: { row: 2, column: 1 },
+     *   },
+     * });
+     * ```
      */
-    openSiderbar(params: ISidebarMethodOptions): IDisposable;
+    updateMenuConfig(config: MenuConfig): FUniver;
 
     /**
      * Open a sidebar.
@@ -259,7 +300,7 @@ export interface IFUniverUIMixin {
      * @param {IDialogPartMethodOptions} dialog the dialog options
      * @returns {IDisposable} the disposable object
      * @example
-     * ```ts
+     * ```tsx
      * import { Button } from '@univerjs/design';
      *
      * univerAPI.openDialog({
@@ -301,6 +342,7 @@ export interface IFUniverUIMixin {
     /**
      * Show a message.
      * @returns {FUniver} the {@link FUniver} instance for chaining
+     * @param {IMessageProps} options Message content, type, duration, and other display options.
      * @example
      * ```ts
      * univerAPI.showMessage({
@@ -313,11 +355,22 @@ export interface IFUniverUIMixin {
     showMessage(options: IMessageProps): FUniver;
 
     /**
+     * Set the ribbon layout type.
+     * @param {RibbonType} ribbonType The ribbon layout type.
+     * @returns the {@link FUniver} instance for chaining
+     * @example
+     * ```ts
+     * univerAPI.setRibbonType('grid');
+     * ```
+     */
+    setRibbonType(ribbonType: RibbonType): FUniver;
+
+    /**
      * Set the visibility of a built-in UI part.
      * @param {BuiltInUIPart} key the built-in UI part
      * @param {boolean} visible the visibility
      * @returns the {@link FUniver} instance for chaining
-     * example
+     * @example
      * ```ts
      * // Hide header, footer, and toolbar
      * univerAPI.setUIVisible(univerAPI.Enum.BuiltInUIPart.HEADER, false)
@@ -356,17 +409,20 @@ export interface IFUniverUIMixin {
      * univerAPI.registerUIPart(univerAPI.Enum.BuiltInUIPart.CUSTOM_HEADER, () => React.createElement('h1', null, 'Custom Header'));
      * ```
      */
-    registerUIPart(key: BuiltInUIPart, component: any): IDisposable;
+    registerUIPart(key: BuiltInUIPart, component: ComponentType): IDisposable;
 
     /**
-     * Register an component.
+     * Register a component, overriding its built-in default regardless of registration order.
+     * Register before opening the corresponding view; mounted views do not update automatically.
      * @param {string} name - The name of the component.
      * @param {ComponentType} component - The component.
-     * @param {IComponentOptions} [options] - The options of the component.
-     * @returns {IDisposable} The disposable object.
+     * @param {IComponentOptions} [options] - Component options. `override` defaults to true; pass false to register a default.
+     * @returns {IDisposable} Disposes this registration, restoring the current built-in default when available.
+     * @throws When another override is already registered for this name. Dispose it before registering a replacement.
      * @example
-     * ```ts
-     * const fWorksheet = univerAPI.getActiveWorkbook().getActiveSheet();
+     * ```tsx
+     * const fWorksheet = univerAPI.getActiveWorkbook().getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Register a range loading component
      * const RangeLoading = () => {
@@ -424,16 +480,18 @@ export interface IFUniverUIMixin {
      * @param fonts The array of font configurations to add.
      * @example
      * ```ts
+     * import { FontCategory } from '@univerjs/ui';
+     *
      * univerAPI.addFonts([
      *   {
      *     value: 'CustomFont1',
      *     label: 'Custom Font 1',
-     *     category: 'sans-serif',
+     *     category: FontCategory.SANS_SERIF,
      *   },
      *   {
      *     value: 'CustomFont2',
      *     label: 'Custom Font 2',
-     *     category: 'serif',
+     *     category: FontCategory.SERIF,
      *   },
      * ]);
      * ```
@@ -469,13 +527,14 @@ export class FUniverUIMixin extends FUniver implements IFUniverUIMixin {
         return this._injector.createInstance(FSubmenu, submenuItem);
     }
 
-    override openSiderbar(params: ISidebarMethodOptions): IDisposable {
-        const sideBarService = this._injector.get(ISidebarService);
-        return sideBarService.open(params);
+    override updateMenuConfig(config: MenuConfig): FUniver {
+        this._injector.get(IMenuManagerService).updateMenuConfig(config);
+        return this;
     }
 
     override openSidebar(params: ISidebarMethodOptions): IDisposable {
-        return this.openSiderbar(params);
+        const sideBarService = this._injector.get(ISidebarService);
+        return sideBarService.open(params);
     }
 
     override openDialog(dialog: IDialogPartMethodOptions): IDisposable {
@@ -499,6 +558,12 @@ export class FUniverUIMixin extends FUniver implements IFUniverUIMixin {
         return this;
     }
 
+    override setRibbonType(ribbonType: RibbonType): FUniver {
+        const configService = this._injector.get(IConfigService);
+        configService.setConfig(UI_PLUGIN_CONFIG_KEY, { ribbonType }, { merge: true });
+        return this;
+    }
+
     override setUIVisible(ui: BuiltInUIPart, visible: boolean): FUniver {
         const uiPartService = this._injector.get(IUIPartsService);
         uiPartService.setUIVisible(ui, visible);
@@ -510,19 +575,22 @@ export class FUniverUIMixin extends FUniver implements IFUniverUIMixin {
         return uiPartService.isUIVisible(ui);
     }
 
-    override registerUIPart(key: BuiltInUIPart, component: any): IDisposable {
+    override registerUIPart(key: BuiltInUIPart, component: ComponentType): IDisposable {
         const uiPartService = this._injector.get(IUIPartsService);
         return uiPartService.registerComponent(key, () => connectInjector(component, this._injector));
     }
 
-    override registerComponent(name: string, component: any, options?: IComponentOptions): IDisposable {
+    override registerComponent(name: string, component: ComponentType, options?: IComponentOptions): IDisposable {
         const componentManager = this._injector.get(ComponentManager);
-        return this.disposeWithMe(componentManager.register(name, component, options));
+        return this.disposeWithMe(componentManager.register(name, component, {
+            ...options,
+            override: options?.override ?? true,
+        }));
     }
 
     override setCurrent(unitId: string): void {
         const rendererManagerService = this._injector.get(IRenderManagerService);
-        const renderUnit = rendererManagerService.getRenderById(unitId);
+        const renderUnit = rendererManagerService.getRenderUnitById(unitId);
         if (!renderUnit) {
             throw new Error('Unit not found');
         }
@@ -540,6 +608,5 @@ export class FUniverUIMixin extends FUniver implements IFUniverUIMixin {
 
 FUniver.extend(FUniverUIMixin);
 declare module '@univerjs/core/facade' {
-    // eslint-disable-next-line ts/naming-convention
     interface FUniver extends IFUniverUIMixin { }
 }

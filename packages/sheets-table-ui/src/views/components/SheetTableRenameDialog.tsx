@@ -14,27 +14,33 @@
  * limitations under the License.
  */
 
-import type { IDefinedNamesService } from '@univerjs/engine-formula';
 import { ICommandService, IUniverInstanceService, LocaleService } from '@univerjs/core';
-import { Button, Input } from '@univerjs/design';
-import { IDefinedNamesService as IDefinedNamesServiceIdentifier } from '@univerjs/engine-formula';
-import { getExistingNamesSet, SetSheetTableCommand, TableManager, validateSheetTableName } from '@univerjs/sheets-table';
+import { ActionRow, Button, Input } from '@univerjs/design';
+import { IDefinedNamesService } from '@univerjs/engine-formula';
+import {
+    getExistingNamesSet,
+    SetSheetTableCommand,
+    TableManager,
+    validateSheetTableName,
+} from '@univerjs/sheets-table';
 import { useDependency } from '@univerjs/ui';
 import { useMemo, useState } from 'react';
+import type { LocaleKey } from '../../locale/types';
 
 export interface ISheetTableRenameDialogProps {
     unitId: string;
     tableId: string;
     onClose: () => void;
+    ActionRowComponent?: typeof ActionRow;
 }
 
 export function SheetTableRenameDialog(props: ISheetTableRenameDialogProps) {
-    const { unitId, tableId, onClose } = props;
+    const { unitId, tableId, onClose, ActionRowComponent = ActionRow } = props;
     const localeService = useDependency(LocaleService);
     const commandService = useDependency(ICommandService);
     const tableManager = useDependency<TableManager>(TableManager);
     const univerInstanceService = useDependency(IUniverInstanceService);
-    const definedNamesService = useDependency<IDefinedNamesService>(IDefinedNamesServiceIdentifier);
+    const definedNamesService = useDependency<IDefinedNamesService>(IDefinedNamesService);
     const table = tableManager.getTableById(unitId, tableId);
     const [value, setValue] = useState(table?.getDisplayName() ?? '');
     const [error, setError] = useState('');
@@ -63,7 +69,7 @@ export function SheetTableRenameDialog(props: ISheetTableRenameDialogProps) {
 
         const validation = validateSheetTableName(nextName, existingNames);
         if (!validation.valid) {
-            setError(localeService.t('sheets-table.tableNameError'));
+            setError(localeService.t<LocaleKey>('sheets-table-ui.tableNameError'));
             return;
         }
 
@@ -77,14 +83,12 @@ export function SheetTableRenameDialog(props: ISheetTableRenameDialogProps) {
 
     return (
         <div
-            className={`
-              univer-box-border univer-flex univer-w-full univer-flex-col univer-gap-4 univer-pb-3 univer-pt-2
-            `}
+            className="univer-box-border univer-flex univer-w-full univer-flex-col univer-gap-4"
         >
             <Input
                 size="middle"
                 value={value}
-                placeholder={localeService.t('sheets-table.renamePlaceholder')}
+                placeholder={localeService.t<LocaleKey>('sheets-table-ui.renamePlaceholder')}
                 onChange={(nextValue) => {
                     setValue(nextValue);
                     setError('');
@@ -97,10 +101,12 @@ export function SheetTableRenameDialog(props: ISheetTableRenameDialogProps) {
                 autoFocus
             />
             {error ? <div className="-univer-mt-2 univer-text-sm univer-text-red-500">{error}</div> : null}
-            <div className="univer-flex univer-w-full univer-items-center univer-justify-end univer-gap-2">
-                <Button className="univer-min-w-16" onClick={onClose}>{localeService.t('sheets-table.cancel')}</Button>
-                <Button className="univer-min-w-16" variant="primary" onClick={handleConfirm}>{localeService.t('sheets-table.confirm')}</Button>
-            </div>
+            <ActionRowComponent
+                className="univer-flex univer-w-full univer-items-center univer-justify-end univer-gap-2"
+            >
+                <Button className="univer-min-w-16" onClick={onClose}>{localeService.t<LocaleKey>('sheets-table-ui.cancel')}</Button>
+                <Button className="univer-min-w-16" variant="primary" onClick={handleConfirm}>{localeService.t<LocaleKey>('sheets-table-ui.confirm')}</Button>
+            </ActionRowComponent>
         </div>
     );
 }

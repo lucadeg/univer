@@ -14,28 +14,66 @@
  * limitations under the License.
  */
 
-import type { IDocDrawingBase, IDocDrawingPosition, Nullable } from '@univerjs/core';
-import type { BaseObject, Documents, IDocumentSkeletonGlyph, IDocumentSkeletonPage, Image, INodeSearch, IPoint, Viewport } from '@univerjs/engine-render';
-import type { IDrawingDocTransform } from '../commands/commands/update-doc-drawing.command';
+import type { DocumentDataModel, IDisposable, IDocDrawingBase, IDocDrawingPosition, Nullable } from '@univerjs/core';
+import type { IDrawingDocTransform, IUpdateDrawingDocTransformCommandParams } from '@univerjs/docs-drawing';
+import type {
+    BaseObject,
+    Documents,
+    IDocumentSkeletonGlyph,
+    IDocumentSkeletonPage,
+    IDocumentSkeletonRow,
+    IDocumentSkeletonTable,
+    Image,
+    IPoint,
+    Viewport,
+} from '@univerjs/engine-render';
 import {
     BooleanNumber,
     COLORS,
     Disposable,
+    DisposableCollection,
     generateRandomId,
     ICommandService,
     IUniverInstanceService,
     ObjectRelativeFromH,
     ObjectRelativeFromV,
     PositionedObjectLayoutType,
-    throttle,
     toDisposable,
     Tools,
+    UniverInstanceType,
 } from '@univerjs/core';
 import { DocSkeletonManagerService } from '@univerjs/docs';
-import { DocSelectionRenderService, getAnchorBounding, getDocObject, getOneTextSelectionRange, NodePositionConvertToCursor, TEXT_RANGE_LAYER_INDEX } from '@univerjs/docs-ui';
+import { findDocDrawing, UpdateDrawingDocTransformCommand } from '@univerjs/docs-drawing';
+import {
+    DocSelectionRenderService,
+    getAnchorBounding,
+    getOneTextSelectionRange,
+    neoGetDocObject,
+    NodePositionConvertToCursor,
+    TEXT_RANGE_LAYER_INDEX,
+} from '@univerjs/docs-ui';
 import { IDrawingManagerService } from '@univerjs/drawing';
-import { DocumentSkeletonPageType, getColor, IRenderManagerService, Liquid, PageLayoutType, Rect, Vector2 } from '@univerjs/engine-render';
-import { IMoveInlineDrawingCommand, ITransformNonInlineDrawingCommand, UpdateDrawingDocTransformCommand } from '../commands/commands/update-doc-drawing.command';
+import {
+    DocumentSkeletonPageType,
+    getColor,
+    IRenderManagerService,
+    Liquid,
+    PageLayoutType,
+    Rect,
+    Vector2,
+} from '@univerjs/engine-render';
+import { filter, switchMap, takeUntil, throttleTime } from 'rxjs';
+import {
+    IMoveInlineDrawingCommand,
+    ITransformNonInlineDrawingCommand,
+} from '../commands/commands/update-doc-drawing.command';
+import { findDrawingAnchor, getDrawingWrappingPosition } from '../utils/drawing-wrapping-position';
+import {
+    getDocsDrawingBehindText,
+    getDocsDrawingClipPage,
+    getDocsPageRelativeDrawingAnchorPage,
+    getDocsTableCellDrawingOffset,
+} from './render-controllers/doc-drawing-transform-update.controller';
 
 const INLINE_DRAWING_ANCHOR_KEY_PREFIX = '__InlineDrawingAnchor__';
 
@@ -56,16 +94,64 @@ interface IDrawingAnchor {
     contentBoxPointGroup?: IPoint[][];
 }
 
-function isInTableCell(nodePosition: INodeSearch) {
-    const { path } = nodePosition;
+export interface IDocsTableCellAnchorContext {
+    cell: IDocumentSkeletonPage;
+    hostPage: IDocumentSkeletonPage;
+    offset: {
+        left: number;
+        top: number;
+    };
+    row: IDocumentSkeletonRow;
+    table: IDocumentSkeletonTable;
+}
 
-    return path.some((p) => p === 'cells');
+export function getDocsTableCellAnchorContext(unitId: string, cell: IDocumentSkeletonPage): Nullable<IDocsTableCellAnchorContext> {
+    const row = cell.parent as IDocumentSkeletonRow | undefined;
+    const table = row?.parent as IDocumentSkeletonTable | undefined;
+    const hostPage = table?.parent as IDocumentSkeletonPage | undefined;
+
+    if (!row || !table || !hostPage || !row.cells?.includes(cell)) {
+        return null;
+    }
+
+    return {
+        cell,
+        hostPage,
+        offset: getDocsTableCellDrawingOffset(unitId, table, row, cell),
+        row,
+        table,
+    };
+}
+
+export function shouldUseDocsDrawingOuterPageOrigin(config: {
+    drawing: Pick<IDocDrawingBase, 'behindDoc' | 'layoutType'>;
+    height: number;
+    hostPage?: IDocumentSkeletonPage;
+    page: IDocumentSkeletonPage;
+    width: number;
+}): boolean {
+    const { drawing, height, hostPage, page, width } = config;
+    if (drawing.layoutType !== PositionedObjectLayoutType.WRAP_NONE) {
+        return false;
+    }
+
+    const behindText = getDocsDrawingBehindText({ drawingOrigin: drawing, hostPage });
+    const clipPage = getDocsDrawingClipPage({
+        drawing: {
+            behindText,
+            transform: { width, height },
+        },
+        hostPage,
+        page,
+    });
+
+    return getDocsPageRelativeDrawingAnchorPage({ page, clipPage, hostPage }) != null;
 }
 
 // Listen doc drawing transformer change, and update drawing data.
 export class DocDrawingTransformerController extends Disposable {
     private _liquid = new Liquid();
-    private _listenerOnImageMap = new Set();
+    private _listenerOnImageMap = new Map<string, IDisposable>();
     // Use to cache the drawings is under transforming or scaling.
     private _transformerCache: Map<string, IDrawingCache> = new Map();
     private _anchorShape: Nullable<Rect>;
@@ -81,7 +167,22 @@ export class DocDrawingTransformerController extends Disposable {
         this._init();
     }
 
+    override dispose(): void {
+        for (const listener of this._listenerOnImageMap.values()) {
+            listener.dispose();
+        }
+        this._listenerOnImageMap.clear();
+        this._transformerCache.clear();
+        this._anchorShape?.dispose();
+        this._anchorShape = null;
+        super.dispose();
+    }
+
     private _init(): void {
+        this.disposeWithMe(this._renderManagerService.disposed$.subscribe((unitId) => {
+            this._listenerOnImageMap.get(unitId)?.dispose();
+            this._listenerOnImageMap.delete(unitId);
+        }));
         this._listenDrawingFocus();
     }
 
@@ -96,8 +197,10 @@ export class DocDrawingTransformerController extends Disposable {
                     const { unitId } = drawingParam;
 
                     if (!this._listenerOnImageMap.has(unitId)) {
-                        this._listenTransformerChange(unitId);
-                        this._listenerOnImageMap.add(unitId);
+                        const listener = this._listenTransformerChange(unitId);
+                        if (listener) {
+                            this._listenerOnImageMap.set(unitId, listener);
+                        }
                     }
                 }
             })
@@ -106,15 +209,27 @@ export class DocDrawingTransformerController extends Disposable {
 
     // Only handle one drawing transformer change.
 
-    // eslint-disable-next-line max-lines-per-function
-    private _listenTransformerChange(unitId: string): void {
-        const transformer = this._getSceneAndTransformerByDrawingSearch(unitId)?.transformer;
+    private _listenTransformerChange(unitId: string): IDisposable | undefined {
+        const context = this._getSceneAndTransformerByDrawingSearch(unitId);
+        const transformer = context?.transformer;
 
         if (transformer == null) {
             return;
         }
 
-        this.disposeWithMe(
+        const listeners = new DisposableCollection();
+        listeners.add(toDisposable(() => {
+            for (const [id, cached] of this._transformerCache) {
+                if (cached.drawing.unitId === unitId) {
+                    this._transformerCache.delete(id);
+                }
+            }
+            if (this._anchorShape && this._anchorShape.getScene() === context?.scene) {
+                this._anchorShape.dispose();
+                this._anchorShape = null;
+            }
+        }));
+        listeners.add(
             toDisposable(
                 transformer.changeStart$.subscribe((state) => {
                     this._transformerCache.clear();
@@ -127,13 +242,13 @@ export class DocDrawingTransformerController extends Disposable {
                             continue;
                         }
 
-                        const documentDataModel = this._univerInstanceService.getUniverDocInstance(drawing.unitId);
-                        const drawingData = documentDataModel?.getSnapshot().drawings?.[drawing.drawingId];
+                        const documentDataModel = this._univerInstanceService.getUnit<DocumentDataModel>(drawing.unitId, UniverInstanceType.UNIVER_DOC);
+                        const drawingData = documentDataModel ? findDocDrawing(documentDataModel.getSnapshot(), drawing.drawingId)?.drawing : undefined;
 
                         if (drawingData?.layoutType === PositionedObjectLayoutType.INLINE) {
                             try {
                                 (object as Image).setOpacity(0.2);
-                            } catch (e) {
+                            } catch {
                             }
                         }
 
@@ -152,17 +267,21 @@ export class DocDrawingTransformerController extends Disposable {
             )
         );
 
-        const throttleMultipleDrawingUpdate = throttle(this._updateMultipleDrawingDocTransform.bind(this), 50);
-        const throttleNonInlineMoveUpdate = throttle(this._nonInlineDrawingTransform.bind(this), 50);
+        // Queued updates belong to the gesture and render that created them.
+        listeners.add(toDisposable(transformer.changeStart$.pipe(
+            switchMap(() => transformer.changing$.pipe(
+                filter(({ objects }) => objects.size > 1),
+                throttleTime(50, undefined, { leading: true, trailing: true }),
+                takeUntil(transformer.changeEnd$)
+            ))
+        ).subscribe(({ objects }) => this._updateMultipleDrawingDocTransform(objects))));
 
-        this.disposeWithMe(
+        listeners.add(
             toDisposable(
                 transformer.changing$.subscribe((state) => {
                     const { objects, offsetX, offsetY } = state;
 
-                    if (objects.size > 1) {
-                        throttleMultipleDrawingUpdate(objects);
-                    } else if (objects.size === 1) {
+                    if (objects.size === 1) {
                         const drawingCache: Nullable<IDrawingCache> = this._transformerCache.values().next().value;
                         const object: BaseObject = objects.values().next().value!;
                         const { width, height, top, left, angle } = object;
@@ -178,10 +297,6 @@ export class DocDrawingTransformerController extends Disposable {
                             return;
                         }
 
-                        if (drawingCache && drawingCache.drawing.layoutType !== PositionedObjectLayoutType.INLINE) {
-                            // throttleNonInlineMoveUpdate(drawingCache.drawing, object, true);
-                        }
-
                         if (drawingCache && drawingCache.drawing.layoutType === PositionedObjectLayoutType.INLINE && offsetX != null && offsetY != null) {
                             this._updateInlineDrawingAnchor(drawingCache.drawing, offsetX, offsetY);
                         }
@@ -191,7 +306,7 @@ export class DocDrawingTransformerController extends Disposable {
         );
 
         // Handle transformer mouseup.
-        this.disposeWithMe(
+        listeners.add(
             toDisposable(
                 // eslint-disable-next-line complexity
                 transformer.changeEnd$.subscribe((state) => {
@@ -208,7 +323,7 @@ export class DocDrawingTransformerController extends Disposable {
                         if (drawingCache?.drawing.layoutType === PositionedObjectLayoutType.INLINE) {
                             try {
                                 (object as Image).setOpacity(1);
-                            } catch (e) {
+                            } catch {
                             }
                         }
                     }
@@ -253,6 +368,7 @@ export class DocDrawingTransformerController extends Disposable {
                 })
             )
         );
+        return listeners;
     }
 
     // eslint-disable-next-line max-lines-per-function
@@ -317,25 +433,40 @@ export class DocDrawingTransformerController extends Disposable {
             if (oldTop !== top || oldLeft !== left) {
                 const verticalDelta = top - oldTop;
                 const horizontalDelta = left - oldLeft;
+                const { positionH, positionV } = drawingData.docTransform;
+                let resolvedPosition: IDocDrawingPosition | undefined;
+                const hasHorizontalOffset = positionH.posOffset != null && positionH.align == null;
+                const hasVerticalOffset = positionV.posOffset != null && positionV.align == null;
+                if (!hasHorizontalOffset || !hasVerticalOffset) {
+                    const manager = this._renderManagerService.getRenderUnitById(unitId)?.with(DocSkeletonManagerService);
+                    const skeleton = manager?.getSkeleton().getSkeletonData();
+                    const viewModel = manager?.getViewModel();
+                    const anchor = skeleton && viewModel ? findDrawingAnchor(unitId, drawing.drawingId, skeleton, viewModel.getEditArea(), drawingData) : null;
+                    if (anchor) {
+                        resolvedPosition = getDrawingWrappingPosition(anchor, drawingData.layoutType, undefined, undefined, { left: horizontalDelta, top: verticalDelta });
+                    }
+                }
+                const posOffsetV = hasVerticalOffset ? positionV.posOffset! + verticalDelta : resolvedPosition?.positionV.posOffset;
+                const posOffsetH = hasHorizontalOffset ? positionH.posOffset! + horizontalDelta : resolvedPosition?.positionH.posOffset;
 
-                if (verticalDelta !== 0) {
+                if (verticalDelta !== 0 && posOffsetV != null) {
                     drawings.push({
                         drawingId: drawing.drawingId,
                         key: 'positionV',
                         value: {
-                            relativeFrom: drawingData.docTransform.positionV.relativeFrom,
-                            posOffset: drawingData.docTransform.positionV.posOffset! + verticalDelta,
+                            relativeFrom: positionV.relativeFrom,
+                            posOffset: posOffsetV,
                         },
                     });
                 }
 
-                if (horizontalDelta !== 0) {
+                if (horizontalDelta !== 0 && posOffsetH != null) {
                     drawings.push({
                         drawingId: drawing.drawingId,
                         key: 'positionH',
                         value: {
-                            relativeFrom: drawingData.docTransform.positionH.relativeFrom,
-                            posOffset: drawingData.docTransform.positionH.posOffset! + horizontalDelta,
+                            relativeFrom: positionH.relativeFrom,
+                            posOffset: posOffsetH,
                         },
                     });
                 }
@@ -343,24 +474,12 @@ export class DocDrawingTransformerController extends Disposable {
         }
 
         if (drawings.length > 0 && unitId && subUnitId) {
-            this._commandService.executeCommand(UpdateDrawingDocTransformCommand.id, {
+            this._commandService.executeCommand<IUpdateDrawingDocTransformCommandParams>(UpdateDrawingDocTransformCommand.id, {
                 unitId,
                 subUnitId,
                 drawings,
             });
         }
-    }
-
-    // TODO: @JOCS, Use to draw and update the drawing anchor.
-    private _updateDrawingAnchor(objects: Map<string, BaseObject>) {
-        if (this._transformerCache.size !== 1) {
-            return;
-        }
-
-        const drawingCache: IDrawingCache = this._transformerCache.values().next().value!;
-        const object = objects.values().next().value!;
-
-        const anchor = this._getDrawingAnchor(drawingCache.drawing, object);
     }
 
     private _updateInlineDrawingAnchor(drawing: IDocDrawingBase, offsetX: number, offsetY: number) {
@@ -378,7 +497,7 @@ export class DocDrawingTransformerController extends Disposable {
     }
 
     private _getInlineDrawingAnchor(drawing: IDocDrawingBase, offsetX: number, offsetY: number): Nullable<IDrawingAnchor> {
-        const currentRender = this._renderManagerService.getRenderById(drawing.unitId);
+        const currentRender = this._renderManagerService.getRenderUnitById(drawing.unitId);
 
         const skeleton = currentRender?.with(DocSkeletonManagerService).getSkeleton();
 
@@ -389,11 +508,6 @@ export class DocDrawingTransformerController extends Disposable {
         const { mainComponent, scene } = currentRender;
         const documentComponent = mainComponent as Documents;
         const activeViewport = scene.getViewports()[0];
-        const {
-            pageLayoutType = PageLayoutType.VERTICAL,
-            pageMarginLeft,
-            pageMarginTop,
-        } = documentComponent.getOffsetConfig();
         let glyphAnchor: Nullable<IDocumentSkeletonGlyph> = null;
         let isBack = false;
         let segmentPageIndex = -1;
@@ -404,13 +518,13 @@ export class DocDrawingTransformerController extends Disposable {
             return;
         }
 
-        const docSelectionRenderService = this._renderManagerService.getRenderById(drawing.unitId)?.with(DocSelectionRenderService);
+        const docSelectionRenderService = this._renderManagerService.getRenderUnitById(drawing.unitId)?.with(DocSelectionRenderService);
 
         if (docSelectionRenderService == null) {
             return;
         }
 
-        const nodeInfo = skeleton?.findNodeByCoord(coord, pageLayoutType, pageMarginLeft, pageMarginTop, {
+        const nodeInfo = skeleton?.findNodeByCoord(coord, documentComponent.getOffsetConfig(), {
             strict: false,
             segmentId: docSelectionRenderService.getSegment(),
             segmentPage: docSelectionRenderService.getSegmentPage(),
@@ -428,14 +542,9 @@ export class DocDrawingTransformerController extends Disposable {
         }
 
         const nodePosition = skeleton?.findPositionByGlyph(glyphAnchor, segmentPageIndex);
-        const docObject = this._getDocObject();
+        const docObject = neoGetDocObject(currentRender);
 
-        if (nodePosition == null || skeleton == null || docObject == null) {
-            return;
-        }
-
-        // TODO: @JOCS, table cell do not support drawings now. so need to disable it.
-        if (isInTableCell(nodePosition)) {
+        if (nodePosition == null || skeleton == null) {
             return;
         }
 
@@ -458,7 +567,7 @@ export class DocDrawingTransformerController extends Disposable {
 
     // eslint-disable-next-line max-lines-per-function, complexity
     private _getDrawingAnchor(drawing: IDocDrawingBase, object: BaseObject): Nullable<IDrawingAnchor> {
-        const currentRender = this._renderManagerService.getRenderById(drawing.unitId);
+        const currentRender = this._renderManagerService.getRenderUnitById(drawing.unitId);
         const skeleton = currentRender?.with(DocSkeletonManagerService).getSkeleton();
 
         const skeletonData = skeleton?.getSkeletonData();
@@ -471,7 +580,8 @@ export class DocDrawingTransformerController extends Disposable {
         const { mainComponent, scene } = currentRender;
         const documentComponent = mainComponent as Documents;
         const activeViewport = scene.getViewports()[0];
-        const { pageLayoutType = PageLayoutType.VERTICAL, pageMarginLeft, pageMarginTop, docsLeft, docsTop } = documentComponent.getOffsetConfig();
+        const offsetConfig = documentComponent.getOffsetConfig();
+        const { pageLayoutType = PageLayoutType.VERTICAL, pageMarginLeft, pageMarginTop, docsLeft, docsTop } = offsetConfig;
         const { left, top, angle } = object;
         let { width, height } = object;
         const { positionV, positionH } = drawing.docTransform;
@@ -484,7 +594,7 @@ export class DocDrawingTransformerController extends Disposable {
         let glyphAnchor: Nullable<IDocumentSkeletonGlyph> = null;
         let segmentId = '';
         let segmentPage = -1;
-        const isBack = false;
+        const isBack = true;
         const docTransform = {
             ...drawing.docTransform,
             size: {
@@ -501,13 +611,13 @@ export class DocDrawingTransformerController extends Disposable {
             return;
         }
 
-        const docSelectionRenderService = this._renderManagerService.getRenderById(drawing.unitId)?.with(DocSelectionRenderService);
+        const docSelectionRenderService = this._renderManagerService.getRenderUnitById(drawing.unitId)?.with(DocSelectionRenderService);
 
         if (docSelectionRenderService == null) {
             return;
         }
 
-        const nodeInfo = skeleton?.findNodeByCoord(coord, pageLayoutType, pageMarginLeft, pageMarginTop, {
+        const nodeInfo = skeleton?.findNodeByCoord(coord, offsetConfig, {
             strict: false,
             segmentId: docSelectionRenderService.getSegment(),
             segmentPage: docSelectionRenderService.getSegmentPage(),
@@ -525,6 +635,7 @@ export class DocDrawingTransformerController extends Disposable {
 
         const line = glyphAnchor.parent?.parent;
         const column = line?.parent;
+        const sectionTop = column?.parent?.top ?? 0;
         const paragraphStartLine = column?.lines.find((l) => l.paragraphIndex === line?.paragraphIndex && l.paragraphStart) ?? column?.lines[0];
         const page = column?.parent?.parent;
 
@@ -534,16 +645,34 @@ export class DocDrawingTransformerController extends Disposable {
 
         this._liquid.reset();
 
-        const pageType = page.type;
+        const tableCellContext = page.type === DocumentSkeletonPageType.CELL ? getDocsTableCellAnchorContext(drawing.unitId, page) : null;
+        const anchorPage = tableCellContext?.hostPage ?? page;
+        const pageType = anchorPage.type;
+        const drawingHostPage = (page.type === DocumentSkeletonPageType.HEADER || page.type === DocumentSkeletonPageType.FOOTER) && segmentPage > -1
+            ? pages[segmentPage]
+            : undefined;
+        const useOuterPageOrigin = shouldUseDocsDrawingOuterPageOrigin({
+            drawing,
+            height: object.height,
+            hostPage: drawingHostPage,
+            page,
+            width: object.width,
+        });
+        let pageOffsetLeft = this._liquid.x;
+        let pageOffsetTop = this._liquid.y;
 
         for (const p of pages) {
+            this._liquid.alignPage(p, documentComponent.pageAlignmentWidth);
             const { headerId, footerId, pageHeight, pageWidth, marginLeft, marginBottom } = p;
             const pIndex = pages.indexOf(p);
 
             if (segmentPage > -1 && pIndex === segmentPage) {
+                pageOffsetLeft = this._liquid.x;
+                pageOffsetTop = this._liquid.y;
+
                 switch (pageType) {
                     case DocumentSkeletonPageType.HEADER: {
-                        const headerSke = skeHeaders.get(headerId)?.get(pageWidth);
+                        const headerSke = skeHeaders.get(headerId)?.get(p.headerLayoutKey ?? pageWidth);
 
                         if (headerSke) {
                             this._liquid.translatePagePadding({
@@ -558,7 +687,7 @@ export class DocDrawingTransformerController extends Disposable {
                     }
 
                     case DocumentSkeletonPageType.FOOTER: {
-                        const footerSke = skeFooters.get(footerId)?.get(pageWidth);
+                        const footerSke = skeFooters.get(footerId)?.get(p.footerLayoutKey ?? pageWidth);
 
                         if (footerSke) {
                             this._liquid.translatePagePadding({
@@ -571,18 +700,32 @@ export class DocDrawingTransformerController extends Disposable {
 
                         break;
                     }
+
+                    default: {
+                        this._liquid.translatePagePadding(p);
+                        break;
+                    }
                 }
 
                 break;
             }
 
+            if (p === anchorPage) {
+                pageOffsetLeft = this._liquid.x;
+                pageOffsetTop = this._liquid.y;
+            }
+
             this._liquid.translatePagePadding(p);
-            if (p === page) {
+            if (p === anchorPage) {
                 break;
             }
 
             this._liquid.restorePagePadding(p);
             this._liquid.translatePage(p, pageLayoutType, pageMarginLeft, pageMarginTop);
+        }
+
+        if (tableCellContext) {
+            this._liquid.translate(tableCellContext.offset.left, tableCellContext.offset.top);
         }
 
         if (positionV.relativeFrom === ObjectRelativeFromV.LINE) {
@@ -597,6 +740,12 @@ export class DocDrawingTransformerController extends Disposable {
         };
 
         switch (positionH.relativeFrom) {
+            case ObjectRelativeFromH.PAGE: {
+                if (useOuterPageOrigin) {
+                    docTransform.positionH.posOffset = left - pageOffsetLeft - docsLeft;
+                }
+                break;
+            }
             case ObjectRelativeFromH.MARGIN: {
                 docTransform.positionH.posOffset = left - this._liquid.x - docsLeft - page.marginLeft;
                 break;
@@ -614,15 +763,17 @@ export class DocDrawingTransformerController extends Disposable {
 
         switch (positionV.relativeFrom) {
             case ObjectRelativeFromV.PAGE: {
-                docTransform.positionV.posOffset = top - this._liquid.y - docsTop - page.marginTop;
+                docTransform.positionV.posOffset = useOuterPageOrigin
+                    ? top - pageOffsetTop - docsTop
+                    : top - this._liquid.y - docsTop + page.marginTop;
                 break;
             }
             case ObjectRelativeFromV.LINE: {
-                docTransform.positionV.posOffset = top - this._liquid.y - docsTop - line.top;
+                docTransform.positionV.posOffset = top - this._liquid.y - docsTop - sectionTop - line.top;
                 break;
             }
             case ObjectRelativeFromV.PARAGRAPH: {
-                docTransform.positionV.posOffset = top - this._liquid.y - docsTop - paragraphStartLine.top;
+                docTransform.positionV.posOffset = top - this._liquid.y - docsTop - sectionTop - paragraphStartLine.top;
                 break;
             }
         }
@@ -632,13 +783,8 @@ export class DocDrawingTransformerController extends Disposable {
         }
 
         const nodePosition = skeleton?.findPositionByGlyph(glyphAnchor, segmentPage);
-        const docObject = this._getDocObject();
-        if (nodePosition == null || skeleton == null || docObject == null) {
-            return;
-        }
-
-        // TODO: @JOCS, table cell do not support drawings now. so need to disable it.
-        if (isInTableCell(nodePosition)) {
+        const docObject = neoGetDocObject(currentRender);
+        if (nodePosition == null || skeleton == null) {
             return;
         }
 
@@ -692,7 +838,7 @@ export class DocDrawingTransformerController extends Disposable {
         }
 
         if (drawings.length > 0 && unitId && subUnitId) {
-            this._commandService.executeCommand(UpdateDrawingDocTransformCommand.id, {
+            this._commandService.executeCommand<IUpdateDrawingDocTransformCommandParams>(UpdateDrawingDocTransformCommand.id, {
                 unitId,
                 subUnitId,
                 drawings,
@@ -719,7 +865,7 @@ export class DocDrawingTransformerController extends Disposable {
     // Limit the drawing to the page area, mainly in the vertical direction,
     // and the upper and lower limits cannot exceed the page margin area.
     private _limitDrawingInPage(drawing: IDocDrawingBase, object: BaseObject) {
-        const currentRender = this._renderManagerService.getRenderById(drawing.unitId);
+        const currentRender = this._renderManagerService.getRenderUnitById(drawing.unitId);
         const { left, top, width, height, angle } = object;
         const skeleton = currentRender?.with(DocSkeletonManagerService).getSkeleton();
 
@@ -815,7 +961,7 @@ export class DocDrawingTransformerController extends Disposable {
             return;
         }
 
-        const renderObject = this._renderManagerService.getRenderById(unitId);
+        const renderObject = this._renderManagerService.getRenderUnitById(unitId);
 
         const scene = renderObject?.scene;
 
@@ -840,7 +986,7 @@ export class DocDrawingTransformerController extends Disposable {
     }
 
     private _createOrUpdateInlineAnchor(unitId: string, pointsGroup: IPoint[][]) {
-        const currentRender = this._renderManagerService.getRenderById(unitId);
+        const currentRender = this._renderManagerService.getRenderUnitById(unitId);
         if (currentRender == null) {
             return;
         }
@@ -878,12 +1024,8 @@ export class DocDrawingTransformerController extends Disposable {
         scene.addObject(anchor, TEXT_RANGE_LAYER_INDEX);
     }
 
-    private _getDocObject() {
-        return getDocObject(this._univerInstanceService, this._renderManagerService);
-    }
-
     private _getPageContentSize(drawing: IDocDrawingBase) {
-        const currentRender = this._renderManagerService.getRenderById(drawing.unitId);
+        const currentRender = this._renderManagerService.getRenderUnitById(drawing.unitId);
         const skeleton = currentRender?.with(DocSkeletonManagerService).getSkeleton();
         const MAX_WIDTH = 500;
         const MAX_HEIGHT = 500;
@@ -902,6 +1044,10 @@ export class DocDrawingTransformerController extends Disposable {
         let page: Nullable<IDocumentSkeletonPage> = null;
 
         for (const p of pages) {
+            if (p.isLayoutPlaceholder || p.isMaterializationPlaceholder) {
+                continue;
+            }
+
             const { skeDrawings } = p;
             if (skeDrawings.has(drawing.drawingId)) {
                 page = p;

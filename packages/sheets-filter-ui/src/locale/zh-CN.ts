@@ -17,22 +17,29 @@
 import type enUS from './en-US';
 
 const locale: typeof enUS = {
-    'sheets-filter': {
+    'sheets-filter-ui': {
         toolbar: {
             'smart-toggle-filter-tooltip': '筛选',
             'clear-filter-criteria': '清除筛选条件',
             're-calc-filter-conditions': '重新计算',
         },
-        command: {
-            'not-valid-filter-range': '选中的区域只有一行，无法进行筛选',
-        },
         shortcut: {
             'smart-toggle-filter': '切换筛选',
+        },
+        permission: {
+            filterErr: '该范围已被保护，目前无筛选权限。如需筛选，请联系创建者。',
         },
         panel: {
             'clear-filter': '清除筛选',
             cancel: '取消',
             confirm: '确认',
+            mobile: {
+                resize: '调整筛选面板',
+                back: '返回',
+                column: '{0} 列',
+                'previous-column': '上一列',
+                'next-column': '下一列',
+            },
             'by-values': '按值',
             'by-colors': '按颜色',
             'filter-by-cell-fill-color': '按单元格填充颜色筛选',
@@ -42,6 +49,8 @@ const locale: typeof enUS = {
             'filter-only': '仅筛选',
             'search-placeholder': '使用空格分隔关键字',
             'select-all': '全选',
+            'clear-selection': '清除选择',
+            'selection-count': '已选 {0}/{1}',
             'input-values-placeholder': '请输入',
             or: '或',
             and: '和',
@@ -67,9 +76,6 @@ const locale: typeof enUS = {
             between: '介于',
             'not-between': '不介于',
             custom: '自定义',
-        },
-        msg: {
-            'filter-header-forbidden': '无法移动筛选行头',
         },
         date: {
             1: '1月',

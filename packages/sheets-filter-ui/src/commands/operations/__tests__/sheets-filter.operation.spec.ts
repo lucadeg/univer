@@ -14,16 +14,31 @@
  * limitations under the License.
  */
 
-import type { Dependency, IOperation, IWorkbookData, Workbook } from '@univerjs/core';
+import type { IOperation, IWorkbookData, Workbook } from '@univerjs/core';
 import type { ISetSheetsFilterRangeMutationParams } from '@univerjs/sheets-filter';
 import type { IEditorBridgeServiceVisibleParam } from '@univerjs/sheets-ui';
-import { CommandType, ICommandService, IContextService, Inject, Injector, LocaleService, LocaleType, Plugin, Univer, UniverInstanceType } from '@univerjs/core';
-import { ActiveDirtyManagerService, IActiveDirtyManagerService, ISheetRowFilteredService, SheetRowFilteredService } from '@univerjs/engine-formula';
-import { RefRangeService, SheetInterceptorService, SheetRangeThemeModel, SheetsSelectionsService, ZebraCrossingCacheController } from '@univerjs/sheets';
-import { SetSheetsFilterRangeMutation, UniverSheetsFilterPlugin } from '@univerjs/sheets-filter';
+import {
+    CommandType,
+    ICommandService,
+    IContextService,
+    Inject,
+    Injector,
+    LocaleService,
+    LocaleType,
+    Plugin,
+    Univer,
+    UniverInstanceType,
+} from '@univerjs/core';
+import { FilterBy, SetSheetsFilterRangeMutation, UniverSheetsFilterPlugin } from '@univerjs/sheets-filter';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SheetsFilterPanelService } from '../../../services/sheets-filter-panel.service';
-import { CloseFilterPanelOperation, FILTER_PANEL_OPENED_KEY, OpenFilterPanelOperation } from '../sheets-filter.operation';
+import { ISheetsFilterPanelService, SheetsFilterPanelService } from '../../../services/sheets-filter-panel.service';
+import {
+    ChangeFilterByOperation,
+    CloseFilterPanelOperation,
+    FILTER_PANEL_OPENED_KEY,
+    OpenFilterPanelOperation,
+    RequestOpenFilterPanelOperation,
+} from '../sheets-filter.operation';
 
 const SetCellEditVisibleOperation: IOperation<IEditorBridgeServiceVisibleParam> = {
     id: 'sheet.operation.set-cell-edit-visible',
@@ -74,16 +89,7 @@ function createFilterOperationTestBed() {
         }
 
         override onStarting(): void {
-            ([
-                [SheetInterceptorService],
-                [SheetsFilterPanelService],
-                [RefRangeService],
-                [SheetsSelectionsService],
-                [SheetRangeThemeModel],
-                [ZebraCrossingCacheController],
-                [IActiveDirtyManagerService, { useClass: ActiveDirtyManagerService }],
-                [ISheetRowFilteredService, { useClass: SheetRowFilteredService }],
-            ] as Dependency[]).forEach((d) => this._injector.add(d));
+            this._injector.add([ISheetsFilterPanelService, { useClass: SheetsFilterPanelService }]);
         }
     }
 
@@ -98,7 +104,9 @@ function createFilterOperationTestBed() {
 
     [
         OpenFilterPanelOperation,
+        RequestOpenFilterPanelOperation,
         CloseFilterPanelOperation,
+        ChangeFilterByOperation,
         SetCellEditVisibleOperation,
     ].forEach((command) => commandService.registerCommand(command));
 
@@ -110,7 +118,7 @@ describe('test sheets filter ui operations', () => {
     let get: Injector['get'];
     let contextService: IContextService;
     let commandService: ICommandService;
-    let sheetsFilterPanelService: SheetsFilterPanelService;
+    let sheetsFilterPanelService: ISheetsFilterPanelService;
 
     beforeEach(() => {
         const testBed = createFilterOperationTestBed();
@@ -119,7 +127,7 @@ describe('test sheets filter ui operations', () => {
 
         contextService = get(IContextService);
         commandService = get(ICommandService);
-        sheetsFilterPanelService = get(SheetsFilterPanelService);
+        sheetsFilterPanelService = get(ISheetsFilterPanelService);
     });
 
     afterEach(() => {
@@ -127,6 +135,53 @@ describe('test sheets filter ui operations', () => {
     });
 
     describe('test "OpenFilerPanelOperation"', () => {
+        it('allows a local panel to handle a request without invoking public filter permission checks', () => {
+            const publicOpen = vi.fn();
+            const listener = commandService.beforeCommandExecuted((command) => {
+                if (command.id === RequestOpenFilterPanelOperation.id) {
+                    (command.params as { handled?: boolean }).handled = true;
+                }
+                if (command.id === OpenFilterPanelOperation.id) {
+                    publicOpen();
+                    throw new Error('Public filter is read-only');
+                }
+            });
+
+            expect(commandService.syncExecuteCommand(RequestOpenFilterPanelOperation.id, {
+                unitId: 'test',
+                subUnitId: 'sheet1',
+                col: 0,
+            })).toBe(true);
+            expect(publicOpen).not.toHaveBeenCalled();
+            expect(contextService.getContextValue(FILTER_PANEL_OPENED_KEY)).toBeFalsy();
+            listener.dispose();
+        });
+
+        it('falls back to the public operation and preserves its failure result', () => {
+            expect(commandService.syncExecuteCommand(RequestOpenFilterPanelOperation.id, {
+                unitId: 'test',
+                subUnitId: 'sheet1',
+                col: 0,
+            })).toBe(false);
+        });
+
+        it('retains the source pane until the filter panel closes', () => {
+            commandService.syncExecuteCommand(SetSheetsFilterRangeMutation.id, {
+                unitId: 'test',
+                subUnitId: 'sheet1',
+                range: { startRow: 0, startColumn: 0, endRow: 5, endColumn: 5 },
+            });
+            expect(commandService.syncExecuteCommand(RequestOpenFilterPanelOperation.id, {
+                unitId: 'test',
+                subUnitId: 'sheet1',
+                col: 0,
+                renderId: 'right-pane',
+            })).toBe(true);
+            expect(sheetsFilterPanelService.renderId).toBe('right-pane');
+            commandService.syncExecuteCommand(CloseFilterPanelOperation.id);
+            expect(sheetsFilterPanelService.renderId).toBeUndefined();
+        });
+
         it('should return false when the filter model is not found', () => {
             const spy = vi.spyOn(sheetsFilterPanelService, 'setupCol');
             expect(commandService.syncExecuteCommand(OpenFilterPanelOperation.id, {
@@ -167,6 +222,33 @@ describe('test sheets filter ui operations', () => {
             expect(commandService.syncExecuteCommand(CloseFilterPanelOperation.id)).toBeTruthy();
             expect(contextService.getContextValue(FILTER_PANEL_OPENED_KEY)).toBeFalsy();
             expect(spy).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    describe('test "ChangeFilterByOperation"', () => {
+        it('should switch the active filter panel to condition filtering', () => {
+            expect(commandService.syncExecuteCommand(SetSheetsFilterRangeMutation.id, {
+                unitId: 'test',
+                subUnitId: 'sheet1',
+                range: { startRow: 0, startColumn: 0, endRow: 5, endColumn: 5 },
+            } as ISetSheetsFilterRangeMutationParams)).toBeTruthy();
+            expect(commandService.syncExecuteCommand(OpenFilterPanelOperation.id, {
+                unitId: 'test',
+                subUnitId: 'sheet1',
+                col: 0,
+            })).toBeTruthy();
+
+            expect(commandService.syncExecuteCommand(ChangeFilterByOperation.id, {
+                filterBy: FilterBy.CONDITIONS,
+            })).toBe(true);
+            expect(sheetsFilterPanelService.filterBy).toBe(FilterBy.CONDITIONS);
+        });
+
+        it('should not switch filter type before a filter panel column is prepared', () => {
+            expect(commandService.syncExecuteCommand(ChangeFilterByOperation.id, {
+                filterBy: FilterBy.CONDITIONS,
+            })).toBe(false);
+            expect(sheetsFilterPanelService.filterBy).toBe(FilterBy.VALUES);
         });
     });
 });

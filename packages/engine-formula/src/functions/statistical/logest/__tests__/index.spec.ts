@@ -14,16 +14,21 @@
  * limitations under the License.
  */
 
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { Logest } from '../index';
+import { getRegisteredFunction } from '../../../__tests__/registered-function-case';
 import { ErrorType } from '../../../../basics/error-type';
 import { ArrayValueObject, transformToValueObject } from '../../../../engine/value-object/array-value-object';
 import { BooleanValueObject, StringValueObject } from '../../../../engine/value-object/primitive-object';
 import { getObjectValue } from '../../../util';
 import { FUNCTION_NAMES_STATISTICAL } from '../../function-names';
-import { Logest } from '../index';
 
 describe('Test logest function', () => {
-    const testFunction = new Logest(FUNCTION_NAMES_STATISTICAL.LOGEST);
+    let testFunction: Logest;
+
+    beforeEach(() => {
+        testFunction = getRegisteredFunction(FUNCTION_NAMES_STATISTICAL.LOGEST);
+    });
 
     describe('Logest', () => {
         it('Value is normal', () => {
@@ -96,10 +101,11 @@ describe('Test logest function', () => {
             });
             const result = testFunction.calculate(knownYs);
             expect(getObjectValue(result, true)).toStrictEqual([
-                [1.46327562812, 22291.2232984654],
+                [1.46327562812, 22291.2232984653],
             ]);
         });
 
+        // Coefficients verified using 80-digit QR least squares on log(knownYs).
         it('KnownYs is one column, and knownXs is multiple columns', () => {
             const knownYs = ArrayValueObject.create({
                 calculateValueList: transformToValueObject([
@@ -147,7 +153,7 @@ describe('Test logest function', () => {
             const stats = BooleanValueObject.create(true);
             const result = testFunction.calculate(knownYs, knownXs, constb, stats);
             expect(getObjectValue(result, true)).toStrictEqual([
-                [1.00225626311, 0.955992743217, 1.32201735202, 0.997967326319, 1251594.75697854],
+                [1.00225626311, 0.955992743218, 1.32201735202, 0.997967326319, 1251594.75697462],
                 [0.0111189448553, 0.465243257003, 0.349351101858, 0.00480304527334, 10.8320164753],
                 [0.123427911828, 0.848560623139, ErrorType.NA, ErrorType.NA, ErrorType.NA],
                 [0.211211228649, 6, ErrorType.NA, ErrorType.NA, ErrorType.NA],
@@ -167,7 +173,7 @@ describe('Test logest function', () => {
             const stats2 = BooleanValueObject.create(false);
             const result3 = testFunction.calculate(knownYs, knownXs, constb, stats2);
             expect(getObjectValue(result3, true)).toStrictEqual([
-                [1.00225626311, 0.955992743217, 1.32201735202, 0.997967326319, 1251594.75697854],
+                [1.00225626311, 0.955992743218, 1.32201735202, 0.997967326319, 1251594.75697462],
             ]);
         });
 
@@ -201,7 +207,7 @@ describe('Test logest function', () => {
             const stats = BooleanValueObject.create(true);
             const result = testFunction.calculate(knownYs, knownXs, constb, stats);
             expect(getObjectValue(result, true)).toStrictEqual([
-                [1.03240326243, 0.999873102005, 1.02157358567, 0.950065530365, 1.95065522079],
+                [1.03240326225, 0.999873102003, 1.02157358597, 0.950065530249, 1.95065522079],
                 [0, 0, 0, 0, 0],
                 [1, 0, ErrorType.NA, ErrorType.NA, ErrorType.NA],
                 [ErrorType.NUM, 0, ErrorType.NA, ErrorType.NA, ErrorType.NA],
@@ -211,11 +217,11 @@ describe('Test logest function', () => {
             const constb2 = BooleanValueObject.create(false);
             const result2 = testFunction.calculate(knownYs, knownXs, constb2, stats);
             expect(getObjectValue(result2, true)).toStrictEqual([
-                [1.05785486342, 1.00009083808, 1.00275120551, 0.944165822215, 1],
-                [0.382793300408, 0.00521575247085, 0.629924174927, 0.237868333877, ErrorType.NA],
+                [1.05785486328, 1.00009083808, 1.00275120574, 0.944165822137, 1],
+                [0.382793300408, 0.00521575247085, 0.629924174928, 0.237868333877, ErrorType.NA],
                 [0.994573882203, 0.935634628939, ErrorType.NA, ErrorType.NA, ErrorType.NA],
                 [45.8234560762, 1, ErrorType.NA, ErrorType.NA, ErrorType.NA],
-                [160.457642442172, 0.875412158869, ErrorType.NA, ErrorType.NA, ErrorType.NA],
+                [160.45764244217, 0.875412158871, ErrorType.NA, ErrorType.NA, ErrorType.NA],
             ]);
         });
 
@@ -389,7 +395,7 @@ describe('Test logest function', () => {
                 column: 0,
             });
             const result = testFunction.calculate(knownYs, knownXs);
-            expect(getObjectValue(result)).toBe(ErrorType.VALUE);
+            expect(getObjectValue(result)).toBe(ErrorType.NAME);
 
             const knownYs2 = ArrayValueObject.create({
                 calculateValueList: transformToValueObject([
@@ -414,7 +420,7 @@ describe('Test logest function', () => {
                 column: 0,
             });
             const result2 = testFunction.calculate(knownYs2, knownXs2);
-            expect(getObjectValue(result2)).toBe(ErrorType.VALUE);
+            expect(getObjectValue(result2)).toBe(ErrorType.NAME);
         });
     });
 });

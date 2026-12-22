@@ -14,21 +14,27 @@
  * limitations under the License.
  */
 
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { Address } from '../index';
+import { getRegisteredFunction } from '../../../__tests__/registered-function-case';
 import { ErrorType } from '../../../../basics/error-type';
 import { ArrayValueObject, transformToValue, transformToValueObject } from '../../../../engine/value-object/array-value-object';
 import { ErrorValueObject } from '../../../../engine/value-object/base-value-object';
 import {
     BooleanValueObject,
+    NullValueObject,
     NumberValueObject,
     StringValueObject,
 } from '../../../../engine/value-object/primitive-object';
 import { getObjectValue } from '../../../util';
 import { FUNCTION_NAMES_LOOKUP } from '../../function-names';
-import { Address } from '../index';
 
 describe('Test address', () => {
-    const testFunction = new Address(FUNCTION_NAMES_LOOKUP.ADDRESS);
+    let testFunction: Address;
+
+    beforeEach(() => {
+        testFunction = getRegisteredFunction(FUNCTION_NAMES_LOOKUP.ADDRESS);
+    });
     const calculate = (row: number, column: number, abs?: number, a1?: boolean, sheet?: string) => {
         const rowNumber = NumberValueObject.create(row);
         const columnNumber = NumberValueObject.create(column);
@@ -36,7 +42,7 @@ describe('Test address', () => {
         const a1Value = a1 !== undefined ? BooleanValueObject.create(a1) : undefined;
         const sheetText = sheet !== undefined ? StringValueObject.create(sheet) : undefined;
         const result = testFunction.calculate(rowNumber, columnNumber, absNumber, a1Value, sheetText);
-        return (getObjectValue(result) as string[][])[0][0];
+        return getObjectValue(result);
     };
 
     describe('Correct situations', () => {
@@ -61,7 +67,7 @@ describe('Test address', () => {
         });
 
         it('Absolute reference to another workbook and worksheet', async () => {
-            expect(calculate(2, 3, 1, false, '[Book1]Sheet1')).toBe("'[Book1]Sheet1'!R2C3");
+            expect(calculate(2, 3, 1, false, '[Book1]Sheet1')).toBe('[Book1]Sheet1!R2C3');
         });
 
         it('Absolute reference to sheet name with single quote', async () => {
@@ -71,6 +77,19 @@ describe('Test address', () => {
         it('Absolute reference to another worksheet', async () => {
             expect(calculate(2, 3, 1, false, 'EXCEL SHEET')).toBe("'EXCEL SHEET'!R2C3");
         });
+
+        it('Defaults omitted abs and A1 parameters', async () => {
+            const result = testFunction.calculate(
+                NumberValueObject.create(10),
+                NumberValueObject.create(1),
+                NullValueObject.create(),
+                NullValueObject.create(),
+                StringValueObject.create('Krycí List')
+            );
+
+            expect(getObjectValue(result)).toBe("'Krycí List'!$A$10");
+        });
+
         it('Abs less than 1', async () => {
             expect(calculate(2, 3, 0, false, 'EXCEL SHEET')).toBe(ErrorType.VALUE);
         });

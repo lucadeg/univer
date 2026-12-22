@@ -15,17 +15,18 @@
  */
 
 import type { Workbook } from '@univerjs/core';
-import type { BaseCalculateUnit, IContext } from './calculate-unit-v2/base-calculate-unit';
-import type { IConditionFormattingRule } from './type';
-import { Disposable, Inject, Injector, IUniverInstanceService, LRUMap, RTree } from '@univerjs/core';
+import { Disposable, Inject, Injector, IUniverInstanceService, LRUMap } from '@univerjs/core';
 import { Subject } from 'rxjs';
 import { bufferTime, filter, map } from 'rxjs/operators';
-import { CFRuleType, CFSubRuleType } from '../base/const';
+import type { BaseCalculateUnit, IContext } from './calculate-unit-v2/base-calculate-unit';
+import type { IConditionFormattingRule } from './type';
+import { CFRuleType } from '../base/const';
 import { ConditionalFormattingFormulaService } from '../services/conditional-formatting-formula.service';
 import { ColorScaleCalculateUnit } from './calculate-unit-v2/color-scale-calculate-unit';
 import { DataBarCalculateUnit } from './calculate-unit-v2/data-bar-calculate-unit';
 import { HighlightCellCalculateUnit } from './calculate-unit-v2/highlight-cell-calculate-unit';
 import { IconSetCalculateUnit } from './calculate-unit-v2/icon-set-calculate-unit';
+import { ConditionalFormattingRangeIndexModel } from './conditional-formatting-range-index-model';
 import { ConditionalFormattingRuleModel } from './conditional-formatting-rule-model';
 
 // The default is a 50-row,20-column viewable area.
@@ -33,28 +34,29 @@ export const CONDITIONAL_FORMATTING_VIEWPORT_CACHE_LENGTH = 50 * 20 * 3 * 3;
 export class ConditionalFormattingViewModel extends Disposable {
     //  Map<unitID ,<sheetId ,ObjectMatrix>>
     private _calculateUnitManagers: Map<string, Map<string, Map<string, BaseCalculateUnit>>> = new Map();
-    private _rTreeManager: RTree = new RTree();
 
     /**
      * 1nd-level cache
      */
-    private _cellCache = new LRUMap<string, { cfId: string; result: any; priority: number }[]>(CONDITIONAL_FORMATTING_VIEWPORT_CACHE_LENGTH);
+    private _cellCache = new LRUMap<string, { cfId: string; result: any; matched: boolean; priority: number }[]>(CONDITIONAL_FORMATTING_VIEWPORT_CACHE_LENGTH);
 
     private _markDirty$ = new Subject<{ cfId: string; unitId: string; subUnitId: string; isImmediately?: boolean }>();
+    private _cacheClear$ = new Subject<void>();
     /**
      * The rendering layer listens to this variable to determine whether a reRender is necessary.
      * @memberof ConditionalFormattingViewModel
      */
     public markDirty$ = this._markDirty$.asObservable();
+    public cacheClear$ = this._cacheClear$.asObservable();
     constructor(
         @Inject(Injector) private _injector: Injector,
         @Inject(ConditionalFormattingRuleModel) private _conditionalFormattingRuleModel: ConditionalFormattingRuleModel,
+        @Inject(ConditionalFormattingRangeIndexModel) private _conditionalFormattingRangeIndexModel: ConditionalFormattingRangeIndexModel,
         @Inject(ConditionalFormattingFormulaService) private _conditionalFormattingFormulaService: ConditionalFormattingFormulaService,
         @IUniverInstanceService private _univerInstanceService: IUniverInstanceService
     ) {
         super();
         this._initRuleListener();
-        this._handleCustomFormulasSeparately();
         this._initCFFormulaListener();
     }
 
@@ -85,7 +87,7 @@ export class ConditionalFormattingViewModel extends Disposable {
     private _getCellCfs(unitId: string, subUnitId: string, row: number, col: number) {
         const subunitRules = this._conditionalFormattingRuleModel.getSubunitRules(unitId, subUnitId) ?? [];
         const _calculateUnitManagers = this._ensureCalculateUnitManager(unitId, subUnitId);
-        const list = this._rTreeManager.bulkSearch([{ unitId, sheetId: subUnitId, range: { startColumn: col, endColumn: col, startRow: row, endRow: row } }]);
+        const list = this._conditionalFormattingRangeIndexModel.getRuleIdsByCell(unitId, subUnitId, row, col);
         const rules = subunitRules.filter((rule) => list.has(rule.cfId));
         if (!rules.length) {
             return [];
@@ -95,10 +97,16 @@ export class ConditionalFormattingViewModel extends Disposable {
             if (!calculateUnit) {
                 return null;
             }
-            return {
-                cfId: rule.cfId,
-                result: calculateUnit.getCell(row, col),
-            };
+            const result = calculateUnit.getCell(row, col);
+            if (rule.rule.type === CFRuleType.highlightCell) {
+                const matched = result === true;
+                let style = result;
+                if (result != null) {
+                    style = matched ? rule.rule.style : {};
+                }
+                return { cfId: rule.cfId, result: style, matched };
+            }
+            return { cfId: rule.cfId, result, matched: !!result };
         }).filter((e) => !!e).map((e, index) => ({ ...e, priority: index }));
         return result;
     }
@@ -113,13 +121,12 @@ export class ConditionalFormattingViewModel extends Disposable {
      * @param {boolean} [isNeedResetPreComputingCache]
      */
     private _markRuleDirtyAtOnce = (unitId: string, subUnitId: string, cfId: string, isNeedResetPreComputingCache: boolean = true) => {
+        // Buffered changes can arrive after the workbook has been unloaded.
+        const managers = this._calculateUnitManagers.get(unitId);
+        if (!managers) return;
         this._cellCache.clear();
         if (isNeedResetPreComputingCache) {
-            const _calculateUnitManagers = this._ensureCalculateUnitManager(unitId, subUnitId);
-            const calculateUnit = _calculateUnitManagers.get(cfId);
-            if (calculateUnit) {
-                calculateUnit.resetPreComputingCache();
-            }
+            managers.get(subUnitId)?.get(cfId)?.resetPreComputingCache();
         }
 
         this._markDirty$.next({
@@ -167,25 +174,15 @@ export class ConditionalFormattingViewModel extends Disposable {
         super.dispose();
     }
 
-    clearCache() {
-        this._calculateUnitManagers.clear();
+    clearCache(unitId?: string) {
+        if (unitId === undefined) {
+            this._calculateUnitManagers.clear();
+        } else {
+            this._calculateUnitManagers.delete(unitId);
+            this._conditionalFormattingFormulaService.removeUnit(unitId);
+        }
         this._cellCache.clear();
-        this._rTreeManager.clear();
-    }
-
-    private _handleCustomFormulasSeparately() {
-        this.disposeWithMe(
-            this._conditionalFormattingRuleModel.$ruleChange.subscribe((e) => {
-                if (e.type === 'set') {
-                    const { unitId, subUnitId } = e;
-                    const oldRule = e.oldRule!;
-                    // If the range of a custom formula is modified,then the cached formulas must be cleared and recalculated.
-                    if (oldRule.rule.type === CFRuleType.highlightCell && oldRule.rule.subType === CFSubRuleType.formula) {
-                        this._conditionalFormattingFormulaService.deleteCache(unitId, subUnitId, oldRule.cfId);
-                    }
-                }
-            })
-        );
+        this._cacheClear$.next();
     }
 
     private _initRuleListener() {
@@ -197,7 +194,6 @@ export class ConditionalFormattingViewModel extends Disposable {
                 this.markRuleDirty(unitId, subUnitId, cfId);
                 switch (e.type) {
                     case 'add': {
-                        this._rTreeManager.bulkInsert(ranges.map((r) => ({ unitId, sheetId: subUnitId, id: cfId, range: r })));
                         const instance = this._createRuleCalculateUnitInstance(unitId, subUnitId, rule);
                         if (!instance) {
                             return;
@@ -206,15 +202,12 @@ export class ConditionalFormattingViewModel extends Disposable {
                         break;
                     }
                     case 'delete': {
-                        this._rTreeManager.bulkRemove(ranges.map((r) => ({ unitId, sheetId: subUnitId, id: cfId, range: r })));
                         calculateUnitManager.delete(rule.cfId);
                         break;
                     }
                     case 'set': {
                         const oldRule = e.oldRule!;
 
-                        this._rTreeManager.bulkRemove(oldRule.ranges.map((r) => ({ unitId, sheetId: subUnitId, id: oldRule.cfId, range: r })));
-                        this._rTreeManager.bulkInsert(ranges.map((r) => ({ unitId, sheetId: subUnitId, id: cfId, range: r })));
                         if (oldRule.rule.type !== rule.rule.type) {
                             const instance = this._createRuleCalculateUnitInstance(unitId, subUnitId, rule);
                             if (!instance) {

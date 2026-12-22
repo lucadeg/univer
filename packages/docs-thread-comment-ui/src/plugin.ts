@@ -14,20 +14,39 @@
  * limitations under the License.
  */
 
-import type { Dependency } from '@univerjs/core';
-import type { IUniverDocsThreadCommentUIConfig } from './config/config';
 import { DependentOn, IConfigService, Inject, Injector, merge, Plugin, UniverInstanceType } from '@univerjs/core';
-import { IRenderManagerService } from '@univerjs/engine-render';
+import { UniverDocsPlugin } from '@univerjs/docs';
+import { UniverDocsThreadCommentPlugin } from '@univerjs/docs-thread-comment';
+import { UniverDocsUIPlugin } from '@univerjs/docs-ui';
+import { UniverDrawingPlugin } from '@univerjs/drawing';
+import { IRenderManagerService, UniverRenderEnginePlugin } from '@univerjs/engine-render';
+import { UniverThreadCommentPlugin } from '@univerjs/thread-comment';
 import { UniverThreadCommentUIPlugin } from '@univerjs/thread-comment-ui';
+import type { IUniverDocsThreadCommentUIConfig } from './config/config';
 import pkg from '../package.json';
 import { PLUGIN_NAME } from './common/const';
 import { defaultPluginConfig, DOCS_THREAD_COMMENT_UI_PLUGIN_CONFIG_KEY } from './config/config';
+import { ComponentsController } from './controllers/components.controller';
 import { DocThreadCommentSelectionController } from './controllers/doc-thread-comment-selection.controller';
-import { DocThreadCommentUIController } from './controllers/doc-thread-comment-ui.controller';
 import { DocThreadCommentRenderController } from './controllers/render-controllers/render.controller';
+import { DocThreadCommentUIController } from './controllers/ui.controller';
 import { DocThreadCommentService } from './services/doc-thread-comment.service';
 
-@DependentOn(UniverThreadCommentUIPlugin)
+const STARTING_DEPENDENCIES: Array<Parameters<Injector['add']>[0]> = [
+    [DocThreadCommentUIController],
+    [DocThreadCommentSelectionController],
+    [DocThreadCommentService],
+];
+
+@DependentOn(
+    UniverDocsPlugin,
+    UniverDocsThreadCommentPlugin,
+    UniverThreadCommentPlugin,
+    UniverDrawingPlugin,
+    UniverRenderEnginePlugin,
+    UniverDocsUIPlugin,
+    UniverThreadCommentUIPlugin
+)
 export class UniverDocsThreadCommentUIPlugin extends Plugin {
     static override pluginName = PLUGIN_NAME;
     static override packageName = pkg.name;
@@ -55,11 +74,9 @@ export class UniverDocsThreadCommentUIPlugin extends Plugin {
     }
 
     override onStarting(): void {
-        ([
-            [DocThreadCommentUIController],
-            [DocThreadCommentSelectionController],
-            [DocThreadCommentService],
-        ] as Dependency[]).forEach((dep) => {
+        this._injector.add([ComponentsController]);
+        this._injector.get(ComponentsController);
+        STARTING_DEPENDENCIES.forEach((dep) => {
             this._injector.add(dep);
         });
     }
@@ -72,8 +89,6 @@ export class UniverDocsThreadCommentUIPlugin extends Plugin {
     }
 
     private _initRenderModule() {
-        [DocThreadCommentRenderController].forEach((dep) => {
-            this._renderManagerSrv.registerRenderModule(UniverInstanceType.UNIVER_DOC, dep as unknown as Dependency);
-        });
+        this._renderManagerSrv.registerRenderModule(UniverInstanceType.UNIVER_DOC, [DocThreadCommentRenderController]);
     }
 }

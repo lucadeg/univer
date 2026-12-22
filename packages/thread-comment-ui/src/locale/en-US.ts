@@ -15,24 +15,33 @@
  */
 
 const locale = {
-    threadCommentUI: {
+    'thread-comment-ui': {
+        mobile: { back: 'Back' },
         panel: {
             title: 'Comment Management',
             empty: 'No comments yet',
-            filterEmpty: 'No match result',
             reset: 'Reset Filter',
-            addComment: 'Add Comment',
+            addComment: 'Add comment',
             solved: 'Solved',
         },
         editor: {
             placeholder: 'Reply or add others with @',
             reply: 'Comment',
+            cancelReply: 'Cancel targeted reply',
             cancel: 'Cancel',
             save: 'Save',
+            saveUnconfirmed: 'We couldn’t confirm the save. Your draft is still here. We won’t retry automatically. Check the thread before retrying.',
         },
         item: {
+            reply: 'Reply',
+            showOriginal: 'Show original comment',
+            backToReply: 'Back to reply',
+            deletedComment: 'Deleted comment',
+            markResolved: 'Mark as resolved',
+            markUnresolved: 'Mark as unresolved',
             edit: 'Edit',
             delete: 'Delete This Comment',
+            more: 'More',
         },
         filter: {
             sheet: {

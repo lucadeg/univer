@@ -18,10 +18,22 @@ import type { IRange, Workbook, Worksheet } from '@univerjs/core';
 import type { ISetSelectionsOperationParams } from '@univerjs/sheets';
 import type { ISheetHyperLinkInfo, ISheetUrlParams } from '@univerjs/sheets-hyper-link';
 import type { IUniverSheetsHyperLinkUIConfig } from '../config/config';
-import { ICommandService, IConfigService, Inject, isValidRange, IUniverInstanceService, LocaleService, RANGE_TYPE, Rectangle, UniverInstanceType } from '@univerjs/core';
+import type { LocaleKey } from '../locale/types';
+import {
+    ICommandService,
+    IConfigService,
+    Inject,
+    isSafeUrl,
+    isValidRange,
+    IUniverInstanceService,
+    LocaleService,
+    RANGE_TYPE,
+    Rectangle,
+    UniverInstanceType,
+} from '@univerjs/core';
 import { MessageType } from '@univerjs/design';
 import { deserializeRangeWithSheet, IDefinedNamesService } from '@univerjs/engine-formula';
-import { SetSelectionsOperation, SetWorksheetActiveOperation } from '@univerjs/sheets';
+import { getPrimaryForRange, SetSelectionsOperation, SetWorksheetActiveOperation } from '@univerjs/sheets';
 import { ERROR_RANGE, SheetHyperLinkType } from '@univerjs/sheets-hyper-link';
 import { ScrollToRangeOperation } from '@univerjs/sheets-ui';
 import { IMessageService } from '@univerjs/ui';
@@ -39,7 +51,7 @@ function getContainRange(range: IRange, worksheet: Worksheet) {
         range.endRow = maxRow;
     }
 
-    if (range.rangeType === RANGE_TYPE.COLUMN || RANGE_TYPE.ROW) {
+    if (range.rangeType === RANGE_TYPE.COLUMN || range.rangeType === RANGE_TYPE.ROW) {
         return range;
     }
 
@@ -77,7 +89,7 @@ export class SheetsHyperLinkResolverService {
         // NOTE: should we always use current unit and active worksheet?
 
         const { gid, range, rangeid } = params;
-        const workbook = this._univerInstanceService.getCurrentUnitForType<Workbook>(UniverInstanceType.UNIVER_SHEET);
+        const workbook = this._univerInstanceService.getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET);
         if (!workbook) {
             return;
         }
@@ -94,7 +106,7 @@ export class SheetsHyperLinkResolverService {
 
             if (!worksheet) {
                 this._messageService.show({
-                    content: this._localeService.t('hyperLink.message.refError'),
+                    content: this._localeService.t<LocaleKey>('sheets-hyper-link-ui.message.refError'),
                     type: MessageType.Error,
                 });
                 return;
@@ -105,7 +117,7 @@ export class SheetsHyperLinkResolverService {
             // The worksheet may be hidden
             if (isHidden) {
                 this._messageService.show({
-                    content: this._localeService.t('hyperLink.message.hiddenSheet'),
+                    content: this._localeService.t<LocaleKey>('sheets-hyper-link-ui.message.hiddenSheet'),
                     type: MessageType.Error,
                 });
                 return;
@@ -141,7 +153,7 @@ export class SheetsHyperLinkResolverService {
 
                     selections: [{
                         range: realRange,
-                        primary: null,
+                        primary: getPrimaryForRange(realRange, worksheet),
                     }],
                 } as ISetSelectionsOperationParams
             );
@@ -170,7 +182,7 @@ export class SheetsHyperLinkResolverService {
 
         if (!targetSheet) {
             this._messageService.show({
-                content: this._localeService.t('hyperLink.message.noSheet'),
+                content: this._localeService.t<LocaleKey>('sheets-hyper-link-ui.message.noSheet'),
                 type: MessageType.Error,
             });
             return false;
@@ -178,7 +190,7 @@ export class SheetsHyperLinkResolverService {
 
         if (workbook.getHiddenWorksheets().indexOf(subUnitId) > -1) {
             this._messageService.show({
-                content: this._localeService.t('hyperLink.message.hiddenSheet'),
+                content: this._localeService.t<LocaleKey>('sheets-hyper-link-ui.message.hiddenSheet'),
                 type: MessageType.Error,
             });
             return false;
@@ -196,6 +208,10 @@ export class SheetsHyperLinkResolverService {
     }
 
     async navigateToOtherWebsite(url: string) {
+        if (!isSafeUrl(url)) {
+            return;
+        }
+
         const config = this._configService.getConfig<IUniverSheetsHyperLinkUIConfig>(SHEETS_HYPER_LINK_UI_PLUGIN_CONFIG_KEY);
 
         if (config?.urlHandler?.navigateToOtherWebsite) {

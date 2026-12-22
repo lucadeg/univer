@@ -18,6 +18,22 @@ import type enUS from './en-US';
 
 const locale: typeof enUS = {
     design: {
+        Accessibility: {
+            notifications: 'اعلان‌ها',
+            clearInput: 'پاک کردن ورودی',
+            closeBadge: 'بستن نشان',
+            close: 'بستن',
+            menu: 'منو',
+            previous: 'قبلی',
+            next: 'بعدی',
+            imageGallery: 'گالری تصاویر',
+            image: 'تصویر {0} از {1}',
+            zoomIn: 'بزرگ‌نمایی',
+            zoomOut: 'کوچک‌نمایی',
+            resetZoom: 'بازنشانی بزرگ‌نمایی',
+            increment: 'افزایش',
+            decrement: 'کاهش',
+        },
         Confirm: {
             cancel: 'لغو',
             confirm: 'باشه',
@@ -42,24 +58,31 @@ const locale: typeof enUS = {
                 'بهمن',
                 'اسفند',
             ],
-        },
-        Select: {
-            empty: 'هیچ‌کدام',
+            ariaLabels: {
+                previousMonth: 'ماه قبل',
+                nextMonth: 'ماه بعد',
+                selectYear: 'انتخاب سال',
+                selectMonth: 'انتخاب ماه',
+            },
         },
         ColorPicker: {
+            hue: 'فام',
+            opacity: 'کدری',
+            spectrum: 'طیف رنگ',
             more: 'رنگ‌های بیشتر',
             cancel: 'لغو',
             confirm: 'باشه',
         },
         GradientColorPicker: {
+            add: 'افزودن نقطه گرادیان',
             linear: 'خطی',
             radial: 'شعاعی',
             angular: 'زاویه‌ای',
             diamond: 'الماسی',
             offset: 'افست',
             angle: 'زاویه',
-            flip: 'برگردان',
             delete: 'حذف',
+            transparency: 'شفافیت',
         },
     },
 };

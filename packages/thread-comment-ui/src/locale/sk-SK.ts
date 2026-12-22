@@ -17,11 +17,11 @@
 import type enUS from './en-US';
 
 const locale: typeof enUS = {
-    threadCommentUI: {
+    'thread-comment-ui': {
+        mobile: { back: 'Späť' },
         panel: {
             title: 'Správa komentárov',
             empty: 'Zatiaľ žiadne komentáre',
-            filterEmpty: 'Žiadne zodpovedajúce výsledky',
             reset: 'Obnoviť filter',
             addComment: 'Pridať komentár',
             solved: 'Vyriešené',
@@ -29,12 +29,21 @@ const locale: typeof enUS = {
         editor: {
             placeholder: 'Odpovedzte alebo pridajte ostatných pomocou @',
             reply: 'Komentovať',
+            cancelReply: 'Zrušiť odpoveď na komentár',
             cancel: 'Zrušiť',
             save: 'Uložiť',
+            saveUnconfirmed: 'Uloženie sa nepodarilo potvrdiť. Koncept zostal tu. Pokus sa automaticky nezopakuje. Pred ďalším pokusom skontrolujte diskusiu.',
         },
         item: {
+            reply: 'Odpovedať',
+            showOriginal: 'Zobraziť pôvodný komentár',
+            backToReply: 'Späť na odpoveď',
+            deletedComment: 'Odstránený komentár',
+            markResolved: 'Označiť ako vyriešené',
+            markUnresolved: 'Označiť ako nevyriešené',
             edit: 'Upraviť',
             delete: 'Odstrániť tento komentár',
+            more: 'Viac',
         },
         filter: {
             sheet: {

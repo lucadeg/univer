@@ -15,22 +15,19 @@
  */
 
 import type { Injector, IWorkbookData } from '@univerjs/core';
+import { CellValueType, LocaleType } from '@univerjs/core';
+import { beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 import type { LexerNode } from '../../../../engine/analysis/lexer-node';
 import type { BaseAstNode } from '../../../../engine/ast-node/base-ast-node';
-import { CellValueType, LocaleType } from '@univerjs/core';
-import { beforeEach, describe, expect, it } from 'vitest';
 import { ErrorType } from '../../../../basics/error-type';
 import { Lexer } from '../../../../engine/analysis/lexer';
 import { AstTreeBuilder } from '../../../../engine/analysis/parser';
 import { Interpreter } from '../../../../engine/interpreter/interpreter';
 import { generateExecuteAstNodeData } from '../../../../engine/utils/ast-node-tool';
+import { createIndexedFormulaTestBed } from '../../../../services/__tests__/create-indexed-formula-test-bed';
 import { IFormulaCurrentConfigService } from '../../../../services/current-data.service';
-import { IFunctionService } from '../../../../services/function.service';
 import { IFormulaRuntimeService } from '../../../../services/runtime.service';
-import { createFunctionTestBed } from '../../../__tests__/create-function-test-bed';
 import { getObjectValue } from '../../../util';
-import { FUNCTION_NAMES_STATISTICAL } from '../../function-names';
-import { RankEq } from '../index';
 
 const getTestWorkbookData = (): IWorkbookData => {
     return {
@@ -96,15 +93,14 @@ describe('Test rank function', () => {
     let calculate: (formula: string) => (string | number | boolean | null)[][] | string | number | boolean;
 
     beforeEach(() => {
-        const testBed = createFunctionTestBed(getTestWorkbookData());
+        const testBed = createIndexedFormulaTestBed(getTestWorkbookData());
+        onTestFinished(() => testBed.univer.dispose());
 
         get = testBed.get;
 
         lexer = get(Lexer);
         astTreeBuilder = get(AstTreeBuilder);
         interpreter = get(Interpreter);
-
-        const functionService = get(IFunctionService);
 
         const formulaCurrentConfigService = get(IFormulaCurrentConfigService);
 
@@ -137,10 +133,6 @@ describe('Test rank function', () => {
             testBed.unitId
         );
 
-        functionService.registerExecutors(
-            new RankEq(FUNCTION_NAMES_STATISTICAL.RANK_EQ)
-        );
-
         calculate = (formula: string) => {
             const lexerNode = lexer.treeBuilder(formula);
 
@@ -156,6 +148,11 @@ describe('Test rank function', () => {
         it('Value is normal', async () => {
             const result = await calculate('=RANK.EQ(A1,A1:H1,0)');
             expect(result).toStrictEqual(4);
+        });
+
+        it('Number matching uses tolerance for floating point noise', async () => {
+            const result = await calculate('=RANK.EQ(79.83520122378431,{79.8352012237843,81.08962868646151,80.56857259319648},0)');
+            expect(result).toStrictEqual(3);
         });
 
         it('Number value test, string/true/false/blankCell/error/null', async () => {
@@ -183,7 +180,7 @@ describe('Test rank function', () => {
             expect(result).toStrictEqual(ErrorType.NA);
 
             const result2 = await calculate('=RANK.EQ(A1,{1,2,3},0)');
-            expect(result2).toStrictEqual(ErrorType.NA);
+            expect(result2).toStrictEqual(3);
 
             const result3 = await calculate('=RANK.EQ(A1,A1:I1,0)');
             expect(result3).toStrictEqual(ErrorType.NAME);

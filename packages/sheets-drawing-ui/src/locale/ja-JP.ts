@@ -17,8 +17,16 @@
 import type enUS from './en-US';
 
 const locale: typeof enUS = {
-    sheetImage: {
+    'sheets-drawing-ui': {
         title: '画像',
+        backgroundImage: {
+            title: '背景画像',
+            add: '背景画像を追加',
+            delete: '背景画像を削除',
+        },
+        uploadLoading: {
+            loading: '読み込み中...',
+        },
 
         upload: {
             float: 'セル上に配置',
@@ -42,32 +50,46 @@ const locale: typeof enUS = {
             saving: '保存中...',
             error: 'セル画像の保存に失敗しました',
         },
-    },
-    'image-popup': {
-        replace: '画像の変更',
-        delete: '削除',
-        edit: '編集',
-        crop: 'トリミング',
-        reset: '元のサイズに戻す',
-        flipH: '左右反転',
-        flipV: '上下反転',
-    },
-    'drawing-anchor': {
-        title: 'プロパティ',
-        both: 'セルに合わせて移動やサイズ変更をする',
-        position: 'セルに合わせて移動するがサイズ変更はしない',
-        none: 'セルに合わせて移動やサイズ変更をしない',
-    },
-    'update-status': {
-        exceedMaxSize: '画像サイズが制限（{0}MB）を超えています',
-        invalidImageType: 'サポートされていない画像形式です',
-        exceedMaxCount: '一度にアップロードできるのは {0} 個までです',
-        invalidImage: '無効な画像です',
-    },
-    'cell-image': {
-        pasteTitle: 'セル内画像として貼り付け',
-        pasteContent: 'セル内画像を貼り付けると、既存のセル内容が上書きされます。続行しますか？',
-        pasteError: 'この箇所では、シートのセル内画像のコピー＆ペーストはサポートされていません',
+        'image-popup': {
+            delete: '削除',
+            edit: '編集',
+            crop: 'トリミング',
+            reset: '元のサイズに戻す',
+            flipH: '左右反転',
+            flipV: '上下反転',
+        },
+        'update-status': {
+            exceedMaxSize: '画像サイズが制限（{0}MB）を超えています',
+            invalidImageType: 'サポートされていない画像形式です',
+            exceedMaxCount: '一度にアップロードできるのは {0} 個までです',
+            invalidImage: '無効な画像です',
+        },
+        'image-transparency': {
+            title: '透明度',
+        },
+        'drawing-anchor': {
+            title: 'プロパティ',
+            both: 'セルに合わせて移動やサイズ変更をする',
+            position: 'セルに合わせて移動するがサイズ変更はしない',
+            none: 'セルに合わせて移動やサイズ変更をしない',
+        },
+        'cell-image': {
+            pasteTitle: 'セル内画像として貼り付け',
+            pasteContent: 'セル内画像を貼り付けると、既存のセル内容が上書きされます。続行しますか？',
+        },
+        permission: {
+            dialog: {
+                editErr: 'このワークシートのオブジェクトを編集する権限がありません。編集が必要な場合は、作成者にお問い合わせください。',
+            },
+        },
+        shortcut: {
+            'drawing-view': '図形表示',
+            'drawing-move-down': '図形を下へ移動',
+            'drawing-move-up': '図形を上へ移動',
+            'drawing-move-left': '図形を左へ移動',
+            'drawing-move-right': '図形を右へ移動',
+            'drawing-delete': '図形を削除',
+        },
     },
 };
 

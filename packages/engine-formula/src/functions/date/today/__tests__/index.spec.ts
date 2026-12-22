@@ -14,26 +14,49 @@
  * limitations under the License.
  */
 
+import { DateSystem } from '@univerjs/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Today } from '../index';
+import { getRegisteredFunction } from '../../../__tests__/registered-function-case';
 import { FUNCTION_NAMES_DATE } from '../../function-names';
-import { Today } from '../index';
 
 describe('Test today function', () => {
+    let testFunction: Today;
+
     beforeEach(() => {
         vi.useFakeTimers();
         vi.setSystemTime(Date.UTC(2020, 0, 1));
+        testFunction = getRegisteredFunction(FUNCTION_NAMES_DATE.TODAY);
     });
 
     afterEach(() => {
         vi.useRealTimers();
     });
 
-    const testFunction = new Today(FUNCTION_NAMES_DATE.TODAY);
-
     describe('Today', () => {
         it('Normal', () => {
             const result = testFunction.calculate();
             expect(result.getValue()).toBe(43831);
+        });
+
+        it('uses the configured date system', () => {
+            testFunction.setDateSystem(DateSystem.Date1900);
+            expect(testFunction.calculate().getValue()).toBe(43831);
+
+            testFunction.setDateSystem(DateSystem.Date1904);
+            expect(testFunction.calculate().getValue()).toBe(42369);
+
+            testFunction.setDateSystem(DateSystem.Date1900);
+        });
+
+        it('uses the local calendar day instead of the UTC calendar day', () => {
+            vi.spyOn(Date.prototype, 'getFullYear').mockReturnValue(2020);
+            vi.spyOn(Date.prototype, 'getMonth').mockReturnValue(0);
+            vi.spyOn(Date.prototype, 'getDate').mockReturnValue(2);
+
+            const result = testFunction.calculate();
+
+            expect(result.getValue()).toBe(43832);
         });
     });
 });

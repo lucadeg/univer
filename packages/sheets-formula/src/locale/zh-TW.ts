@@ -17,12 +17,12 @@
 import type enUS from './en-US';
 
 const locale: typeof enUS = {
-    formula: {
+    'sheets-formula': {
         progress: {
-            analyzing: '分析中',
-            calculating: '計算中',
-            'array-analysis': '陣列分析',
-            'array-calculation': '陣列計算',
+            analyzing: '正在分析公式...',
+            calculating: '正在計算公式...',
+            'array-analysis': '正在分析陣列公式...',
+            'array-calculation': '正在計算陣列公式...',
             done: '完成',
         },
     },

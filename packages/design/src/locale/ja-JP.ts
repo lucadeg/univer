@@ -18,6 +18,22 @@ import type enUS from './en-US';
 
 const locale: typeof enUS = {
     design: {
+        Accessibility: {
+            notifications: '通知',
+            clearInput: '入力をクリア',
+            closeBadge: 'バッジを閉じる',
+            close: '閉じる',
+            menu: 'メニュー',
+            previous: '前へ',
+            next: '次へ',
+            imageGallery: '画像ギャラリー',
+            image: '画像 {0}/{1}',
+            zoomIn: '拡大',
+            zoomOut: '縮小',
+            resetZoom: 'ズームをリセット',
+            increment: '増加',
+            decrement: '減少',
+        },
         Confirm: {
             cancel: 'キャンセル',
             confirm: '確認',
@@ -42,24 +58,31 @@ const locale: typeof enUS = {
                 '11月',
                 '12月',
             ],
-        },
-        Select: {
-            empty: '該当なし',
+            ariaLabels: {
+                previousMonth: '前の月',
+                nextMonth: '次の月',
+                selectYear: '年を選択',
+                selectMonth: '月を選択',
+            },
         },
         ColorPicker: {
+            hue: '色相',
+            opacity: '不透明度',
+            spectrum: 'カラースペクトル',
             more: 'その他の色',
             cancel: 'キャンセル',
             confirm: '確認',
         },
         GradientColorPicker: {
+            add: 'グラデーションの分岐点を追加',
             linear: '線形',
             radial: '円形',
             angular: '角度',
             diamond: '菱形',
             offset: 'オフセット',
             angle: '角度',
-            flip: '反転',
             delete: '削除',
+            transparency: '透明度',
         },
     },
 };

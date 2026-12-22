@@ -24,6 +24,7 @@ import { SheetRowHeaderExtensionRegistry } from '../../extension';
 import { SheetExtension } from './sheet-extension';
 
 const UNIQUE_KEY = 'DefaultRowHeaderLayoutExtension';
+const MIN_TEXT_RENDER_HEIGHT_IN_SCREEN_PX = 4;
 
 export interface IRowsHeaderCfgParam {
     headerStyle?: Partial<IRowStyleCfg>;
@@ -33,14 +34,33 @@ export interface IRowsHeaderCfgParam {
 const DEFAULT_ROW_STYLE = {
     fontSize: 13,
     fontFamily: DEFAULT_FONTFACE_PLANE,
-    fontColor: '#000000',
-    backgroundColor: getColor([248, 249, 250]),
-    borderColor: getColor([217, 217, 217]),
+    fontColor: 'gray.900',
+    backgroundColor: 'gray.50',
+    borderColor: 'gray.200',
     textAlign: 'center',
     textBaseline: 'middle',
 } as const;
 
+const DEFAULT_PRINTING_ROW_STYLE = {
+    ...DEFAULT_ROW_STYLE,
+    fontColor: '#000000',
+    backgroundColor: getColor([248, 249, 250]),
+    borderColor: getColor([217, 217, 217]),
+} as const;
+
 export class RowHeaderLayout extends SheetExtension {
+    override readonly viewportCacheReusable = this.constructor === RowHeaderLayout;
+    private readonly _displayStyles = new WeakMap<SpreadsheetSkeleton, Partial<IHeaderStyleCfg>>();
+
+    /** Applies transient editor colors without changing configured or printed headers. */
+    setDisplayStyle(skeleton: SpreadsheetSkeleton, style: Partial<IHeaderStyleCfg> | undefined): void {
+        if (style) {
+            this._displayStyles.set(skeleton, style);
+        } else {
+            this._displayStyles.delete(skeleton);
+        }
+    }
+
     override uKey = UNIQUE_KEY;
     override Z_INDEX = 10;
     // The workbook rows configuration and header style
@@ -72,9 +92,11 @@ export class RowHeaderLayout extends SheetExtension {
         return { ...this.rowsCfg, ...rowsCfg };
     }
 
-    getHeaderStyle(sheetId: string): IRowStyleCfg {
+    getHeaderStyle(sheetId: string, isPrinting = false, skeleton?: SpreadsheetSkeleton): IRowStyleCfg {
         const headerStyle = this.headerStyleOfWorksheet.get(sheetId) ?? {};
-        return { ...DEFAULT_ROW_STYLE, ...this.headerStyle, ...headerStyle };
+        const defaultStyle = isPrinting ? DEFAULT_PRINTING_ROW_STYLE : DEFAULT_ROW_STYLE;
+        const displayStyle = !isPrinting && skeleton ? this._displayStyles.get(skeleton) : undefined;
+        return { ...defaultStyle, ...this.headerStyle, ...headerStyle, ...displayStyle };
     }
 
     getCfgOfCurrentRow(rowsCfg: Record<number, IARowCfg>, headerStyle: IHeaderStyleCfg, rowIndex: number) {
@@ -124,7 +146,7 @@ export class RowHeaderLayout extends SheetExtension {
         }
 
         const rowsCfg = this.getRowsCfg(worksheet.getSheetId());
-        const headerStyle = this.getHeaderStyle(worksheet.getSheetId());
+        const headerStyle = this.getHeaderStyle(worksheet.getSheetId(), ctx.__mode === 'printing', spreadsheetSkeleton);
 
         const scale = this._getScale(parentScale);
         this.setStyleToCtx(ctx, headerStyle);
@@ -216,6 +238,11 @@ export class RowHeaderLayout extends SheetExtension {
             ctx.lineToByPrecision(cellBound.right, cellBound.bottom);
             ctx.stroke();
 
+            if (cellBound.height * Math.abs(parentScale.scaleY ?? 1) < MIN_TEXT_RENDER_HEIGHT_IN_SCREEN_PX) {
+                preRowPosition = rowEndPosition;
+                continue;
+            }
+
             // row header text
             const textX = (() => {
                 switch (curRowCfg.textAlign) {
@@ -231,18 +258,16 @@ export class RowHeaderLayout extends SheetExtension {
             })();
             const middleYCellRect = preRowPosition + (rowEndPosition - preRowPosition) / 2 + MIDDLE_CELL_POS_MAGIC_NUMBER; // Magic number 1, because the vertical alignment appears to be off by 1 pixel
 
+            ctx.save();
+            ctx.beginPath();
             if (specStyle) {
-                ctx.save();
-                ctx.beginPath();
                 this.setStyleToCtx(ctx, curRowCfg);
-                ctx.rectByPrecision(cellBound.left, cellBound.top, cellBound.width, cellBound.height);
-                ctx.clip();
             }
 
+            ctx.rectByPrecision(cellBound.left, cellBound.top, cellBound.width, cellBound.height);
+            ctx.clip();
             ctx.fillText(curRowCfg.text, textX, middleYCellRect);
-            if (specStyle) {
-                ctx.restore();
-            }
+            ctx.restore();
 
             preRowPosition = rowEndPosition;
         }

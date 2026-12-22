@@ -14,8 +14,12 @@
  * limitations under the License.
  */
 
-import type { CellValue, ICellData, IStyleData, Nullable, Styles } from '@univerjs/core';
+import type { CellValue, ICellData, IDocumentData, IStyleData, Nullable, Styles } from '@univerjs/core';
 import { CellValueType, isBooleanString, isRealNum, isTextFormat, willLoseNumericPrecision } from '@univerjs/core';
+
+export function isCellImage(documentData: Nullable<IDocumentData>): boolean {
+    return !!documentData?.drawingsOrder?.length;
+}
 
 /**
  * Get cell value type by style, new value and old value.
@@ -119,16 +123,4 @@ export function checkCellValueType(v: Nullable<CellValue>, type: Nullable<CellVa
     }
 
     return CellValueType.FORCE_STRING;
-}
-
-export function getCellTypeByPattern(cell: ICellData, pattern: string) {
-    if (cell.t === CellValueType.FORCE_STRING) {
-        return CellValueType.FORCE_STRING;
-    }
-
-    if (isTextFormat(pattern)) {
-        return CellValueType.STRING;
-    }
-
-    return checkCellValueType(cell.v, cell.t);
 }

@@ -1,17 +1,23 @@
 {
     "$schema": "https://turbo.build/schema.json",
     "tasks": {
+        "transit": {
+            "dependsOn": ["^transit"]
+        },
+
         "test": {
+            "dependsOn": ["transit"]
         },
 
         "coverage": {
-            "cache": false
+            "dependsOn": ["transit"],
+            "outputs": ["coverage/**"],
+            "env": ["CI"]
         },
 
         "build": {
+            "outputs": ["lib/**"]
         },
-
-        "build:e2e": {},
 
         "typecheck": {}
     }

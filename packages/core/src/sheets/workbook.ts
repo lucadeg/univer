@@ -17,14 +17,19 @@
 import type { Observable } from 'rxjs';
 import type { Nullable } from '../shared';
 import type { IStyleData } from '../types/interfaces';
+import type { IWorkbookCalculationSettings } from './calculation-settings';
 import type { CustomData, IRangeType, IWorkbookData, IWorksheetData } from './typedef';
 import { BehaviorSubject, Subject } from 'rxjs';
 import { UnitModel, UniverInstanceType } from '../common/unit';
 import { ILogService } from '../services/log/log.service';
-import { generateRandomId, Tools } from '../shared';
+import { Tools } from '../shared';
+import { generateRandomId } from '../shared/random-id';
 import { BooleanNumber } from '../types/enum';
+import { DateSystem } from '../types/enum/date-system';
+import { normalizeWorkbookCalculationSettings } from './calculation-settings';
 import { getEmptySnapshot } from './empty-snapshot';
 import { Styles } from './styles';
+import { WorksheetHiddenState } from './typedef';
 import { Worksheet } from './worksheet';
 
 export function getWorksheetUID(workbook: Workbook, worksheet: Worksheet): string {
@@ -92,7 +97,15 @@ export class Workbook extends UnitModel<IWorkbookData, UniverInstanceType.UNIVER
             this._snapshot = DEFAULT_WORKBOOK;
         } else {
             this._snapshot = Tools.commonExtend(DEFAULT_WORKBOOK, workbookData);
+            if (workbookData.dateSystem == null) {
+                delete this._snapshot.dateSystem;
+            } else if (workbookData.dateSystem !== DateSystem.Date1900 && workbookData.dateSystem !== DateSystem.Date1904) {
+                this._logService.warn('[Workbook]', `Unknown date system "${String(workbookData.dateSystem)}"; falling back to Excel 1900.`);
+                this._snapshot.dateSystem = DateSystem.Date1900;
+            }
         }
+
+        this._snapshot.calculationSettings = normalizeWorkbookCalculationSettings(workbookData.calculationSettings);
 
         const { styles } = this._snapshot;
         if (this._snapshot.id == null || this._snapshot.id.length === 0) {
@@ -143,9 +156,12 @@ export class Workbook extends UnitModel<IWorkbookData, UniverInstanceType.UNIVER
         return this._snapshot;
     }
 
-    /** @deprecated use use name property instead */
-    getName(): string {
-        return this._snapshot.name;
+    getCalculationSettings(): IWorkbookCalculationSettings {
+        return normalizeWorkbookCalculationSettings(this._snapshot.calculationSettings);
+    }
+
+    setCalculationSettings(settings: IWorkbookCalculationSettings): void {
+        this._snapshot.calculationSettings = { ...settings };
     }
 
     setName(name: string): void {
@@ -155,6 +171,12 @@ export class Workbook extends UnitModel<IWorkbookData, UniverInstanceType.UNIVER
 
     getUnitId() {
         return this._unitId;
+    }
+
+    getDateSystem(): DateSystem {
+        return this._snapshot.dateSystem === DateSystem.Date1904
+            ? DateSystem.Date1904
+            : DateSystem.Date1900;
     }
 
     override getRev(): number {
@@ -376,15 +398,16 @@ export class Workbook extends UnitModel<IWorkbookData, UniverInstanceType.UNIVER
         return this._worksheets.get(sheetOrder[index]);
     }
 
-    getHiddenWorksheets(): string[] {
+    getHiddenWorksheets(includeVeryHidden = true): string[] {
         return this.getSheets()
-            .filter((s) => s.getConfig().hidden === BooleanNumber.TRUE)
+            .filter((s) => s.isSheetHidden() === BooleanNumber.TRUE)
+            .filter((s) => includeVeryHidden || s.getHiddenState() !== WorksheetHiddenState.VERY_HIDDEN)
             .map((s) => s.getConfig().id);
     }
 
     getUnhiddenWorksheets(): string[] {
         return this.getSheets()
-            .filter((s) => s.getConfig().hidden !== BooleanNumber.TRUE)
+            .filter((s) => s.isSheetHidden() !== BooleanNumber.TRUE)
             .map((s) => s.getConfig().id);
     }
 

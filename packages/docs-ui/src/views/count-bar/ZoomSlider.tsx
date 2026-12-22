@@ -16,63 +16,31 @@
 
 import type { DocumentDataModel } from '@univerjs/core';
 import { ICommandService, IUniverInstanceService, UniverInstanceType } from '@univerjs/core';
-import { Slider, useDependency } from '@univerjs/ui';
-import { useCallback, useEffect, useState } from 'react';
+import { Slider, useDependency, useObservable } from '@univerjs/ui';
 import { SetDocZoomRatioOperation } from '../../commands/operations/set-doc-zoom-ratio.operation';
+import { DOC_ZOOM_SHORTCUTS, getDocZoomRatio$ } from '../../services/doc-zoom';
 
-const ZOOM_MAP = [50, 80, 100, 130, 150, 170, 200, 400];
 const DOC_ZOOM_RANGE = [10, 400];
 
 export function ZoomSlider() {
     const commandService = useDependency(ICommandService);
     const univerInstanceService = useDependency(IUniverInstanceService);
-    const [documentDataModel, setDocumentDataModel] = useState<DocumentDataModel | null>(null);
-    const [zoom, setZoom] = useState<number>(100);
-
-    const getCurrentZoom = useCallback(() => {
-        if (!documentDataModel) return 100;
-
-        const currentZoom = ((documentDataModel.getSettings()?.zoomRatio ?? 1) * 100);
-        return Math.round(currentZoom);
-    }, [documentDataModel]);
-
-    useEffect(() => {
-        const currentDoc$ = univerInstanceService.getCurrentTypeOfUnit$<DocumentDataModel>(UniverInstanceType.UNIVER_DOC);
-
-        const subscription = currentDoc$.subscribe((doc) => {
-            if (doc) {
-                setDocumentDataModel(doc);
-                setZoom(getCurrentZoom());
-            }
-        });
-
-        return () => {
-            subscription.unsubscribe();
-        };
-    }, [univerInstanceService, getCurrentZoom]);
-
-    useEffect(() => {
-        const disposable = commandService.onCommandExecuted((commandInfo) => {
-            if (commandInfo.id === SetDocZoomRatioOperation.id) {
-                const currentZoom = getCurrentZoom();
-                setZoom(currentZoom);
-            }
-        });
-
-        return disposable.dispose;
-    }, [commandService, getCurrentZoom]);
+    const zoom = useObservable(
+        () => getDocZoomRatio$(commandService, univerInstanceService),
+        100,
+        undefined,
+        [commandService, univerInstanceService]
+    );
 
     function handleChange(value: number) {
-        setZoom(value);
+        const documentDataModel = univerInstanceService.getCurrentUnitOfType<DocumentDataModel>(UniverInstanceType.UNIVER_DOC);
         if (documentDataModel == null) {
             return;
         }
 
-        const zoomRatio = value / 100;
-
-        commandService.executeCommand(SetDocZoomRatioOperation.id, {
+        return commandService.executeCommand(SetDocZoomRatioOperation.id, {
             unitId: documentDataModel.getUnitId(),
-            zoomRatio,
+            zoomRatio: value / 100,
         });
     }
 
@@ -80,7 +48,7 @@ export function ZoomSlider() {
         <Slider
             min={DOC_ZOOM_RANGE[0]}
             value={zoom}
-            shortcuts={ZOOM_MAP}
+            shortcuts={DOC_ZOOM_SHORTCUTS}
             onChange={handleChange}
         />
     );

@@ -20,6 +20,7 @@ export { AddAverageCfCommand } from './commands/commands/add-average-cf.command'
 export { AddColorScaleConditionalRuleCommand } from './commands/commands/add-color-scale-cf.command';
 export { AddDataBarConditionalRuleCommand } from './commands/commands/add-data-bar-cf.command';
 export { AddDuplicateValuesCfCommand } from './commands/commands/add-duplicate-values-cf.command';
+export { AddIconSetConditionalRuleCommand } from './commands/commands/add-icon-set-cf.command';
 export { AddNumberCfCommand } from './commands/commands/add-number-cf.command';
 export { AddRankCfCommand } from './commands/commands/add-rank-cf.command';
 export { AddTextCfCommand } from './commands/commands/add-text-cf.command';
@@ -27,6 +28,11 @@ export { AddTimePeriodCfCommand } from './commands/commands/add-time-period-cf.c
 export { AddUniqueValuesCfCommand } from './commands/commands/add-unique-values-cf.command';
 export { OpenConditionalFormattingOperator } from './commands/operations/open-conditional-formatting-panel';
 export type { IUniverSheetsConditionalFormattingUIConfig } from './config/config';
-export { ConditionalFormattingClearController } from './controllers/cf.clear.controller';
+export { CF_PANEL_KEY } from './const';
+export { menuSchema as SheetsConditionalFormattingUIMenuSchema } from './menu/schema';
 export { UniverSheetsConditionalFormattingMobileUIPlugin } from './mobile-plugin';
 export { UniverSheetsConditionalFormattingUIPlugin } from './plugin';
+export { getRuleDescribe } from './utils/get-rule-describe';
+export type { IConditionalFormattingRulePreviewProps } from './views/ConditionalFormattingRulePreview';
+export { ConditionalFormattingRulePreview } from './views/ConditionalFormattingRulePreview';
+export type { IConditionFormattingPanelProps } from './views/ConditionFormattingPanel';

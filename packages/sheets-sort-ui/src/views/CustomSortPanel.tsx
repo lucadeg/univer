@@ -16,13 +16,23 @@
 
 import type { IRange, Nullable } from '@univerjs/core';
 import type { IOrderRule } from '@univerjs/sheets-sort';
-import type { ICustomSortState } from '../services/sheets-sort-ui.service';
 import { LocaleService, throttle } from '@univerjs/core';
-import { Button, Checkbox, clsx, DraggableList, Dropdown, Radio, RadioGroup, scrollbarClassName } from '@univerjs/design';
-import { CheckMarkIcon, DeleteEmptyIcon, IncreaseIcon, MoreDownIcon, SequenceIcon } from '@univerjs/icons';
+import {
+    Button,
+    Checkbox,
+    clsx,
+    DraggableList,
+    Dropdown,
+    Radio,
+    RadioGroup,
+    scrollbarClassName,
+} from '@univerjs/design';
+import { CheckMarkIcon, DeleteEmptyIcon, GripVerticalIcon, IncreaseIcon, MoreDownIcon } from '@univerjs/icons';
 import { SheetsSortService, SortType } from '@univerjs/sheets-sort';
 import { useDependency, useObservable } from '@univerjs/ui';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { LocaleKey } from '../locale/types';
+import type { ICustomSortState } from '../services/sheets-sort-ui.service';
 import { SheetsSortUIService } from '../services/sheets-sort-ui.service';
 
 export interface ICustomSortPanelProps {
@@ -48,7 +58,7 @@ function CustomSortPanelImpl({ state }: { state: ICustomSortState }) {
 
     const [hasTitle, setHasTitle] = useState(false);
     const [scrollPosition, setScrollPosition] = useState(0);
-    const listEndRef = useRef<HTMLDivElement>(null);
+    const scrollContainerRef = useRef<HTMLDivElement>(null);
 
     const { range, unitId, subUnitId } = state.location!;
 
@@ -99,11 +109,14 @@ function CustomSortPanelImpl({ state }: { state: ICustomSortState }) {
         }
     }, [sheetsSortUIService, range, subUnitId, unitId]);
 
+    const previousLengthRef = useRef(list.length);
     useEffect(() => {
-        if (listEndRef.current && list.length > 5) {
-            listEndRef.current.scrollTop = listEndRef.current.scrollHeight;
+        const viewport = scrollContainerRef.current;
+        if (viewport && list.length > previousLengthRef.current) {
+            viewport.scrollTop = viewport.scrollHeight;
         }
-    }, [list]);
+        previousLengthRef.current = list.length;
+    }, [list.length]);
 
     const canNew = list.length < titles.length;
 
@@ -114,38 +127,38 @@ function CustomSortPanelImpl({ state }: { state: ICustomSortState }) {
             <div onMouseDown={(e) => { e.stopPropagation(); }}>
                 <div className="univer-mb-2 univer-flex univer-items-center univer-justify-between">
                     <Checkbox checked={hasTitle} onChange={(value) => setTitle(!!value)}>
-                        {localeService.t('sheets-sort.dialog.first-row-check')}
+                        {localeService.t<LocaleKey>('sheets-sort-ui.dialog.first-row-check')}
                     </Checkbox>
                     {canNew
                         ? (
                             <div
                                 className={`
                                   univer-flex univer-cursor-pointer univer-select-none univer-items-center
-                                  univer-text-base
+                                  univer-gap-1.5 univer-text-base
                                 `}
                                 onClick={newItem}
                             >
                                 <IncreaseIcon />
-                                <span className="univer-ml-1.5">{localeService.t('sheets-sort.dialog.add-condition')}</span>
+                                <span>{localeService.t<LocaleKey>('sheets-sort-ui.dialog.add-condition')}</span>
                             </div>
                         )
                         : (
                             <div
                                 className={`
                                   univer-flex univer-cursor-pointer univer-select-none univer-items-center
-                                  univer-text-base univer-text-primary-500
+                                  univer-gap-1.5 univer-text-base univer-text-primary-500
                                   disabled:univer-cursor-not-allowed disabled:univer-divide-opacity-30
                                   disabled:univer-text-gray-800
                                 `}
                             >
                                 <IncreaseIcon />
-                                <span className="univer-ml-1.5 univer-text-xs">{localeService.t('sheets-sort.dialog.add-condition')}</span>
+                                <span className="univer-text-xs">{localeService.t<LocaleKey>('sheets-sort-ui.dialog.add-condition')}</span>
                             </div>
                         )}
 
                 </div>
                 <div
-                    ref={listEndRef}
+                    ref={scrollContainerRef}
                     className={clsx('univer-max-h-[310px] univer-overflow-y-auto univer-overflow-x-hidden', scrollbarClassName)}
                     onScroll={(e) => {
                         const position = e.currentTarget.scrollTop;
@@ -154,6 +167,7 @@ function CustomSortPanelImpl({ state }: { state: ICustomSortState }) {
                 >
                     <DraggableList
                         list={dragList}
+                        scrollContainerRef={scrollContainerRef}
                         onListChange={setList}
                         idKey="id"
                         draggableHandle="[data-u-comp=sort-panel-item-handler]"
@@ -171,19 +185,15 @@ function CustomSortPanelImpl({ state }: { state: ICustomSortState }) {
                     />
                 </div>
             </div>
-            <div className="univer-mt-5 univer-flex univer-justify-end">
-                <Button
-                    className="univer-ml-3"
-                    onClick={() => cancel()}
-                >
-                    {localeService.t('sheets-sort.dialog.cancel')}
+            <div className="univer-mt-5 univer-flex univer-justify-end univer-gap-3">
+                <Button onClick={() => cancel()}>
+                    {localeService.t<LocaleKey>('sheets-sort-ui.dialog.cancel')}
                 </Button>
                 <Button
-                    className="univer-ml-3"
                     variant="primary"
                     onClick={() => apply(list, hasTitle)}
                 >
-                    {localeService.t('sheets-sort.dialog.confirm')}
+                    {localeService.t<LocaleKey>('sheets-sort-ui.dialog.confirm')}
                 </Button>
             </div>
         </div>
@@ -225,15 +235,16 @@ export function SortOptionItem(props: ISortOptionItemProps) {
 
     return (
         <div className="univer-grid univer-grid-flow-col univer-grid-cols-2 univer-items-center univer-gap-2">
-            <div className="univer-flex univer-items-center">
+            <div className="univer-flex univer-items-center univer-gap-2">
                 <div
                     data-u-comp="sort-panel-item-handler"
                     className={`
                       univer-flex univer-cursor-pointer univer-items-center univer-justify-center univer-text-base
                       univer-text-gray-700
+                      dark:!univer-text-gray-300
                     `}
                 >
-                    <SequenceIcon />
+                    <GripVerticalIcon />
                 </div>
                 {/* TODO@wzhudev: change it to the Select component later. */}
                 <Dropdown
@@ -242,8 +253,7 @@ export function SortOptionItem(props: ISortOptionItemProps) {
                             className={clsx(`
                               univer-my-0 univer-box-border univer-grid univer-max-h-[310px]
                               univer-w-[--radix-popper-anchor-width] univer-items-center univer-gap-1
-                              univer-overflow-y-auto univer-overflow-x-hidden univer-rounded-lg univer-border
-                              univer-bg-white univer-p-1 univer-text-base univer-shadow-lg
+                              univer-overflow-y-auto univer-overflow-x-hidden univer-p-1 univer-text-base
                             `, scrollbarClassName)}
                         >
                             {availableMenu.map((menuItem) => (
@@ -275,9 +285,9 @@ export function SortOptionItem(props: ISortOptionItemProps) {
                 >
                     <div
                         className={clsx(`
-                          univer-ml-2 univer-flex univer-w-full univer-items-center univer-justify-between
-                          univer-overflow-hidden univer-rounded-md univer-py-1.5 univer-text-sm univer-text-gray-900
-                          dark:!univer-text-white
+                          univer-flex univer-w-full univer-items-center univer-justify-between univer-overflow-hidden
+                          univer-rounded-md univer-py-1.5 univer-text-sm univer-text-gray-900
+                          dark:!univer-text-gray-0
                         `)}
                     >
                         <span
@@ -296,8 +306,8 @@ export function SortOptionItem(props: ISortOptionItemProps) {
                         onChange({ ...item, type: value as SortType }, currentIndex);
                     }}
                 >
-                    <Radio value={SortType.ASC}>{localeService.t('sheets-sort.general.sort-asc')}</Radio>
-                    <Radio value={SortType.DESC}>{localeService.t('sheets-sort.general.sort-desc')}</Radio>
+                    <Radio value={SortType.ASC}>{localeService.t<LocaleKey>('sheets-sort-ui.general.sort-asc')}</Radio>
+                    <Radio value={SortType.DESC}>{localeService.t<LocaleKey>('sheets-sort-ui.general.sort-desc')}</Radio>
                 </RadioGroup>
                 <a
                     className={`

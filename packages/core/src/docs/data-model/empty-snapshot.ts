@@ -15,15 +15,27 @@
  */
 
 import type { IDocumentData } from '../../types/interfaces';
-import { generateRandomId } from '../../shared/tools';
+import { generateRandomId } from '../../shared/random-id';
+import {
+    DEFAULT_DOCUMENT_PARAGRAPH_LINE_SPACING,
+    DEFAULT_DOCUMENT_PARAGRAPH_SPACE_ABOVE,
+    DEFAULT_DOCUMENT_PARAGRAPH_SPACE_BELOW,
+    MODERN_DOCUMENT_WIDTH,
+    ModernDocumentWidthMode,
+    PAGE_SIZE,
+    TRADITIONAL_DOCUMENT_DEFAULT_MARGIN,
+} from '../../types/const';
 import { BooleanNumber } from '../../types/enum';
 import { LocaleType } from '../../types/enum/locale-type';
-import { DocumentFlavor } from '../../types/interfaces';
+import { DocumentFlavor, PaperType } from '../../types/interfaces';
+import { createParagraphId } from '../paragraph-id';
+import { createSectionId } from '../section-break-id';
 
 export function getEmptySnapshot(
     unitID = generateRandomId(6),
-    locale = LocaleType.EN_US,
-    title = ''
+    locale: string = LocaleType.EN_US,
+    title = '',
+    documentFlavor: DocumentFlavor = DocumentFlavor.MODERN
 ): IDocumentData {
     const EMPTY_DOCUMENT_DATA: IDocumentData = {
         id: unitID,
@@ -34,46 +46,42 @@ export function getEmptySnapshot(
         drawingsOrder: [],
         headers: {},
         footers: {},
+        // Stable containers let concurrent first-note mutations address distinct child IDs.
+        notes: {},
+        noteSettings: {},
         body: {
             dataStream: '\r\n',
             textRuns: [],
             customBlocks: [],
             tables: [],
+            columnGroups: [],
+            blockRanges: [],
+            customRanges: [],
+            customDecorations: [],
             paragraphs: [
                 {
                     startIndex: 0,
+                    paragraphId: createParagraphId(new Set()),
                     paragraphStyle: {
-                        spaceAbove: { v: 5 },
                         lineSpacing: 1,
-                        spaceBelow: { v: 0 },
                     },
                 },
             ],
             sectionBreaks: [
                 {
+                    sectionId: createSectionId(new Set()),
                     startIndex: 1,
                 },
             ],
         },
         documentStyle: {
-            pageSize: {
-                width: 595 / 0.75,
-                height: 842 / 0.75,
-            },
-            documentFlavor: DocumentFlavor.TRADITIONAL,
-            marginTop: 50,
-            marginBottom: 50,
-            marginRight: 50,
-            marginLeft: 50,
-            renderConfig: {
-                zeroWidthParagraphBreak: BooleanNumber.FALSE,
-                vertexAngle: 0,
-                centerAngle: 0,
-                background: {
-                    rgb: '#ccc',
-                },
-            },
-            autoHyphenation: BooleanNumber.TRUE,
+            pageSize: PAGE_SIZE[PaperType.A4],
+            documentFlavor,
+            marginTop: TRADITIONAL_DOCUMENT_DEFAULT_MARGIN,
+            marginBottom: TRADITIONAL_DOCUMENT_DEFAULT_MARGIN,
+            marginRight: TRADITIONAL_DOCUMENT_DEFAULT_MARGIN,
+            marginLeft: TRADITIONAL_DOCUMENT_DEFAULT_MARGIN,
+            autoHyphenation: documentFlavor === DocumentFlavor.DRAWINGML ? BooleanNumber.FALSE : BooleanNumber.TRUE,
             doNotHyphenateCaps: BooleanNumber.FALSE,
             consecutiveHyphenLimit: 2,
             defaultHeaderId: '',
@@ -88,8 +96,33 @@ export function getEmptySnapshot(
             marginFooter: 30,
         },
         settings: {},
-
     };
+
+    // Set default values for modern document flavor
+    if (documentFlavor === DocumentFlavor.MODERN) {
+        EMPTY_DOCUMENT_DATA.body!.paragraphs![0].paragraphStyle = {};
+        EMPTY_DOCUMENT_DATA.documentStyle.defaultParagraphStyle = {
+            spaceAbove: { v: DEFAULT_DOCUMENT_PARAGRAPH_SPACE_ABOVE },
+            lineSpacing: DEFAULT_DOCUMENT_PARAGRAPH_LINE_SPACING,
+            spaceBelow: { v: DEFAULT_DOCUMENT_PARAGRAPH_SPACE_BELOW },
+        };
+        EMPTY_DOCUMENT_DATA.documentStyle.pageSize = {
+            width: MODERN_DOCUMENT_WIDTH[ModernDocumentWidthMode.MEDIUM],
+            height: 842 / 0.75,
+        };
+        EMPTY_DOCUMENT_DATA.documentStyle.marginTop = 50;
+        EMPTY_DOCUMENT_DATA.documentStyle.marginBottom = 50;
+        EMPTY_DOCUMENT_DATA.documentStyle.marginRight = 50;
+        EMPTY_DOCUMENT_DATA.documentStyle.marginLeft = 50;
+        EMPTY_DOCUMENT_DATA.documentStyle.renderConfig = {
+            zeroWidthParagraphBreak: BooleanNumber.FALSE,
+            vertexAngle: 0,
+            centerAngle: 0,
+            background: {
+                rgb: '#ccc',
+            },
+        };
+    }
 
     return EMPTY_DOCUMENT_DATA;
 }

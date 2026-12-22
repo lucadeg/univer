@@ -14,11 +14,10 @@
  * limitations under the License.
  */
 
-import type { IFreeze, IRange, IWorksheetData, Nullable, Workbook } from '@univerjs/core';
+import type { IFreeze, IRange, Nullable, Workbook } from '@univerjs/core';
 import type { IMouseEvent, IPoint, IPointerEvent, IRenderContext, IRenderModule, IScrollObserverParam } from '@univerjs/engine-render';
 import type { IScrollToCellOperationParams, ISheetSkeletonManagerParam } from '@univerjs/sheets';
-import type { IExpandSelectionCommandParams } from '../../../commands/commands/set-selection.command';
-import type { IScrollState, IScrollStateSearchParam, IViewportScrollState } from '../../../services/scroll-manager.service';
+import type { Subscription } from 'rxjs';
 import {
     Direction,
     Disposable,
@@ -29,8 +28,12 @@ import {
     RANGE_TYPE,
     toDisposable,
 } from '@univerjs/core';
-import { IRenderManagerService, SHEET_VIEWPORT_KEY } from '@univerjs/engine-render';
+import { DeviceType, DrawingGroupObject, IRenderManagerService, ObjectType, Scene, SHEET_VIEWPORT_KEY, Vector2 } from '@univerjs/engine-render';
 import { ScrollToCellOperation, SheetsSelectionsService } from '@univerjs/sheets';
+import { MobileZoomIndicator } from '@univerjs/ui';
+import { take } from 'rxjs';
+import type { IExpandSelectionCommandParams } from '../../../commands/commands/set-selection.command';
+import type { IScrollState, IScrollStateSearchParam, IViewportScrollState } from '../../../services/scroll-manager.service';
 import { ScrollCommand, SetScrollRelativeCommand } from '../../../commands/commands/set-scroll.command';
 import { ExpandSelectionCommand, MoveSelectionCommand, MoveSelectionEnterAndTabCommand } from '../../../commands/commands/set-selection.command';
 import { SetZoomRatioCommand } from '../../../commands/commands/set-zoom-ratio.command';
@@ -39,7 +42,14 @@ import { SheetScrollManagerService } from '../../../services/scroll-manager.serv
 import { SheetSkeletonManagerService } from '../../../services/sheet-skeleton-manager.service';
 import { getSheetObject } from '../../utils/component-tools';
 
+const TOUCH_CROSS_AXIS_LOCK_RATIO = 2;
 const SHEET_NAVIGATION_COMMANDS = [MoveSelectionCommand.id, MoveSelectionEnterAndTabCommand.id];
+const SHEET_DRAWING_OBJECT_TYPES = [ObjectType.IMAGE, ObjectType.SHAPE, ObjectType.CHART, ObjectType.DRAWING_DOM];
+
+interface IMobileTouchEvent {
+    touches: ArrayLike<Pick<Touch, 'clientX' | 'clientY'>>;
+    preventDefault(): void;
+}
 
 /**
  * This controller handles scroll logic in sheet interaction.
@@ -153,12 +163,7 @@ export class MobileSheetsScrollRenderController extends Disposable implements IR
     }
 
     private _getFreeze(): Nullable<IFreeze> {
-        const snapshot: IWorksheetData | undefined = this._sheetSkeletonManagerService.getCurrentParam()?.skeleton.getWorksheetConfig();
-        if (snapshot == null) {
-            return;
-        }
-
-        return snapshot.freeze;
+        return this._sheetSkeletonManagerService.getCurrentParam()?.skeleton.worksheet.getFreeze();
     }
 
     // eslint-disable-next-line max-lines-per-function
@@ -253,7 +258,7 @@ export class MobileSheetsScrollRenderController extends Disposable implements IR
         this.disposeWithMe(
             viewportMain.onScrollByBar$.subscribeEvent((param) => {
                 const skeleton = this._sheetSkeletonManagerService.getCurrentParam()?.skeleton;
-                if (skeleton == null || param.isTrigger === false) {
+                if (skeleton == null || param.isTrigger === false || (param.isBarDragging && !param.isBarDragEnd)) {
                     return;
                 }
 
@@ -321,13 +326,29 @@ export class MobileSheetsScrollRenderController extends Disposable implements IR
 
         const scene = sheetObject.scene;
         const spreadsheet = sheetObject.spreadsheet;
+        const transformer = scene.getTransformerByCreate();
+        const moveOnlyWhenSelected = transformer.moveOnlyWhenSelected;
+        transformer.resetProps({ moveOnlyWhenSelected: true });
+        this.disposeWithMe(toDisposable(() => transformer.resetProps({ moveOnlyWhenSelected })));
         const viewportMain = scene.getViewport(SHEET_VIEWPORT_KEY.VIEW_MAIN);
+        const engine = scene.getEngine();
         const lastTouchPos: IPoint = { x: 0, y: 0 };
         let _touchScrolling: boolean = false;
+        let _drawingTransforming: boolean = false;
 
         // Velocity tracking for smooth inertia (iOS-like)
         const velocity = { x: 0, y: 0 };
         let scrollInertiaAnimationID: null | number = null;
+        let inertiaFrameSubscription: Subscription | null = null;
+        let inertiaMotion: {
+            startTime: number;
+            duration: number;
+            sheetId: string;
+            velocityX: number;
+            velocityY: number;
+            distanceX: number;
+            distanceY: number;
+        } | null = null;
 
         // Track velocity history for smoother calculation (like iOS)
         const VELOCITY_HISTORY_SIZE = 5;
@@ -338,14 +359,12 @@ export class MobileSheetsScrollRenderController extends Disposable implements IR
         let swipeStartTime = 0;
         let swipeTotalDisplacement = { x: 0, y: 0 };
 
-        // Direction locking - prevent simultaneous X/Y scrolling
-        let lockedDirection: 'x' | 'y' | null = null;
-        const DIRECTION_LOCK_THRESHOLD = 8; // px - minimum movement to lock direction
-
         // iOS-like physics constants (tuned for smoother feel)
         const BASE_DECELERATION_RATE = 0.992; // Per millisecond deceleration (lower = stops faster)
         const BASE_MIN_VELOCITY_THRESHOLD = 0.22; // Minimum velocity to continue animation
         const BASE_MAX_VELOCITY = 12; // Cap maximum velocity for stability
+        // Keep the established 60Hz fling distance while integrating independently of frame intervals.
+        const INERTIA_DISTANCE_SCALE = BASE_DECELERATION_RATE ** (1000 / 60);
 
         // Flick detection thresholds
         const FLICK_TIME_THRESHOLD = 240; // ms - swipes faster than this are considered "flicks"
@@ -443,67 +462,99 @@ export class MobileSheetsScrollRenderController extends Disposable implements IR
         /**
          * iOS-like inertia animation with time-based deceleration
          */
-        let lastFrameTime = 0;
         let _pinchZooming = false;
         let initialPinchDistance = 0;
         let initialZoomRatio = 1;
         let pinchCenter: IPoint = { x: 0, y: 0 };
         const cancelInertiaAnimation = () => {
+            inertiaFrameSubscription?.unsubscribe();
+            inertiaFrameSubscription = null;
+            inertiaMotion = null;
             if (scrollInertiaAnimationID !== null) {
                 cancelAnimationFrame(scrollInertiaAnimationID);
                 scrollInertiaAnimationID = null;
             }
-            lastFrameTime = 0;
             velocity.x = 0;
             velocity.y = 0;
         };
 
-        const scrollInertia = (currentTime: number) => {
-            if (!viewportMain) return;
+        this.disposeWithMe(toDisposable(this._context.activated$.subscribe((active) => {
+            if (!active) {
+                cancelInertiaAnimation();
+            }
+        })));
 
-            // Stop inertia if pinch zooming has started
-            if (_pinchZooming) {
+        this.disposeWithMe(toDisposable(transformer.changeStart$.subscribe(() => {
+            _drawingTransforming = true;
+            _touchScrolling = false;
+            velocityHistory.length = 0;
+            cancelInertiaAnimation();
+        })));
+        this.disposeWithMe(toDisposable(transformer.changeEnd$.subscribe(() => {
+            _drawingTransforming = false;
+        })));
+
+        const scrollInertia = async (currentTime: number) => {
+            const motion = inertiaMotion;
+            if (!motion || !viewportMain) {
+                return;
+            }
+
+            if (_pinchZooming || this._context.unit.getActiveSheet()?.getSheetId() !== motion.sheetId) {
                 cancelInertiaAnimation();
                 return;
             }
-
-            if (lastFrameTime === 0) {
-                lastFrameTime = currentTime;
-                scrollInertiaAnimationID = requestAnimationFrame(scrollInertia);
-                return;
-            }
-
-            const deltaTime = currentTime - lastFrameTime;
-            lastFrameTime = currentTime;
-
-            const { decelerationRate, minVelocityThreshold } = getZoomAdjustedParams();
-
-            // Apply time-based exponential deceleration (iOS-like)
-            const decelerationFactor = decelerationRate ** deltaTime;
-            velocity.x *= decelerationFactor;
-            velocity.y *= decelerationFactor;
-
-            // Calculate displacement for this frame
-            // Using integral of velocity over time for smoother motion
+            const elapsed = Math.min(motion.duration, Math.max(0, currentTime - motion.startTime));
+            const { decelerationRate } = getZoomAdjustedParams();
             const dampingFactor = -Math.log(decelerationRate);
-            const offsetX = velocity.x * (1 - decelerationFactor) / dampingFactor;
-            const offsetY = velocity.y * (1 - decelerationFactor) / dampingFactor;
+            const distanceFactor = (1 - decelerationRate ** elapsed) / dampingFactor * INERTIA_DISTANCE_SCALE;
+            const distanceX = motion.velocityX * distanceFactor;
+            const distanceY = motion.velocityY * distanceFactor;
+            const offsetX = distanceX - motion.distanceX;
+            const offsetY = distanceY - motion.distanceY;
+            const previousX = viewportMain.viewportScrollX;
+            const previousY = viewportMain.viewportScrollY;
 
-            if (Math.abs(offsetX) > 0.01 || Math.abs(offsetY) > 0.01) {
-                this._commandService.executeCommand(SetScrollRelativeCommand.id, { offsetY, offsetX });
+            if (offsetX !== 0 || offsetY !== 0) {
+                try {
+                    await this._commandService.executeCommand(SetScrollRelativeCommand.id, { offsetY, offsetX }, { fromMobileInertia: true });
+                } catch (error) {
+                    if (inertiaMotion === motion) {
+                        cancelInertiaAnimation();
+                    }
+                    throw error;
+                }
+                if (inertiaMotion !== motion) {
+                    return;
+                }
+                if (viewportMain.viewportScrollX === previousX && viewportMain.viewportScrollY === previousY &&
+                    !viewportMain.isDirty && !viewportMain.isForceDirty) {
+                    cancelInertiaAnimation();
+                    return;
+                }
             }
-
-            // Continue animation if velocity is above threshold
-            const speed = Math.sqrt(velocity.x * velocity.x + velocity.y * velocity.y);
-            if (speed > minVelocityThreshold) {
-                scrollInertiaAnimationID = requestAnimationFrame(scrollInertia);
+            motion.distanceX = distanceX;
+            motion.distanceY = distanceY;
+            if (elapsed < motion.duration) {
+                queueInertiaFrame();
             } else {
-                scrollInertiaAnimationID = null;
-                lastFrameTime = 0;
+                cancelInertiaAnimation();
             }
         };
+        function queueInertiaFrame() {
+            if (engine?.beginFrame$) {
+                inertiaFrameSubscription = engine.beginFrame$.pipe(take(1)).subscribe(() => {
+                    inertiaFrameSubscription = null;
+                    return scrollInertia(performance.now());
+                });
+            } else {
+                scrollInertiaAnimationID = requestAnimationFrame((time) => {
+                    scrollInertiaAnimationID = null;
+                    return scrollInertia(time);
+                });
+            }
+        }
         // Get the canvas element for native touch events
-        const engine = scene.getEngine();
         const canvasElement = engine?.getCanvasElement();
         if (!canvasElement) return;
 
@@ -526,12 +577,12 @@ export class MobileSheetsScrollRenderController extends Disposable implements IR
         let pinchSheetPos: { x: number; y: number } | null = null;
 
         // Create zoom indicator overlay
-        const zoomIndicator = this._createZoomIndicator(canvasElement);
+        const zoomIndicator = new MobileZoomIndicator(canvasElement);
 
         /**
          * Convert touch event to offset coordinates relative to canvas
          */
-        const getTouchOffset = (touch: Touch): { offsetX: number; offsetY: number } => {
+        const getTouchOffset = (touch: Pick<Touch, 'clientX' | 'clientY'>): { offsetX: number; offsetY: number } => {
             const rect = canvasElement.getBoundingClientRect();
             return {
                 offsetX: touch.clientX - rect.left,
@@ -542,7 +593,7 @@ export class MobileSheetsScrollRenderController extends Disposable implements IR
         /**
          * Calculate distance between two touch points
          */
-        const getTouchDistance = (touch1: Touch, touch2: Touch): number => {
+        const getTouchDistance = (touch1: Pick<Touch, 'clientX' | 'clientY'>, touch2: Pick<Touch, 'clientX' | 'clientY'>): number => {
             const dx = touch1.clientX - touch2.clientX;
             const dy = touch1.clientY - touch2.clientY;
             return Math.sqrt(dx * dx + dy * dy);
@@ -551,7 +602,7 @@ export class MobileSheetsScrollRenderController extends Disposable implements IR
         /**
          * Get center point between two touches (in canvas coordinates)
          */
-        const getPinchCenter = (touch1: Touch, touch2: Touch): IPoint => {
+        const getPinchCenter = (touch1: Pick<Touch, 'clientX' | 'clientY'>, touch2: Pick<Touch, 'clientX' | 'clientY'>): IPoint => {
             const offset1 = getTouchOffset(touch1);
             const offset2 = getTouchOffset(touch2);
             return {
@@ -691,7 +742,7 @@ export class MobileSheetsScrollRenderController extends Disposable implements IR
         });
 
         // Helper function to initialize pinch zoom state
-        const initializePinchZoom = (touch1: Touch, touch2: Touch) => {
+        const initializePinchZoom = (touch1: Pick<Touch, 'clientX' | 'clientY'>, touch2: Pick<Touch, 'clientX' | 'clientY'>) => {
             _pinchZooming = true;
             this._contextService.setContextValue(MOBILE_PINCH_ZOOMING, true);
             initialPinchDistance = getTouchDistance(touch1, touch2);
@@ -721,9 +772,13 @@ export class MobileSheetsScrollRenderController extends Disposable implements IR
         };
 
         // Native touch event handlers for better mobile scrolling experience
-        const handleTouchStart = (e: TouchEvent) => {
+        const handleTouchStart = (e: IMobileTouchEvent) => {
             // Handle pinch-to-zoom (two fingers)
             cancelInertiaAnimation();
+            if (_drawingTransforming || scene.objectsEvented === false) {
+                e.preventDefault();
+                return;
+            }
             if (e.touches.length === 2) {
                 const touch1 = e.touches[0];
                 const touch2 = e.touches[1];
@@ -743,7 +798,7 @@ export class MobileSheetsScrollRenderController extends Disposable implements IR
                 initializePinchZoom(touch1, touch2);
 
                 // Show zoom indicator
-                this._showZoomIndicator(zoomIndicator, Math.round(initialZoomRatio * 100));
+                zoomIndicator.show(Math.round(initialZoomRatio * 100));
 
                 e.preventDefault();
                 return;
@@ -764,12 +819,24 @@ export class MobileSheetsScrollRenderController extends Disposable implements IR
             // Only start scrolling if touch is on spreadsheet area
             if (!isTouchOnSpreadsheet(offsetX, offsetY)) return;
 
+            // Unselected drawings allow sheet navigation; selected drawings and controls own the gesture.
+            const pickedObject = scene.pick(Vector2.FromArray([offsetX, offsetY]), DeviceType.Touch);
+            if (pickedObject && pickedObject !== spreadsheet) {
+                if (pickedObject instanceof Scene) {
+                    return;
+                }
+                const drawing = pickedObject.ancestorGroup ?? pickedObject;
+                const isDrawing = drawing instanceof DrawingGroupObject || SHEET_DRAWING_OBJECT_TYPES.includes(pickedObject.objectType);
+                if (!isDrawing || transformer.getSelectedObjectMap().has(drawing.oKey)) {
+                    return;
+                }
+            }
+
             lastTouchPos.x = offsetX;
             lastTouchPos.y = offsetY;
             lastMoveTime = performance.now();
             swipeStartTime = lastMoveTime;
             swipeTotalDisplacement = { x: 0, y: 0 };
-            lockedDirection = null; // Reset direction lock on new touch
             velocityHistory.length = 0;
             _touchScrolling = true;
 
@@ -778,7 +845,15 @@ export class MobileSheetsScrollRenderController extends Disposable implements IR
         };
 
         // eslint-disable-next-line max-lines-per-function
-        const handleTouchMove = (e: TouchEvent) => {
+        const handleTouchMove = (e: IMobileTouchEvent) => {
+            if (_drawingTransforming || scene.objectsEvented === false) {
+                _touchScrolling = false;
+                velocityHistory.length = 0;
+                cancelInertiaAnimation();
+                e.preventDefault();
+                return;
+            }
+
             // Handle pinch-to-zoom
             if (_pinchZooming && e.touches.length === 2) {
                 // Extra protection: ensure inertia is cancelled during zoom
@@ -809,7 +884,7 @@ export class MobileSheetsScrollRenderController extends Disposable implements IR
                     applyZoomWithFocus(newZoomRatio, currentZoom);
 
                     // Update zoom indicator
-                    this._showZoomIndicator(zoomIndicator, Math.round(newZoomRatio * 100));
+                    zoomIndicator.show(Math.round(newZoomRatio * 100));
                 }
 
                 e.preventDefault();
@@ -838,24 +913,19 @@ export class MobileSheetsScrollRenderController extends Disposable implements IR
             // When zoomed in, divide by larger ratio = less scroll (less sensitive)
             // When zoomed out, divide by smaller ratio = more scroll (more responsive)
             const zoomRatio = getCurrentZoomRatio();
-            const deltaX = rawDeltaX / zoomRatio;
-            const deltaY = rawDeltaY / zoomRatio;
+            let deltaX = rawDeltaX / zoomRatio;
+            let deltaY = rawDeltaY / zoomRatio;
+            // Match wheel filtering without locking the gesture: deliberate diagonals and turns remain available.
+            if (Math.abs(rawDeltaY) >= Math.abs(rawDeltaX) * TOUCH_CROSS_AXIS_LOCK_RATIO) {
+                deltaX = 0;
+            } else if (Math.abs(rawDeltaX) >= Math.abs(rawDeltaY) * TOUCH_CROSS_AXIS_LOCK_RATIO) {
+                deltaY = 0;
+            }
 
-            // Track total displacement for flick detection and direction locking (used for inertia only)
+            // Track total displacement for flick detection.
             // Use raw values for gesture detection to maintain consistent flick recognition
             swipeTotalDisplacement.x += Math.abs(rawDeltaX);
             swipeTotalDisplacement.y += Math.abs(rawDeltaY);
-
-            // Direction locking logic - lock to primary axis once threshold is reached
-            // Note: This only affects inertia scrolling, not the actual touchmove scroll
-            if (lockedDirection === null) {
-                const totalX = swipeTotalDisplacement.x;
-                const totalY = swipeTotalDisplacement.y;
-                if (totalX > DIRECTION_LOCK_THRESHOLD || totalY > DIRECTION_LOCK_THRESHOLD) {
-                    // Lock to the axis with more displacement (for inertia only)
-                    lockedDirection = totalX > totalY ? 'x' : 'y';
-                }
-            }
 
             // Calculate instantaneous velocity (pixels per millisecond)
             // Track both directions for velocity history
@@ -887,7 +957,11 @@ export class MobileSheetsScrollRenderController extends Disposable implements IR
             e.preventDefault();
         };
 
-        const handleTouchEnd = (e: TouchEvent) => {
+        const handleTouchEnd = (e: IMobileTouchEvent) => {
+            if (e.touches.length === 0) {
+                _drawingTransforming = false;
+            }
+
             // Handle pinch zoom end
             if (_pinchZooming) {
                 if (e.touches.length < 2) {
@@ -900,7 +974,7 @@ export class MobileSheetsScrollRenderController extends Disposable implements IR
                     cancelInertiaAnimation();
                     velocityHistory.length = 0;
                     // Hide zoom indicator with delay
-                    this._hideZoomIndicator(zoomIndicator);
+                    zoomIndicator.hide();
                 }
                 return;
             }
@@ -932,29 +1006,38 @@ export class MobileSheetsScrollRenderController extends Disposable implements IR
             const cappedVelX = Math.max(-maxVelocity, Math.min(maxVelocity, avgVelocity.x * dynamicMultiplier));
             const cappedVelY = Math.max(-maxVelocity, Math.min(maxVelocity, avgVelocity.y * dynamicMultiplier));
 
-            // Apply direction lock for inertia - only scroll in the primary direction
-            // This makes inertia feel more controlled while touchmove allows free movement
-            velocity.x = lockedDirection === 'y' ? 0 : cappedVelX;
-            velocity.y = lockedDirection === 'x' ? 0 : cappedVelY;
+            // Use recent weighted motion so release jitter cannot turn a fling onto the other axis.
+            const horizontal = Math.abs(avgVelocity.x) > Math.abs(avgVelocity.y);
+            velocity.x = horizontal ? cappedVelX : 0;
+            velocity.y = horizontal ? 0 : cappedVelY;
 
             // Only start inertia if velocity is significant
             const speed = Math.sqrt(velocity.x * velocity.x + velocity.y * velocity.y);
             if (speed > minVelocityThreshold * 2) {
-                lastFrameTime = 0;
-                scrollInertiaAnimationID = requestAnimationFrame(scrollInertia);
+                inertiaMotion = {
+                    startTime: performance.now(),
+                    duration: Math.log(speed / minVelocityThreshold) / -Math.log(BASE_DECELERATION_RATE),
+                    sheetId: this._context.unit.getActiveSheet().getSheetId(),
+                    velocityX: velocity.x,
+                    velocityY: velocity.y,
+                    distanceX: 0,
+                    distanceY: 0,
+                };
+                queueInertiaFrame();
             }
 
             velocityHistory.length = 0;
         };
 
         const handleTouchCancel = () => {
+            _drawingTransforming = false;
             if (_pinchZooming) {
                 _pinchZooming = false;
                 this._contextService.setContextValue(MOBILE_PINCH_ZOOMING, false);
                 pinchCenterCellInfo = null;
                 pinchStartScrollPos = null;
                 pinchSheetPos = null;
-                this._hideZoomIndicator(zoomIndicator);
+                zoomIndicator.hide();
             }
             if (_touchScrolling) {
                 _touchScrolling = false;
@@ -965,6 +1048,61 @@ export class MobileSheetsScrollRenderController extends Disposable implements IR
         };
 
         // Add native touch event listeners with passive: false to allow preventDefault
+        // DOM drawings forward pointer events to the canvas, but their native touches stay on the DOM.
+        const forwardedTouches = new Map<number, PointerEvent>();
+        let domOwnsForwardedPan = false;
+        const finishForwardedPointer = (event: PointerEvent) => {
+            if (event.pointerType !== 'touch' || !forwardedTouches.delete(event.pointerId)) {
+                return;
+            }
+            if (event.type === 'pointercancel') {
+                handleTouchCancel();
+            } else {
+                handleTouchEnd({ touches: Array.from(forwardedTouches.values()), preventDefault: () => event.preventDefault() });
+            }
+        };
+        const handleForwardedPointer = (event: PointerEvent) => {
+            if (event.pointerType !== 'touch') {
+                return;
+            }
+            if (event.type === 'pointerdown' && event.isPrimary && forwardedTouches.size) {
+                // A new primary touch cannot coexist with pointers left over from an interrupted gesture.
+                forwardedTouches.clear();
+                handleTouchCancel();
+            }
+            if (event.type === 'pointerup' || event.type === 'pointercancel') {
+                finishForwardedPointer(event);
+                return;
+            }
+            if (event.isTrusted) {
+                return;
+            }
+            if (event.type === 'pointerdown') {
+                forwardedTouches.set(event.pointerId, event);
+                if (forwardedTouches.size === 1) {
+                    const { offsetX, offsetY } = getTouchOffset(event);
+                    const picked = scene.pick(Vector2.FromArray([offsetX, offsetY]), DeviceType.Touch);
+                    // DOM blocks route their native touch pan to the host; chart DOM only forwards pointers.
+                    domOwnsForwardedPan = !(picked instanceof Scene) && picked?.objectType === ObjectType.DRAWING_DOM;
+                }
+                if (!domOwnsForwardedPan || forwardedTouches.size > 1) {
+                    handleTouchStart({ touches: Array.from(forwardedTouches.values()), preventDefault: () => event.preventDefault() });
+                }
+            } else if (forwardedTouches.has(event.pointerId)) {
+                if (event.type === 'pointermove') {
+                    forwardedTouches.set(event.pointerId, event);
+                    if (!domOwnsForwardedPan || forwardedTouches.size > 1) {
+                        handleTouchMove({ touches: Array.from(forwardedTouches.values()), preventDefault: () => event.preventDefault() });
+                    }
+                }
+            }
+        };
+        // Pointer capture can end a DOM gesture on the canvas or outside its original layer.
+        document.addEventListener('pointerup', finishForwardedPointer, true);
+        document.addEventListener('pointercancel', finishForwardedPointer, true);
+        const forwardedPointerEvents = ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'] as const;
+        forwardedPointerEvents.forEach((type) => canvasElement.addEventListener(type, handleForwardedPointer));
+
         canvasElement.addEventListener('touchstart', handleTouchStart, { passive: false });
         canvasElement.addEventListener('touchmove', handleTouchMove, { passive: false });
         canvasElement.addEventListener('touchend', handleTouchEnd, { passive: false });
@@ -976,77 +1114,18 @@ export class MobileSheetsScrollRenderController extends Disposable implements IR
             canvasElement.removeEventListener('touchmove', handleTouchMove);
             canvasElement.removeEventListener('touchend', handleTouchEnd);
             canvasElement.removeEventListener('touchcancel', handleTouchCancel);
-            // Remove zoom indicator
-            if (zoomIndicator && zoomIndicator.parentElement) {
-                zoomIndicator.parentElement.removeChild(zoomIndicator);
-            }
+            forwardedPointerEvents.forEach((type) => canvasElement.removeEventListener(type, handleForwardedPointer));
+            document.removeEventListener('pointerup', finishForwardedPointer, true);
+            document.removeEventListener('pointercancel', finishForwardedPointer, true);
+            handleTouchCancel();
+            forwardedTouches.clear();
+            zoomIndicator.dispose();
         }));
 
         // Note: We intentionally do NOT add handleScrollEnd listeners for onPointerLeave$/onPointerOut$
         // When using native touch events, the touch can move outside the spreadsheet area (into headers)
         // but the scroll should continue. The scroll will only end on touchend/touchcancel events.
         // This fixes the issue where scrolling would stop when finger moves over row/column headers.
-    }
-
-    /**
-     * Create zoom indicator overlay element
-     */
-    private _createZoomIndicator(canvasElement: HTMLCanvasElement): HTMLDivElement {
-        const container = canvasElement.parentElement;
-        if (!container) {
-            // Fallback: create a detached element
-            const div = document.createElement('div');
-            div.style.display = 'none';
-            return div;
-        }
-
-        const indicator = document.createElement('div');
-        indicator.style.cssText = `
-            position: absolute;
-            top: 50%;
-            left: 50%;
-            transform: translate(-50%, -50%);
-            background-color: rgba(0, 0, 0, 0.7);
-            color: white;
-            padding: 12px 24px;
-            border-radius: 8px;
-            font-size: 24px;
-            font-weight: bold;
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-            pointer-events: none;
-            opacity: 0;
-            transition: opacity 0.15s ease-in-out;
-            z-index: 10000;
-            user-select: none;
-            -webkit-user-select: none;
-        `;
-
-        // Ensure container has relative positioning for absolute child
-        const containerPosition = window.getComputedStyle(container).position;
-        if (containerPosition === 'static') {
-            container.style.position = 'relative';
-        }
-
-        container.appendChild(indicator);
-        return indicator;
-    }
-
-    /**
-     * Show zoom indicator with percentage
-     */
-    private _showZoomIndicator(indicator: HTMLDivElement, percentage: number): void {
-        indicator.textContent = `${percentage}%`;
-        indicator.style.opacity = '1';
-    }
-
-    /**
-     * Hide zoom indicator with fade out
-     */
-    private _hideZoomIndicator(indicator: HTMLDivElement): void {
-        // Delay hiding to show final zoom value briefly
-        setTimeout(() => {
-            indicator.style.opacity = '0';
-        }, 300);
     }
 
     private _updateSceneSize(param: ISheetSkeletonManagerParam) {
@@ -1056,7 +1135,7 @@ export class MobileSheetsScrollRenderController extends Disposable implements IR
 
         const { unitId } = this._context;
         const { skeleton } = param;
-        const scene = this._renderManagerService.getRenderById(unitId)?.scene;
+        const scene = this._renderManagerService.getRenderUnitById(unitId)?.scene;
 
         if (skeleton == null || scene == null) {
             return;

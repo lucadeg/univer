@@ -14,17 +14,23 @@
  * limitations under the License.
  */
 
-import { describe, expect, it } from 'vitest';
+import { DateSystem } from '@univerjs/core';
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { Pricemat } from '../index';
+import { getRegisteredFunction } from '../../../__tests__/registered-function-case';
 import { ErrorType } from '../../../../basics/error-type';
 import { ArrayValueObject, transformToValueObject } from '../../../../engine/value-object/array-value-object';
 import { ErrorValueObject } from '../../../../engine/value-object/base-value-object';
 import { BooleanValueObject, NullValueObject, NumberValueObject, StringValueObject } from '../../../../engine/value-object/primitive-object';
 import { getObjectValue } from '../../../util';
 import { FUNCTION_NAMES_FINANCIAL } from '../../function-names';
-import { Pricemat } from '../index';
 
 describe('Test pricemat function', () => {
-    const testFunction = new Pricemat(FUNCTION_NAMES_FINANCIAL.PRICEMAT);
+    let testFunction: Pricemat;
+
+    beforeEach(() => {
+        testFunction = getRegisteredFunction(FUNCTION_NAMES_FINANCIAL.PRICEMAT);
+    });
 
     describe('Pricemat', () => {
         it('Value is normal', () => {
@@ -36,6 +42,23 @@ describe('Test pricemat function', () => {
             const basis = NumberValueObject.create(1);
             const result = testFunction.calculate(settlement, maturity, issue, rate, yld, basis);
             expect(getObjectValue(result, true)).toBe(110.862780081706);
+        });
+
+        it('uses the configured date system for numeric serial dates', () => {
+            const args = [
+                NumberValueObject.create(1),
+                NumberValueObject.create(366),
+                NumberValueObject.create(0),
+                NumberValueObject.create(0.06),
+                NumberValueObject.create(0.08),
+                NumberValueObject.create(0),
+            ] as const;
+
+            testFunction.setDateSystem(DateSystem.Date1900);
+            expect(getObjectValue(testFunction.calculate(...args))).toBeCloseTo(98.1469135802469, 10);
+            testFunction.setDateSystem(DateSystem.Date1904);
+            expect(getObjectValue(testFunction.calculate(...args))).toBeCloseTo(98.151680729917, 10);
+            testFunction.setDateSystem(DateSystem.Date1900);
         });
 
         it('Value is normal, but correct order is maturity > settlement > issue, otherwise return #NUM!', () => {
@@ -166,7 +189,27 @@ describe('Test pricemat function', () => {
             const yld = NumberValueObject.create(0.0625);
             const basis = NumberValueObject.create(1);
             const result = testFunction.calculate(settlement, maturity, issue, rate, yld, basis);
-            expect(getObjectValue(result)).toBe(ErrorType.VALUE);
+            const [row] = getObjectValue(result) as (number | string)[][];
+            expect(row[0]).toBeCloseTo(99.46653933766413, 10);
+            expect(row.slice(1)).toEqual([ErrorType.VALUE, ErrorType.VALUE, ErrorType.VALUE, ErrorType.NAME]);
+        });
+        it('checks the serial-zero boundary in both date systems', () => {
+            const args = [
+                NumberValueObject.create(0),
+                NumberValueObject.create(366),
+                NumberValueObject.create(0),
+                NumberValueObject.create(100),
+                NumberValueObject.create(0.1),
+                NumberValueObject.create(1),
+            ] as const;
+
+            testFunction.setDateSystem(DateSystem.Date1900);
+            expect(getObjectValue(testFunction.calculate(...args))).toBe(ErrorType.NUM);
+
+            testFunction.setDateSystem(DateSystem.Date1904);
+            expect(getObjectValue(testFunction.calculate(...args))).toBe(ErrorType.NUM);
+
+            testFunction.setDateSystem(DateSystem.Date1900);
         });
     });
 });

@@ -25,26 +25,22 @@ import type {
     Workbook,
     Worksheet,
 } from '@univerjs/core';
+import type { SpreadsheetSkeleton } from '@univerjs/engine-render';
 import type {
     IInsertColMutationParams,
     IInsertRowMutationParams,
     ISetRangeValuesMutationParams,
     ISetWorksheetColWidthMutationParams,
 } from '@univerjs/sheets';
-import type { IUniverSheetsUIConfig } from '../../config/config';
-import type {
-    ICellDataWithSpanInfo,
-    IClipboardPropertyItem,
-    ICopyPastePayload,
-    ISheetClipboardHook,
-    ISheetDiscreteRangeLocation,
-} from '../../services/clipboard/type';
-import type { IScrollStateWithSearchParam } from '../../services/scroll-manager.service';
 import {
+    CellValueType,
+    createDocumentModelWithStyle,
     DEFAULT_WORKSHEET_COLUMN_WIDTH,
     DEFAULT_WORKSHEET_COLUMN_WIDTH_KEY,
     DOCS_NORMAL_EDITOR_UNIT_ID_KEY,
+    EDITOR_ACTIVATED,
     extractPureTextFromCell,
+    getNumfmtLocaleTag,
     getNumfmtParseValueFilter,
     handleStyleToString,
     ICommandService,
@@ -56,13 +52,14 @@ import {
     IUniverInstanceService,
     LocaleService,
     ObjectMatrix,
+    Optional,
     RxDisposable,
     Tools,
     UniverInstanceType,
 } from '@univerjs/core';
 import { MessageType } from '@univerjs/design';
 import { convertBodyToHtml, DocSelectionRenderService } from '@univerjs/docs-ui';
-import { IRenderManagerService, withCurrentTypeOfRenderer } from '@univerjs/engine-render';
+import { getFocusedRenderForUnit, IRenderManagerService } from '@univerjs/engine-render';
 import {
     AddWorksheetMergeCommand,
     InsertColMutation,
@@ -78,8 +75,18 @@ import {
     SetWorksheetColWidthMutation,
     SetWorksheetColWidthMutationFactory,
 } from '@univerjs/sheets';
-import { BuiltInUIPart, connectInjector, IMessageService, IUIPartsService } from '@univerjs/ui';
+import { IClipboardInterfaceService, IMessageService } from '@univerjs/ui';
 import { Subject, takeUntil } from 'rxjs';
+import type { IUniverSheetsUIConfig } from '../../config/config';
+import type { LocaleKey } from '../../locale/types';
+import type {
+    ICellDataWithSpanInfo,
+    IClipboardPropertyItem,
+    ICopyPastePayload,
+    ISheetClipboardHook,
+    ISheetDiscreteRangeLocation,
+} from '../../services/clipboard/type';
+import type { IScrollStateWithSearchParam } from '../../services/scroll-manager.service';
 import {
     SheetCopyCommand,
     SheetCutCommand,
@@ -93,15 +100,20 @@ import {
 } from '../../commands/commands/clipboard.command';
 import { SetScrollOperation } from '../../commands/operations/scroll.operation';
 import { SHEETS_UI_PLUGIN_CONFIG_KEY } from '../../config/config';
-import { escapeSpecialCode, ISheetClipboardService, PREDEFINED_HOOK_NAME_COPY, PREDEFINED_HOOK_NAME_PASTE } from '../../services/clipboard/clipboard.service';
+import {
+    escapeSpecialCode,
+    FORMULA_CLIPBOARD_MIME_TYPE,
+    ISheetClipboardService,
+    PREDEFINED_HOOK_NAME_COPY,
+    PREDEFINED_HOOK_NAME_PASTE,
+} from '../../services/clipboard/clipboard.service';
+import { ISheetEmbedRuntimeFocusCoordinator } from '../../services/sheet-embed-integration.service';
 import { SheetSkeletonManagerService } from '../../services/sheet-skeleton-manager.service';
-import { ClipboardPopupMenu } from '../../views/clipboard/ClipboardPopupMenu';
 import { whenSheetEditorFocused } from '../shortcuts/utils';
 import { RemovePasteMenuCommands } from './const';
 import {
     generateBody,
     getClearAndSetMergeMutations,
-    getClearCellStyleMutations,
     getDefaultOnPasteCellMutations,
     getSetCellStyleMutations,
     getSetCellValueMutations,
@@ -134,14 +146,15 @@ export class SheetClipboardController extends RxDisposable {
         @IContextService private readonly _contextService: IContextService,
         @IConfigService private readonly _configService: IConfigService,
         @ISheetClipboardService private readonly _sheetClipboardService: ISheetClipboardService,
+        @IClipboardInterfaceService private readonly _clipboardInterfaceService: IClipboardInterfaceService,
         @IMessageService private readonly _messageService: IMessageService,
         @Inject(LocaleService) private readonly _localService: LocaleService,
-        @IUIPartsService protected readonly _uiPartsService: IUIPartsService
+        @Optional(ISheetEmbedRuntimeFocusCoordinator)
+        private readonly _embedRuntimeFocusCoordinator?: ISheetEmbedRuntimeFocusCoordinator
     ) {
         super();
         this._init();
         this._initCommandListener();
-        this._initUIComponents();
         this._pasteWithDoc();
     }
 
@@ -151,8 +164,8 @@ export class SheetClipboardController extends RxDisposable {
 
     private _pasteWithDoc() {
         const sheetPasteShortKeyFn = (docSelectionRenderService: DocSelectionRenderService) => {
-            docSelectionRenderService.onPaste$.pipe(takeUntil(this.dispose$)).subscribe((config) => {
-                if (!whenSheetEditorFocused(this._contextService)) {
+            docSelectionRenderService.onPaste$.pipe(takeUntil(this.dispose$)).subscribe(async (config) => {
+                if (!this._isSheetGridPasteTarget()) {
                     return;
                 }
 
@@ -163,8 +176,19 @@ export class SheetClipboardController extends RxDisposable {
                 const htmlContent = clipboardEvent.clipboardData?.getData('text/html');
                 const textContent = clipboardEvent.clipboardData?.getData('text/plain');
                 const files = this._resolveClipboardFiles(clipboardEvent.clipboardData);
+                const target = this._sheetClipboardService.capturePasteTarget();
+                if (!target) {
+                    return;
+                }
+                const formulaClipboardPayload = await this._readFormulaClipboardPayload();
 
-                this._commandService.executeCommand(SheetPasteShortKeyCommand.id, { htmlContent, textContent, files });
+                await this._commandService.executeCommand(SheetPasteShortKeyCommand.id, {
+                    htmlContent,
+                    textContent,
+                    files,
+                    formulaClipboardPayload,
+                    target,
+                });
             });
 
             docSelectionRenderService?.onKeydown$.subscribe((event) => {
@@ -178,19 +202,38 @@ export class SheetClipboardController extends RxDisposable {
         // But when creating a sheet unit again after the previous sheet unit has been disposed, clipboard controller would init before docSelectionRenderService.
         // In this case, DocSelectionRenderService isn't ready when clipboardService controller init.
         // So better listening to the created$ event of the renderManagerService to get the DocSelectionRenderService instance.
-        let docSelectionRenderService = this._renderManagerService.getRenderById(DOCS_NORMAL_EDITOR_UNIT_ID_KEY)?.with(DocSelectionRenderService);
+        let docSelectionRenderService = this._renderManagerService.getRenderUnitById(DOCS_NORMAL_EDITOR_UNIT_ID_KEY)?.with(DocSelectionRenderService);
 
         if (docSelectionRenderService) {
             sheetPasteShortKeyFn(docSelectionRenderService);
         }
         this._renderManagerService.created$.subscribe((renderer) => {
             if (renderer.unitId === DOCS_NORMAL_EDITOR_UNIT_ID_KEY) {
-                docSelectionRenderService = this._renderManagerService.getRenderById(DOCS_NORMAL_EDITOR_UNIT_ID_KEY)?.with(DocSelectionRenderService);
+                docSelectionRenderService = this._renderManagerService.getRenderUnitById(DOCS_NORMAL_EDITOR_UNIT_ID_KEY)?.with(DocSelectionRenderService);
                 if (docSelectionRenderService) {
                     sheetPasteShortKeyFn(docSelectionRenderService);
                 }
             }
         });
+    }
+
+    private _isSheetGridPasteTarget(): boolean {
+        if (whenSheetEditorFocused(this._contextService)) {
+            return true;
+        }
+
+        const activeRuntime = this._embedRuntimeFocusCoordinator?.resolveActiveChildSessionRuntimeScope();
+        if (
+            activeRuntime?.childType !== UniverInstanceType.UNIVER_SHEET ||
+            !activeRuntime.childUnitId ||
+            this._contextService.getContextValue(EDITOR_ACTIVATED)
+        ) {
+            return false;
+        }
+
+        return this._instanceService
+            .getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET)
+            ?.getUnitId() === activeRuntime.childUnitId;
     }
 
     private _resolveClipboardFiles(clipboardData: DataTransfer | null) {
@@ -203,6 +246,25 @@ export class SheetClipboardController extends RxDisposable {
             .filter(Boolean) as File[];
 
         return files.length > 0 ? files : undefined;
+    }
+
+    private async _readFormulaClipboardPayload(): Promise<string | undefined> {
+        if (!this._clipboardInterfaceService.supportClipboard) {
+            return undefined;
+        }
+
+        try {
+            const items = await this._clipboardInterfaceService.read();
+            const item = items.find((clipboardItem) => clipboardItem.types.includes(FORMULA_CLIPBOARD_MIME_TYPE));
+            if (!item) {
+                return undefined;
+            }
+
+            const blob = await item.getType(FORMULA_CLIPBOARD_MIME_TYPE);
+            return blob.text();
+        } catch {
+            return undefined;
+        }
     }
 
     private _init(): void {
@@ -235,22 +297,31 @@ export class SheetClipboardController extends RxDisposable {
     private _initCopyingHooks(): ISheetClipboardHook {
         const self = this;
         let currentSheet: Worksheet | null = null;
+        let currentSkeleton: SpreadsheetSkeleton | undefined;
         return {
             id: PREDEFINED_HOOK_NAME_COPY.DEFAULT_COPY,
             isDefaultHook: true,
             onBeforeCopy(unitId, subUnitId) {
                 currentSheet = self._getWorksheet(unitId, subUnitId);
+                const manager = getFocusedRenderForUnit(self._renderManagerService, unitId)?.with(SheetSkeletonManagerService);
+                currentSkeleton = manager?.hasProjection(subUnitId) ? manager.getSkeleton(subUnitId) ?? undefined : undefined;
             },
             onCopyCellContent(row: number, col: number): string {
-                const cell = currentSheet!.getCell(row, col);
+                const merge = currentSheet!.getMergedCell(row, col);
+                if (merge && (merge.startRow !== row || merge.startColumn !== col)) {
+                    return '';
+                }
+                const cell = currentSkeleton ? currentSkeleton.getCell(row, col) : currentSheet!.getCell(row, col);
 
                 if (cell?.p?.body?.paragraphs || cell?.p?.body?.textRuns) {
                     return convertBodyToHtml(cell.p);
                 }
 
-                const content = extractPureTextFromCell(cell);
+                const content = cell && !cell.p && typeof cell.v === 'string' && cell.t !== CellValueType.BOOLEAN
+                    ? cell.v
+                    : extractPureTextFromCell(cell);
 
-                if (content.trim() === '') {
+                if (content === '') {
                     return content;
                 }
 
@@ -311,13 +382,14 @@ export class SheetClipboardController extends RxDisposable {
             },
             onCopyRow(row: number) {
                 const sheet = currentSheet!;
-                const height = sheet.getRowHeight(row);
+                const height = currentSkeleton ? sheet.getRowManager().getRowHeight(row) : sheet.getRowHeight(row);
                 return {
                     style: `height: ${height}px;`,
                 };
             },
             onAfterCopy() {
                 currentSheet = null;
+                currentSkeleton = undefined;
             },
             getFilteredOutRows(unitId: string, subUnitId: string, range: IRange) {
                 const worksheet = self._getWorksheet(unitId, subUnitId);
@@ -351,7 +423,7 @@ export class SheetClipboardController extends RxDisposable {
                 if (maxConfig && endRow * endColumn > maxConfig) {
                     self._messageService.show({
                         type: MessageType.Error,
-                        content: self._localService.t('clipboard.paste.exceedMaxCells'),
+                        content: self._localService.t<LocaleKey>('sheets-ui.clipboard.paste.exceedMaxCells'),
                     }); // TODO: show error info
                     return false;
                 }
@@ -486,19 +558,15 @@ export class SheetClipboardController extends RxDisposable {
     }
 
     private _generateDocumentDataModelSnapshot(snapshot: Partial<IDocumentData>) {
-        const currentSkeleton = withCurrentTypeOfRenderer(
-            UniverInstanceType.UNIVER_SHEET,
-            SheetSkeletonManagerService,
-            this._instanceService,
-            this._renderManagerService
-        )?.getCurrentParam();
+        const workbook = this._instanceService.getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET);
+        const render = workbook && getFocusedRenderForUnit(this._renderManagerService, workbook.getUnitId());
+        const currentSkeleton = render?.with(SheetSkeletonManagerService).getCurrentParam();
 
         if (currentSkeleton == null) {
             return null;
         }
 
-        const { skeleton } = currentSkeleton;
-        const documentModel = skeleton.getBlankCellDocumentModel()?.documentModel;
+        const documentModel = createDocumentModelWithStyle('', {});
         const p = documentModel?.getSnapshot();
         const documentData = { ...p, ...snapshot };
         documentModel?.reset(documentData);
@@ -507,6 +575,10 @@ export class SheetClipboardController extends RxDisposable {
 
     private _onPastePlainText(pasteTo: ISheetDiscreteRangeLocation, text: string, payload: ICopyPastePayload) {
         const { range, unitId, subUnitId } = pasteTo;
+        const workbook = this._instanceService.getUnit<Workbook>(unitId, UniverInstanceType.UNIVER_SHEET);
+        const parseOptions = workbook
+            ? { locale: getNumfmtLocaleTag(workbook.getSnapshot().locale), dateSystem: workbook.getDateSystem() }
+            : undefined;
         let cellValue: IObjectMatrixPrimitiveType<ICellData>;
         if (/\r|\n/.test(text) || Tools.isLegalUrl(text)) {
             const body = generateBody(text);
@@ -526,27 +598,22 @@ export class SheetClipboardController extends RxDisposable {
                     [range.rows[0]]: {
                         [range.cols[0]]: {
                             f: text,
+                            ft: null,
+                            fd: null,
                             v: null,
                             p: null,
                         },
                     },
                 };
             } else {
-                const pattern = getNumfmtParseValueFilter(text);
+                const pattern = getNumfmtParseValueFilter(text, parseOptions);
                 if (pattern?.z) {
-                    cellValue = {
-                        [range.rows[0]]: {
-                            [range.cols[0]]: {
-                                v: pattern.v,
-                                s: {
-                                    n: {
-                                        pattern: pattern.z,
-                                    },
-                                },
-                                f: null,
-                            },
-                        },
-                    };
+                    const cell: ICellData = { v: pattern.v, f: null };
+                    if (payload.pasteType === PREDEFINED_HOOK_NAME_PASTE.DEFAULT_PASTE ||
+                        payload.pasteType === PREDEFINED_HOOK_NAME_PASTE.SPECIAL_PASTE_BESIDES_BORDER) {
+                        cell.s = { n: { pattern: pattern.z } };
+                    }
+                    cellValue = { [range.rows[0]]: { [range.cols[0]]: cell } };
                 } else {
                     cellValue = {
                         [range.rows[0]]: {
@@ -607,7 +674,11 @@ export class SheetClipboardController extends RxDisposable {
             },
             onPasteCells: (pasteFrom, pasteTo, data) => {
                 return this._injector.invoke((accessor) => {
-                    return getSetCellValueMutations(pasteTo, pasteFrom, data, accessor);
+                    const { redo, undo } = getSetCellValueMutations(pasteTo, pasteFrom, data, accessor);
+                    return {
+                        redos: [redo],
+                        undos: [undo],
+                    };
                 });
             },
         };
@@ -620,12 +691,17 @@ export class SheetClipboardController extends RxDisposable {
                 const redoMutationsInfo: IMutationInfo[] = [];
                 const undoMutationsInfo: IMutationInfo[] = [];
 
-                // clear cell style
-                const { undos: styleUndos, redos: styleRedos } = this._injector.invoke((accessor) => {
-                    return getClearCellStyleMutations(pasteTo, matrix, accessor);
+                // Set cell style
+                const { redo, undo } = this._injector.invoke((accessor) => {
+                    return getSetCellStyleMutations(
+                        pasteTo,
+                        pasteFrom,
+                        matrix,
+                        accessor
+                    );
                 });
-                redoMutationsInfo.push(...styleRedos);
-                undoMutationsInfo.push(...styleUndos);
+                redoMutationsInfo.push(redo);
+                undoMutationsInfo.push(undo);
 
                 // clear and set merge
                 const { undos: mergeUndos, redos: mergeRedos } = this._injector.invoke((accessor) => {
@@ -637,18 +713,6 @@ export class SheetClipboardController extends RxDisposable {
                 });
                 redoMutationsInfo.push(...mergeRedos);
                 undoMutationsInfo.push(...mergeUndos);
-
-                const { undos: setStyleUndos, redos: setStyleRedos } = this._injector.invoke((accessor) => {
-                    return getSetCellStyleMutations(
-                        pasteTo,
-                        pasteFrom,
-                        matrix,
-                        accessor
-                    );
-                });
-
-                redoMutationsInfo.push(...setStyleRedos);
-                undoMutationsInfo.push(...setStyleUndos);
 
                 return {
                     undos: undoMutationsInfo,
@@ -740,7 +804,7 @@ export class SheetClipboardController extends RxDisposable {
                 label: 'specialPaste.besidesBorder',
             },
             onPasteCells: (pasteFrom, pasteTo, matrix, payload) => {
-                const workbook = self._instanceService.getCurrentUnitForType<Workbook>(UniverInstanceType.UNIVER_SHEET)!;
+                const workbook = self._instanceService.getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET)!;
                 const redoMutationsInfo: IMutationInfo[] = [];
                 const undoMutationsInfo: IMutationInfo[] = [];
                 const { range, unitId, subUnitId } = pasteTo;
@@ -765,7 +829,7 @@ export class SheetClipboardController extends RxDisposable {
                 const setValuesMutation: ISetRangeValuesMutationParams = {
                     unitId,
                     subUnitId,
-                    cellValue: valueMatrix.getData(),
+                    cellValue: valueMatrix.clone(),
                 };
 
                 redoMutationsInfo.push({
@@ -801,7 +865,7 @@ export class SheetClipboardController extends RxDisposable {
     }
 
     private _getWorksheet(unitId: string, subUnitId: string): Worksheet {
-        const worksheet = this._instanceService.getUniverSheetInstance(unitId)?.getSheetBySheetId(subUnitId);
+        const worksheet = this._instanceService.getUnit<Workbook>(unitId, UniverInstanceType.UNIVER_SHEET)?.getSheetBySheetId(subUnitId);
 
         if (!worksheet) {
             throw new Error(
@@ -851,17 +915,6 @@ export class SheetClipboardController extends RxDisposable {
                     }
                 }
             })
-        );
-    }
-
-    private _initUIComponents() {
-        const sheetsUIConfig = this._configService.getConfig<IUniverSheetsUIConfig>(SHEETS_UI_PLUGIN_CONFIG_KEY);
-        if (sheetsUIConfig?.clipboardConfig?.hidePasteOptions) {
-            return;
-        }
-
-        this.disposeWithMe(
-            this._uiPartsService.registerComponent(BuiltInUIPart.CONTENT, () => connectInjector(ClipboardPopupMenu, this._injector))
         );
     }
 }

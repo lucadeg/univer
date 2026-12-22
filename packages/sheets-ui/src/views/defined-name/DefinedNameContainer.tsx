@@ -31,11 +31,21 @@ import {
     WorkbookEditablePermission,
     WorksheetEditPermission,
 } from '@univerjs/sheets';
-import { useDependency, useVirtualList } from '@univerjs/ui';
-import { useEffect, useRef, useState } from 'react';
+import { useDependency, useObservable, useVirtualList } from '@univerjs/ui';
+import { useRef, useState } from 'react';
+import { map, startWith } from 'rxjs';
+import type { LocaleKey } from '../../locale/types';
 import { DefinedNameInput } from './DefinedNameInput';
 
-export const DefinedNameContainer = () => {
+export interface IDefinedNameContainerProps {
+    ConfirmComponent?: typeof Confirm;
+    DefinedNameInputComponent?: typeof DefinedNameInput;
+}
+
+export const DefinedNameContainer = ({
+    ConfirmComponent = Confirm,
+    DefinedNameInputComponent = DefinedNameInput,
+}: IDefinedNameContainerProps = {}) => {
     const commandService = useDependency(ICommandService);
     const univerInstanceService = useDependency(IUniverInstanceService);
     const localeService = useDependency(LocaleService);
@@ -52,16 +62,20 @@ export const DefinedNameContainer = () => {
         }
         const definedNameMap = definedNamesService.getDefinedNameMap(unitId);
         if (definedNameMap) {
-            return Array.from(Object.values(definedNameMap));
+            return Object.values(definedNameMap);
         }
         return [];
     };
 
     const [editState, setEditState] = useState(false);
-    const [definedNames, setDefinedNames] = useState<IDefinedNamesServiceParam[]>([]);
+    const definedNames = useObservable(
+        () => definedNamesService.update$.pipe(map(getDefinedNameMap), startWith(getDefinedNameMap())),
+        getDefinedNameMap(),
+        false,
+        [definedNamesService, unitId]
+    );
     const [editorKey, setEditorKey] = useState<Nullable<string>>(null);
     const [deleteConformKey, setDeleteConformKey] = useState<Nullable<string>>();
-    const [permissionCheckVersion, setPermissionCheckVersion] = useState(0);
 
     const listContainerRef = useRef<HTMLDivElement>(undefined!);
     const [virtualDefinedNames, virtualActions] = useVirtualList(definedNames, {
@@ -75,54 +89,49 @@ export const DefinedNameContainer = () => {
         overscan: 6,
     });
 
-    useEffect(() => {
-        setDefinedNames(getDefinedNameMap());
+    const resolvePermissionState = () => {
+        if (!unitId) {
+            return { workbook: false, worksheets: new Map<string, boolean>() };
+        }
 
-        const definedNamesSubscription = definedNamesService.update$.subscribe(() => {
-            setDefinedNames(getDefinedNameMap());
-        });
-
-        return () => {
-            definedNamesSubscription.unsubscribe();
+        return {
+            workbook: sheetPermissionCheckController.permissionCheckWithoutRange(
+                { workbookTypes: [WorkbookEditablePermission] },
+                unitId
+            ),
+            worksheets: new Map(definedNames.map((definedName) => [
+                definedName.id,
+                !definedName.localSheetId || definedName.localSheetId === SCOPE_WORKBOOK_VALUE_DEFINED_NAME
+                    ? sheetPermissionCheckController.permissionCheckWithoutRange(
+                        { workbookTypes: [WorkbookEditablePermission] },
+                        unitId
+                    )
+                    : sheetPermissionCheckController.permissionCheckWithoutRange(
+                        { worksheetTypes: [WorksheetEditPermission] },
+                        unitId,
+                        definedName.localSheetId
+                    ),
+            ])),
         };
-    }, []);
-
-    // permission point update may cause the permission check result to change, so we need to update the component when permission point update happens
-    useEffect(() => {
-        const permissionSubscription = permissionService.permissionPointUpdate$.subscribe(() => {
-            setPermissionCheckVersion((v) => v + 1);
-        });
-
-        return () => {
-            permissionSubscription.unsubscribe();
-        };
-    }, [permissionService]);
+    };
+    const permissionState = useObservable(
+        () => permissionService.permissionPointUpdate$.pipe(
+            map(resolvePermissionState),
+            startWith(resolvePermissionState())
+        ),
+        resolvePermissionState(),
+        false,
+        [definedNames, permissionService, sheetPermissionCheckController, unitId]
+    );
 
     if (!workbook || !unitId) {
         return;
     }
 
     // check defined name permission
-    const checkWorkbookPermission = sheetPermissionCheckController.permissionCheckWithoutRange(
-        {
-            workbookTypes: [WorkbookEditablePermission],
-        },
-        unitId
-    );
+    const checkWorkbookPermission = permissionState.workbook;
     const checkDefinedNamePermission = (definedName: IDefinedNamesServiceParam): boolean => {
-        const { localSheetId } = definedName;
-
-        if (!localSheetId || localSheetId === SCOPE_WORKBOOK_VALUE_DEFINED_NAME) {
-            return checkWorkbookPermission;
-        }
-
-        return sheetPermissionCheckController.permissionCheckWithoutRange(
-            {
-                worksheetTypes: [WorksheetEditPermission],
-            },
-            unitId,
-            localSheetId
-        );
+        return permissionState.worksheets.get(definedName.id) ?? checkWorkbookPermission;
     };
 
     const insertConfirm = (param: IDefinedNamesServiceParam) => {
@@ -173,14 +182,14 @@ export const DefinedNameContainer = () => {
 
     const getInsertDefinedName = () => {
         const count = definedNames.length + 1;
-        const name = localeService.t('definedName.defaultName') + count;
+        const name = localeService.t<LocaleKey>('sheets-ui.definedName.defaultName') + count;
         if (definedNamesService.getValueByName(unitId, name) == null) {
             return name;
         }
 
         let i = count + 1;
         while (true) {
-            const newName = localeService.t('definedName.defaultName') + i;
+            const newName = localeService.t<LocaleKey>('sheets-ui.definedName.defaultName') + i;
             if (definedNamesService.getValueByName(unitId, newName) == null) {
                 return newName;
             }
@@ -233,7 +242,10 @@ export const DefinedNameContainer = () => {
     return (
         <div
             data-u-comp="defined-name-container"
-            className="univer-relative univer-box-border univer-flex univer-h-full univer-w-full univer-flex-col"
+            className="
+              univer-relative univer-box-border univer-flex univer-h-0 univer-min-h-full univer-w-full univer-flex-col
+              univer-overflow-hidden
+            "
         >
             <div key="insertDefinedName" className="univer-mb-4">
                 <Button
@@ -247,10 +259,10 @@ export const DefinedNameContainer = () => {
                     onClick={openInsertCloseKeyEditor}
                 >
                     <IncreaseIcon />
-                    <span className="univer-ml-1">{localeService.t('definedName.addButton')}</span>
+                    <span className="univer-ml-1">{localeService.t<LocaleKey>('sheets-ui.definedName.addButton')}</span>
                 </Button>
                 {editState && (
-                    <DefinedNameInput
+                    <DefinedNameInputComponent
                         confirm={insertConfirm}
                         cancel={closeInput}
                         state={editState}
@@ -266,7 +278,7 @@ export const DefinedNameContainer = () => {
                 className={clsx('univer-min-h-0 univer-flex-1 univer-overflow-y-auto', scrollbarClassName)}
                 {...virtualActions.containerProps}
             >
-                <div style={virtualActions.wrapperStyle}>
+                <div className="univer-box-content univer-pb-4" style={virtualActions.wrapperStyle}>
                     {virtualDefinedNames.map(({ data: definedName, index }) => {
                         return (
                             <div
@@ -279,9 +291,9 @@ export const DefinedNameContainer = () => {
                             >
                                 <div
                                     className={clsx(`
-                                      univer-group univer-relative univer-flex univer-w-full univer-cursor-default
-                                      univer-select-none univer-items-center univer-justify-between univer-rounded-md
-                                      univer-p-2
+                                      univer-group univer-relative univer-box-border univer-flex univer-w-full
+                                      univer-cursor-default univer-select-none univer-items-center
+                                      univer-justify-between univer-rounded-md univer-p-2
                                       hover:univer-bg-gray-50
                                       dark:hover:!univer-bg-gray-700
                                     `, {
@@ -294,11 +306,11 @@ export const DefinedNameContainer = () => {
                                             className={`
                                               univer-my-1 univer-max-h-[100px] univer-max-w-[190px] univer-truncate
                                               univer-text-sm univer-font-medium univer-text-gray-900
-                                              dark:!univer-text-white
+                                              dark:!univer-text-gray-0
                                             `}
                                         >
                                             {definedName.name}
-                                            <span className="univer-text-xxs univer-ml-1 univer-text-gray-400">
+                                            <span className="univer-ml-1 univer-text-xs univer-text-gray-400">
                                                 {(definedName.localSheetId === SCOPE_WORKBOOK_VALUE_DEFINED_NAME || definedName.localSheetId == null) ? '' : getSheetNameBySheetId(definedName.localSheetId)}
                                             </span>
                                         </div>
@@ -322,7 +334,10 @@ export const DefinedNameContainer = () => {
                                               dark:hover:!univer-bg-gray-600
                                             `}
                                         >
-                                            <Tooltip title={localeService.t('definedName.updateButton')} placement="top">
+                                            <Tooltip
+                                                title={localeService.t<LocaleKey>('sheets-ui.definedName.updateButton')}
+                                                placement="top"
+                                            >
                                                 <a
                                                     className={`
                                                       univer-rounded univer-p-1
@@ -336,7 +351,10 @@ export const DefinedNameContainer = () => {
                                                     <PenIcon />
                                                 </a>
                                             </Tooltip>
-                                            <Tooltip title={localeService.t('definedName.deleteButton')} placement="top">
+                                            <Tooltip
+                                                title={localeService.t<LocaleKey>('sheets-ui.definedName.deleteButton')}
+                                                placement="top"
+                                            >
                                                 <a
                                                     className={`
                                                       univer-rounded univer-p-1 univer-text-red-600
@@ -354,16 +372,16 @@ export const DefinedNameContainer = () => {
                                     )}
                                 </div>
 
-                                <Confirm
+                                <ConfirmComponent
                                     visible={deleteConformKey === definedName.id}
                                     onClose={handleDeleteClose}
                                     onConfirm={() => { handleDeleteConfirm(definedName.id); }}
                                 >
-                                    {localeService.t('definedName.deleteConfirmText')}
-                                </Confirm>
+                                    {localeService.t<LocaleKey>('sheets-ui.definedName.deleteConfirmText')}
+                                </ConfirmComponent>
 
                                 {definedName.id === editorKey && (
-                                    <DefinedNameInput
+                                    <DefinedNameInputComponent
                                         confirm={insertConfirm}
                                         cancel={closeInput}
                                         state={definedName.id === editorKey}

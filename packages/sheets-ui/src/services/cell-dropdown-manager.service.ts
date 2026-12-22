@@ -16,10 +16,18 @@
 
 import type { IDisposable } from '@univerjs/core';
 import type { ISheetLocation } from '@univerjs/sheets';
-import type { ICellDropdown } from '../views/dropdown';
-import { createIdentifier, Disposable, DisposableCollection, DOCS_FORMULA_BAR_EDITOR_UNIT_ID_KEY, Inject } from '@univerjs/core';
+import {
+    createIdentifier,
+    Disposable,
+    DisposableCollection,
+    DOCS_FORMULA_BAR_EDITOR_UNIT_ID_KEY,
+    ICommandService,
+    Inject,
+    toDisposable,
+} from '@univerjs/core';
 import { IRenderManagerService } from '@univerjs/engine-render';
-import { ComponentManager, IZenZoneService } from '@univerjs/ui';
+import { SetWorksheetActiveOperation } from '@univerjs/sheets';
+import type { ICellDropdown } from '../views/dropdown';
 import { dropdownMap } from '../views/dropdown';
 import { SheetCanvasPopManagerService } from './canvas-pop-manager.service';
 
@@ -41,29 +49,45 @@ export interface ISheetCellDropdownManagerService {
 export const ISheetCellDropdownManagerService = createIdentifier<ISheetCellDropdownManagerService>('ICellDropdownManagerService');
 
 export class SheetCellDropdownManagerService extends Disposable implements ISheetCellDropdownManagerService {
+    private readonly _openDropdowns = new Set<IDisposable>();
+
     constructor(
         @Inject(SheetCanvasPopManagerService) private readonly _canvasPopupManagerService: SheetCanvasPopManagerService,
-        @IZenZoneService private readonly _zenZoneService: IZenZoneService,
         @IRenderManagerService private readonly _renderManagerService: IRenderManagerService,
-        @Inject(ComponentManager) private readonly _componentManager: ComponentManager
+        @ICommandService private readonly _commandService: ICommandService
     ) {
         super();
 
-        Object.values(dropdownMap).forEach((component) => {
-            this.disposeWithMe(this._componentManager.register(component.componentKey, component));
-        });
+        // A dropdown belongs to the cell of one worksheet; a sheet switch would leave it hovering over
+        // another worksheet, and it is not closed by pointer events when the switch is programmatic.
+        this.disposeWithMe(this._commandService.onCommandExecuted((commandInfo) => {
+            if (commandInfo.id === SetWorksheetActiveOperation.id) {
+                this._disposeOpenDropdowns();
+            }
+        }));
+        this.disposeWithMe(toDisposable(() => this._disposeOpenDropdowns()));
+    }
+
+    private _disposeOpenDropdowns(): void {
+        Array.from(this._openDropdowns).forEach((dropdown) => dropdown.dispose());
     }
 
     showDropdown(param: IDropdownParam): IDisposable {
         const { location, onHide, closeOnOutSide = true } = param;
         const { row, col, unitId, subUnitId } = location;
-        if (this._zenZoneService.visible) {
-            throw new Error('[SheetCellDropdownManagerService]: cannot show dropdown when zen mode is visible');
-        }
 
         const component = dropdownMap[param.type];
-        const currentRender = this._renderManagerService.getRenderById(DOCS_FORMULA_BAR_EDITOR_UNIT_ID_KEY);
+        const currentRender = this._renderManagerService.getRenderUnitById(DOCS_FORMULA_BAR_EDITOR_UNIT_ID_KEY);
         const disposable = new DisposableCollection();
+        const tracked: IDisposable = {
+            dispose: () => {
+                if (this._openDropdowns.delete(tracked)) {
+                    disposable.dispose();
+                }
+            },
+        };
+        this._openDropdowns.add(tracked);
+
         const popupDisposable = this._canvasPopupManagerService.attachPopupToCell(
             row,
             col,
@@ -71,7 +95,7 @@ export class SheetCellDropdownManagerService extends Disposable implements IShee
                 componentKey: component.componentKey,
                 onClickOutside: () => {
                     if (closeOnOutSide) {
-                        disposable.dispose();
+                        tracked.dispose();
                     }
                 },
                 offset: [0, 3],
@@ -80,7 +104,7 @@ export class SheetCellDropdownManagerService extends Disposable implements IShee
                     ...param,
                     ...param.props,
                     hideFn: () => {
-                        disposable.dispose();
+                        tracked.dispose();
                     },
                 },
             },
@@ -89,6 +113,7 @@ export class SheetCellDropdownManagerService extends Disposable implements IShee
         );
 
         if (!popupDisposable) {
+            tracked.dispose();
             throw new Error('[SheetCellDropdownManagerService]: cannot show dropdown');
         }
 
@@ -99,6 +124,6 @@ export class SheetCellDropdownManagerService extends Disposable implements IShee
             },
         });
 
-        return disposable;
+        return tracked;
     }
 }

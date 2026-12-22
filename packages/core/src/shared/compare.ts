@@ -21,30 +21,41 @@ interface IAnyObject {
 }
 
 export function deepCompare(arg1: IAnyObject, arg2: IAnyObject): boolean {
-    if (Object.prototype.toString.call(arg1) === Object.prototype.toString.call(arg2)) {
-        if (
-            Object.prototype.toString.call(arg1) === '[object Object]' ||
-            Object.prototype.toString.call(arg1) === '[object Array]'
-        ) {
-            if (Object.keys(arg1).length !== Object.keys(arg2).length) {
-                return false;
-            }
-            return Object.keys(arg1).every((key) => deepCompare(arg1[key] as IAnyObject, arg2[key] as IAnyObject));
-        }
+    if (arg1 == null || arg2 == null || typeof arg1 !== 'object' || typeof arg2 !== 'object') {
         return arg1 === arg2;
     }
-    return false;
+    const tag = Object.prototype.toString.call(arg1);
+    if (tag !== Object.prototype.toString.call(arg2)) {
+        return false;
+    }
+    if (tag !== '[object Object]' && tag !== '[object Array]') {
+        return arg1 === arg2;
+    }
+    const keys = Object.keys(arg1);
+    return keys.length === Object.keys(arg2).length && keys.every((key) => deepCompare(arg1[key], arg2[key]));
 }
 
 export function isSameStyleTextRun(tr1: ITextRun, tr2: ITextRun) {
     const ts1 = tr1.ts || {};
     const ts2 = tr2.ts || {};
 
-    if (tr1.sId !== tr2.sId) {
+    if (tr1.sId !== tr2.sId || !deepCompare(ts1, ts2)) {
         return false;
     }
 
-    return deepCompare(ts1, ts2);
+    // Importers retain formatting provenance alongside ts; merging different
+    // metadata would silently discard it even outside the edited range.
+    const metadataKeys = new Set([...Object.keys(tr1), ...Object.keys(tr2)]);
+    for (const key of metadataKeys) {
+        if (key === 'st' || key === 'ed' || key === 'ts' || key === 'sId') {
+            continue;
+        }
+        if (!deepCompare((tr1 as IAnyObject)[key], (tr2 as IAnyObject)[key])) {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 export function checkForSubstrings(searchString: string, substrings: string[]): boolean {

@@ -26,12 +26,17 @@ export type SortColumnSpec = { column: number; ascending: boolean } | number;
 export interface IFRangeSheetsSortMixin {
     /**
      * Sorts the cells in the given range, by column(s) and order specified.
+     *
+     * To sort by multiple columns, pass all sort specifications in priority order in one array and call
+     * this method once on the full target range. Repeated single-column sorts can change the intended priority.
+     *
      * @param {SortColumnSpec | SortColumnSpec[]} column The column index with order or an array of column indexes with order. The range first column index is 0.
      * @returns {FRange} The range itself for chaining.
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('D1:G10');
      *
      * // Sorts the range by the first column in ascending order.
@@ -67,7 +72,7 @@ export class FRangeSheetsSortMixin extends FRange implements IFRangeSheetsSortMi
             hasTitle: false,
             unitId: this._workbook.getUnitId(),
             subUnitId: this._worksheet.getSheetId(),
-        });
+        }, { fromFacade: true });
         return this;
     }
 }

@@ -16,6 +16,8 @@
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import enUS from '../../../locale/en-US';
+import { ConfigProvider } from '../../config-provider/ConfigProvider';
 import { Badge } from '../Badge';
 import '@testing-library/jest-dom/vitest';
 
@@ -29,10 +31,35 @@ describe('Badge', () => {
 
     it('renders closable badge', () => {
         const onClose = vi.fn();
-        render(<Badge closable onClose={onClose}>Closable Badge</Badge>);
-        const closeButton = screen.getByLabelText('Close badge');
+        render(
+            <ConfigProvider locale={enUS.design} mountContainer={document.body}>
+                <Badge closable onClose={onClose}>Closable Badge</Badge>
+            </ConfigProvider>
+        );
+        const closeButton = screen.getByLabelText(enUS.design.Accessibility.closeBadge);
         expect(closeButton).toBeInTheDocument();
         fireEvent.click(closeButton);
         expect(onClose).toHaveBeenCalled();
+    });
+
+    it('stops propagation when clicking close button and supports semantic variants', () => {
+        const onParentClick = vi.fn();
+        const onClose = vi.fn();
+        render(
+            <ConfigProvider locale={enUS.design} mountContainer={document.body}>
+                <div onClick={onParentClick}>
+                    <Badge variant="danger" closable onClose={onClose}>Error</Badge>
+                </div>
+            </ConfigProvider>
+        );
+
+        const badge = screen.getByText('Error').closest('[data-u-comp="badge"]');
+        expect(badge?.className).toContain('univer-bg-red-50');
+
+        const closeButton = screen.getByLabelText(enUS.design.Accessibility.closeBadge);
+        fireEvent.click(closeButton);
+
+        expect(onClose).toHaveBeenCalledOnce();
+        expect(onParentClick).not.toHaveBeenCalled();
     });
 });

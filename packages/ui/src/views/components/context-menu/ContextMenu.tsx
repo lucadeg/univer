@@ -14,26 +14,33 @@
  * limitations under the License.
  */
 
-import type { IMouseEvent } from '@univerjs/engine-render';
-import type { IContextMenuAnchorRect } from './AnchoredContextMenu';
 import { ICommandService } from '@univerjs/core';
-
 import { useEffect, useRef, useState } from 'react';
+import type { ContextMenuEvent, IContextMenuTriggerContext } from '../../../services/contextmenu/contextmenu.service';
+import type { IContextMenuAnchorRect } from './AnchoredContextMenu';
+import { IContextMenuHostService } from '../../../services/contextmenu/contextmenu-host.service';
 import { IContextMenuService } from '../../../services/contextmenu/contextmenu.service';
 import { ILayoutService } from '../../../services/layout/layout.service';
-import { useDependency, useInjector } from '../../../utils/di';
+import { IMenuManagerService } from '../../../services/menu/menu-manager.service';
+import { IUIRuntimeScopeService } from '../../../services/runtime-scope/ui-runtime-scope.service';
+import { useDependency } from '../../../utils/di';
 import { AnchoredContextMenu } from './AnchoredContextMenu';
 
 const DESKTOP_CONTEXT_MENU_HOST_ID = 'desktop-context-menu';
 
 export function DesktopContextMenu() {
     const [visible, setVisible] = useState(false);
+    const pendingOpenRef = useRef<number | null>(null);
+    const menuHost = useDependency(IContextMenuHostService);
     const [menuType, setMenuType] = useState('');
     const [anchorRect, setAnchorRect] = useState<IContextMenuAnchorRect | null>(null);
+    const [menuContext, setMenuContext] = useState<IContextMenuTriggerContext | undefined>();
     const visibleRef = useRef(visible);
     const contextMenuService = useDependency(IContextMenuService);
     const commandService = useDependency(ICommandService);
-    const injector = useInjector();
+    const layoutService = useDependency(ILayoutService);
+    const menuManagerService = useDependency(IMenuManagerService);
+    const runtimeScopeService = useDependency(IUIRuntimeScopeService);
     visibleRef.current = visible;
 
     useEffect(() => {
@@ -49,14 +56,20 @@ export function DesktopContextMenu() {
 
         return () => {
             disposables.dispose();
+            if (pendingOpenRef.current !== null) cancelAnimationFrame(pendingOpenRef.current);
         };
     }, [contextMenuService]);
 
     /** A function to open context menu with given position and menu type. */
-    function handleContextMenu(event: IMouseEvent, menuType: string) {
-        setVisible(false);
-        requestAnimationFrame(() => {
+    function handleContextMenu(event: ContextMenuEvent, menuType: string, context?: IContextMenuTriggerContext) {
+        handleClose();
+        if (menuHost.suspended) return;
+        const revision = menuHost.revision;
+        pendingOpenRef.current = requestAnimationFrame(() => {
+            pendingOpenRef.current = null;
+            if (menuHost.suspended || revision !== menuHost.revision) return;
             setMenuType(menuType);
+            setMenuContext(context);
             setAnchorRect({
                 left: event.clientX,
                 top: event.clientY,
@@ -67,8 +80,23 @@ export function DesktopContextMenu() {
     }
 
     function handleClose() {
+        if (pendingOpenRef.current !== null) {
+            cancelAnimationFrame(pendingOpenRef.current);
+            pendingOpenRef.current = null;
+        }
         setVisible(false);
     }
+
+    const activeScope = runtimeScopeService.get(menuContext?.unitId);
+    const activeMenuManagerService = activeScope?.has(IMenuManagerService)
+        ? activeScope.get<IMenuManagerService>(IMenuManagerService)
+        : menuManagerService;
+    const activeCommandService = activeScope?.has(ICommandService)
+        ? activeScope.get<ICommandService>(ICommandService)
+        : commandService;
+    const activeLayoutService = activeScope?.has(ILayoutService)
+        ? activeScope.get<ILayoutService>(ILayoutService)
+        : layoutService;
 
     return (
         <AnchoredContextMenu
@@ -76,16 +104,21 @@ export function DesktopContextMenu() {
             visible={visible}
             anchorRect={anchorRect}
             menuType={menuType}
+            autoFocus={menuContext?.autoFocus}
+            menuManagerService={activeMenuManagerService}
+            layoutService={activeLayoutService}
             onRequestClose={handleClose}
             onOptionSelect={(params) => {
                 const { label: id, commandId, value } = params;
+                const rawParams = typeof params.params === 'function' ? params.params() : params.params;
+                const commandParams = typeof rawParams === 'undefined' ? { value } : rawParams;
 
-                if (commandService) {
-                    commandService.executeCommand(commandId ?? id as string, { value });
+                const revision = menuHost.revision;
+                if (activeCommandService) {
+                    activeCommandService.executeCommand(commandId ?? id as string, commandParams);
                 }
 
-                const layoutService = injector.get(ILayoutService);
-                layoutService.focus();
+                if (revision === menuHost.revision && !menuHost.suspended) activeLayoutService.focus();
 
                 handleClose();
             }}

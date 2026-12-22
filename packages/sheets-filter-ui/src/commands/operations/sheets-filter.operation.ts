@@ -20,7 +20,7 @@ import { CommandType, ICommandService, IContextService, Quantity } from '@univer
 import { SheetsFilterService } from '@univerjs/sheets-filter';
 import { IEditorBridgeService, SetCellEditVisibleOperation } from '@univerjs/sheets-ui';
 import { ILayoutService } from '@univerjs/ui';
-import { SheetsFilterPanelService } from '../../services/sheets-filter-panel.service';
+import { ISheetsFilterPanelService } from '../../services/sheets-filter-panel.service';
 
 export const FILTER_PANEL_OPENED_KEY = 'FILTER_PANEL_OPENED';
 
@@ -29,6 +29,12 @@ export interface IOpenFilterPanelOperationParams {
     subUnitId: string;
 
     col: number;
+    renderId?: string;
+}
+
+export interface IRequestOpenFilterPanelOperationParams extends IOpenFilterPanelOperationParams {
+    /** Set by a beforeCommandExecuted listener when an alternative panel handles this request. */
+    handled?: boolean;
 }
 
 /**
@@ -40,7 +46,7 @@ export const OpenFilterPanelOperation: IOperation<IOpenFilterPanelOperationParam
     handler: (accessor, params: IOpenFilterPanelOperationParams) => {
         const contextService = accessor.get(IContextService);
         const sheetsFilterService = accessor.get(SheetsFilterService);
-        const sheetsFilterPanelService = accessor.get(SheetsFilterPanelService);
+        const sheetsFilterPanelService = accessor.get(ISheetsFilterPanelService);
         const commandService = accessor.get(ICommandService);
 
         // Close the cell edit if it is opened.
@@ -51,9 +57,11 @@ export const OpenFilterPanelOperation: IOperation<IOpenFilterPanelOperationParam
 
         const { unitId, subUnitId, col } = params;
         const filterModel = sheetsFilterService.getFilterModel(unitId, subUnitId);
-        if (!filterModel) return false;
+        if (!filterModel) {
+            return false;
+        }
 
-        sheetsFilterPanelService.setupCol(filterModel, col);
+        sheetsFilterPanelService.setupCol(filterModel, col, { renderId: params.renderId });
         if (!contextService.getContextValue(FILTER_PANEL_OPENED_KEY)) {
             contextService.setContextValue(FILTER_PANEL_OPENED_KEY, true);
         }
@@ -63,12 +71,26 @@ export const OpenFilterPanelOperation: IOperation<IOpenFilterPanelOperationParam
     },
 };
 
+export const RequestOpenFilterPanelOperation: IOperation<IRequestOpenFilterPanelOperationParams> = {
+    id: 'sheet.operation.request-open-filter-panel',
+    type: CommandType.OPERATION,
+    handler: (accessor, params) => {
+        if (!params) {
+            return false;
+        }
+        if (params.handled) {
+            return true;
+        }
+        return accessor.get(ICommandService).syncExecuteCommand(OpenFilterPanelOperation.id, params);
+    },
+};
+
 export const CloseFilterPanelOperation: IOperation = {
     id: 'sheet.operation.close-filter-panel',
     type: CommandType.OPERATION,
     handler: (accessor) => {
         const contextService = accessor.get(IContextService);
-        const sheetsFilterPanelService = accessor.get(SheetsFilterPanelService);
+        const sheetsFilterPanelService = accessor.get(ISheetsFilterPanelService);
         const layoutService = accessor.get(ILayoutService, Quantity.OPTIONAL);
 
         if (contextService.getContextValue(FILTER_PANEL_OPENED_KEY)) {
@@ -90,7 +112,7 @@ export const ChangeFilterByOperation: IOperation<IChangeFilterByOperationParams>
     type: CommandType.OPERATION,
     handler: (accessor, params) => {
         const { filterBy } = params!;
-        const sheetsFilterPanelService = accessor.get(SheetsFilterPanelService);
+        const sheetsFilterPanelService = accessor.get(ISheetsFilterPanelService);
         return sheetsFilterPanelService.changeFilterBy(filterBy);
     },
 };

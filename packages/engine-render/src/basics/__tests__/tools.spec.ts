@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { BaselineOffset, BooleanNumber, GridType, NumberUnitType, Rectangle, Tools } from '@univerjs/core';
+import { BaselineOffset, Rectangle, Tools } from '@univerjs/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FontCache } from '../../components/docs/layout/shaping-engine/font-cache';
 import {
@@ -40,15 +40,12 @@ import {
     hasAllLatin,
     hasArabic,
     hasBasicLatin,
-    hasCJK,
-    hasCJKPunctuation,
-    hasCJKText,
     hasLatinExtendedA,
     hasLatinExtendedB,
     hasLatinOneSupplement,
     hasSpace,
+    hasThai,
     hasTibetan,
-    hasUnMergedCellInRow,
     injectStyle,
     inViewRanges,
     isArray,
@@ -74,6 +71,7 @@ import {
     pxToPt,
     radToDeg,
     requestNewFrame,
+    resolveTextStyleEastAsiaFont,
     startWithEmoji,
     toPx,
 } from '../tools';
@@ -81,6 +79,52 @@ import {
 describe('tools extra', () => {
     afterEach(() => {
         vi.restoreAllMocks();
+    });
+
+    it.each([
+        { content: '中', language: 'en-US', expected: 'Hans' },
+        { content: 'あ', language: 'en-US', expected: 'Jpan' },
+        { content: '한', language: 'en-US', expected: 'Hang' },
+        { content: '中', language: 'zh-TW', expected: 'Hant' },
+        { content: '中', language: 'ja-JP', expected: 'Jpan' },
+        { content: '中', language: 'ko-KR', expected: 'Hang' },
+        { content: '中', language: 'zh-Hans', expected: 'Hans' },
+        { content: 'A', language: 'en-US', expected: undefined },
+        { content: '§', language: 'en-US', expected: undefined },
+        { content: undefined, language: 'en-US', expected: undefined },
+    ])('resolves theme scripts for actual glyph content while preserving declared language: %j', ({ content, language, expected }) => {
+        const textStyle = { eastAsiaFontTheme: 'minor' as const, eastAsiaFontFamily: 'Declared Face', altLang: language };
+        const before = JSON.stringify(textStyle);
+        const result = resolveTextStyleEastAsiaFont(textStyle, {
+            major: {},
+            minor: { scriptFonts: { Hans: 'Hans', Hant: 'Hant', Jpan: 'Jpan', Hang: 'Hang' } },
+        }, content);
+        expect(result.eastAsiaFontFamily).toBe(expected ?? 'Declared Face');
+        expect(result.altLang).toBe(language);
+        expect(JSON.stringify(textStyle)).toBe(before);
+        if (!expected) {
+            expect(result).toBe(textStyle);
+        }
+    });
+
+    it('avoids Unicode segmentation for individual code units while preserving complex graphemes', () => {
+        const segment = vi.spyOn(Intl.Segmenter.prototype, 'segment');
+        for (const text of ['', 'A', '中', ' ', '\r', '\u0301', '\uD83D']) {
+            expect(getFirstGrapheme(text)).toBe(text || null);
+        }
+        expect(segment).not.toHaveBeenCalled();
+        for (const [text, first] of [
+            ['e\u0301x', 'e\u0301'],
+            ['\r\nx', '\r\n'],
+            ['🇨🇳abc', '🇨🇳'],
+            ['👨‍👩‍👧‍👦abc', '👨‍👩‍👧‍👦'],
+            ['👍🏽abc', '👍🏽'],
+            ['1️⃣abc', '1️⃣'],
+            ['中文', '中'],
+        ]) {
+            expect(getFirstGrapheme(text)).toBe(first);
+        }
+        expect(segment).toHaveBeenCalledTimes(7);
     });
 
     it('handles colors, unit conversion and precision helpers', () => {
@@ -117,6 +161,7 @@ describe('tools extra', () => {
         expect(requester2.cancelAnimationFrame).toHaveBeenCalledWith(12);
 
         expect(createCanvasElement().tagName).toBe('CANVAS');
+        expect(createCanvasElement().dir).toBe('ltr');
         expect(createImageElement().tagName).toBe('IMG');
     });
 
@@ -156,6 +201,89 @@ describe('tools extra', () => {
         expect(isObject({ a: 1 })).toBe(true);
     });
 
+    it.each([
+        [undefined, undefined],
+        [Number.NaN, undefined],
+        [Number.POSITIVE_INFINITY, undefined],
+        [-1, undefined],
+        [0, 'none'],
+        [12, 'normal'],
+        [12.5, 'normal'],
+        [13, 'none'],
+    ] as const)('resolves kerning threshold %s against the authored font size', (kerning, expected) => {
+        vi.spyOn(FontCache, 'getBaselineOffsetInfo').mockReturnValue({ sbr: 0.5, sbo: 0, spr: 0.6, spo: 0 });
+        const textStyle = { ff: 'Arial', fs: 12.5, kerning };
+        for (const va of [undefined, BaselineOffset.SUBSCRIPT, BaselineOffset.SUPERSCRIPT]) {
+            expect(getFontStyleString({ ...textStyle, va }).fontKerning).toBe(expected);
+        }
+        expect(textStyle).toEqual({ ff: 'Arial', fs: 12.5, kerning });
+    });
+
+    it.each([
+        ['roman', 'serif'],
+        ['swiss', 'sans-serif'],
+        ['modern', 'monospace'],
+        ['script', 'cursive'],
+        ['decorative', 'fantasy'],
+    ] as const)('uses declared font class %s after authored names and alternates', (classification, generic) => {
+        const textStyle = { ff: 'Authored Family', fs: 12 };
+        const style = getFontStyleString(
+            textStyle,
+            { 'Authored Family': 'Alternate Family' },
+            { 'Authored Family': classification }
+        );
+
+        expect(style.fontFamily).toBe(`"Authored Family", "Alternate Family", ${generic}`);
+        expect(style.fontString.indexOf(generic)).toBeLessThan(style.fontString.indexOf('Helvetica Neue'));
+        expect(textStyle.ff).toBe('Authored Family');
+    });
+
+    it.each([0, 1] as const)('uses the Word automatic-family substitute while preserving authored weight %s', (bl) => {
+        const textStyle = { ff: 'Unavailable Author Font', fs: 13, bl };
+        const style = getFontStyleString(textStyle, undefined, { 'Unavailable Author Font': 'auto' });
+
+        expect(style.fontFamily).toBe('"Unavailable Author Font", Calibri');
+        expect(style.fontString).toContain(bl ? 'bold 13pt' : 'normal 13pt');
+        expect(textStyle).toEqual({ ff: 'Unavailable Author Font', fs: 13, bl });
+        expect(getFontStyleString(textStyle).fontFamily).toBe('"Unavailable Author Font"');
+    });
+
+    it('keeps an authored alternate ahead of the automatic-family substitute', () => {
+        expect(getFontStyleString(
+            { ff: 'Authored Family', fs: 12 },
+            { 'Authored Family': 'Alternate Family' },
+            { 'Authored Family': 'auto' }
+        ).fontFamily).toBe('"Authored Family", "Alternate Family", Calibri');
+    });
+
+    it('escapes a backslash in an authored or East Asian font family once', () => {
+        const style = getFontStyleString({
+            ff: 'Deferred\\Delta, Arial',
+            eastAsiaFontFamily: 'Eastern\\Delta',
+        });
+
+        expect(style.fontFamily).toBe('"Deferred\\\\Delta", Arial, "Eastern\\\\Delta"');
+    });
+
+    it.each([
+        [undefined, '"Authored Family", "Alternate Family", "East Asian Family", "East Asian Alternate"'],
+        ['auto', '"Authored Family", "Alternate Family", Calibri, "East Asian Family", "East Asian Alternate"'],
+        ['roman', '"Authored Family", "Alternate Family", "East Asian Family", "East Asian Alternate", serif'],
+    ] as const)('keeps the East Asian slot after authored Latin substitutes for class %s', (classification, expected) => {
+        const textStyle = { ff: 'Authored Family, Alternate Family', eastAsiaFontFamily: 'East Asian Family', fs: 13, bl: 1 as const };
+        const before = JSON.stringify(textStyle);
+        const style = getFontStyleString(textStyle, {
+            'Authored Family': 'Alternate Family',
+            'Alternate Family': 'Authored Family',
+            'East Asian Family': 'East Asian Alternate',
+            'East Asian Alternate': 'East Asian Family',
+        }, classification ? { 'Authored Family': classification } : undefined);
+
+        expect(style.fontFamily).toBe(expected);
+        expect(style.fontString).toContain(`bold 13pt ${expected}`);
+        expect(JSON.stringify(textStyle)).toBe(before);
+    });
+
     it('builds font styles and language detectors', () => {
         const baselineSpy = vi.spyOn(FontCache, 'getBaselineOffsetInfo').mockReturnValue({ sbr: 0.5, spr: 0.6 } as any);
 
@@ -172,6 +300,30 @@ describe('tools extra', () => {
         expect(subscript.fontFamily).toBe('"Open Sans"');
         expect(subscript.fontSize).toBeCloseTo(6);
 
+        const fontStack = getFontStyleString({
+            fs: 12,
+            ff: '"SF Mono", "Cascadia Code", Consolas, monospace',
+        } as any);
+        expect(fontStack.fontFamily).toBe('"SF Mono", "Cascadia Code", Consolas, monospace');
+        expect(fontStack.fontString).toContain('"SF Mono", "Cascadia Code", Consolas, monospace');
+
+        const themeFont = getFontStyleString({
+            bl: 1,
+            fs: 15,
+            ff: '+mj-lt',
+        } as any);
+        expect(themeFont.fontFamily).toBe('"+mj-lt"');
+        expect(themeFont.fontCache).toBe('normal bold 15pt "+mj-lt"');
+
+        const fractionalSize = getFontStyleString({
+            fs: 10.0125,
+            ff: 'Microsoft YaHei',
+        } as any);
+        expect(fractionalSize.originFontSize).toBe(10.0125);
+        expect(fractionalSize.fontSize).toBe(10.0125);
+        expect(fractionalSize.fontString).toContain('10.0125pt');
+        expect(fractionalSize.fontCache).toContain('10.0125pt');
+
         const superscript = getFontStyleString({
             fs: 12,
             ff: 'Arial',
@@ -180,9 +332,6 @@ describe('tools extra', () => {
         expect(superscript.fontSize).toBeCloseTo(7.2);
         expect(baselineSpy).toHaveBeenCalled();
 
-        expect(hasCJKText('中文')).toBe(true);
-        expect(hasCJK('。')).toBe(true);
-        expect(hasCJKPunctuation('，')).toBe(true);
         expect(hasAllLatin('abc')).toBe(true);
         expect(hasBasicLatin('A')).toBe(true);
         expect(hasLatinOneSupplement('é')).toBe(true);
@@ -223,10 +372,6 @@ describe('tools extra', () => {
             endX: 10,
         });
 
-        const mergeData = [{ startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 }];
-        expect(hasUnMergedCellInRow(0, 0, 2, mergeData as any)).toBe(true);
-        expect(hasUnMergedCellInRow(0, 0, 1, mergeData as any)).toBe(false);
-
         expect(mergeInfoOffset({
             startY: 1,
             endY: 2,
@@ -264,6 +409,9 @@ describe('tools extra', () => {
             startColumn: 0,
             endColumn: 6,
         });
+
+        expect(hasThai('สร้างงานใหม่')).toBe(true);
+        expect(hasThai('hello')).toBe(false);
     });
 
     it('handles style insertion and DOM size helpers', () => {
@@ -303,17 +451,13 @@ describe('tools extra', () => {
         }));
     });
 
-    it('keeps core enum imports consistent for helpers coverage', () => {
-        expect(GridType.LINES).toBeGreaterThanOrEqual(0);
-        expect(BooleanNumber.TRUE).toBe(1);
-        expect(NumberUnitType.PIXEL).toBeGreaterThanOrEqual(0);
-    });
-
     it('Emoji test', () => {
         expect(startWithEmoji('🐱‍🏍One Team, One Dream!!! 🐱‍🏍')).toBe(true);
+        expect(startWithEmoji('ordinary text')).toBe(false);
         expect(startWithEmoji('1abc')).toBe(false);
         expect(startWithEmoji('#tag')).toBe(false);
         expect(startWithEmoji('1️⃣')).toBe(true);
+        expect(startWithEmoji('*️⃣')).toBe(true);
         expect(startWithEmoji('31️⃣2')).toBe(false);
         expect(startWithEmoji('👨‍👩‍👧‍👦abc')).toBe(true);
         expect(startWithEmoji('1👨‍👩‍👧‍👦abc')).toBe(false);

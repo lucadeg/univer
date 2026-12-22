@@ -14,8 +14,6 @@
  * limitations under the License.
  */
 
-/* eslint-disable max-lines-per-function */
-
 import type {
     DocumentDataModel,
     ICellData,
@@ -26,16 +24,22 @@ import type {
     IDocumentStyle,
     IMutationInfo,
     IStyleData,
+    ITextRange,
     Nullable,
     Styles,
     Workbook,
 } from '@univerjs/core';
-import type { IRichTextEditingMutationParams } from '@univerjs/docs';
-import type { ISetRangeValuesCommandParams, MutationsAffectRange } from '@univerjs/sheets';
-import type { IUniverSheetsUIConfig } from '../../config/config';
-import type { IEditorBridgeServiceVisibleParam } from '../../services/editor-bridge.service';
+import type { IInsertTextCommandParams, IRichTextEditingMutationParams } from '@univerjs/docs';
+import type { IInnerPasteCommandParams } from '@univerjs/docs-ui';
+import type {
+    ISetRangeValuesCommandParams,
+    ISetWorksheetActivateCommandParams,
+    MutationsAffectRange,
+} from '@univerjs/sheets';
 import {
+    BooleanNumber,
     CellValueType,
+    createParagraphId,
     DEFAULT_EMPTY_DOCUMENT_VALUE,
     Direction,
     Disposable,
@@ -43,7 +47,6 @@ import {
     DOCS_FORMULA_BAR_EDITOR_UNIT_ID_KEY,
     DOCS_NORMAL_EDITOR_UNIT_ID_KEY,
     EDITOR_ACTIVATED,
-    FOCUSING_EDITOR_BUT_HIDDEN,
     FOCUSING_EDITOR_INPUT_FORMULA,
     FOCUSING_EDITOR_STANDALONE,
     FOCUSING_FX_BAR_EDITOR,
@@ -57,20 +60,45 @@ import {
     IUndoRedoService,
     IUniverInstanceService,
     LocaleService,
+    SheetTypes,
     toDisposable,
     Tools,
     UniverInstanceType,
     WrapStrategy,
 } from '@univerjs/core';
-import { DocSelectionManagerService, DocSkeletonManagerService, RichTextEditingMutation } from '@univerjs/docs';
-import { VIEWPORT_KEY as DOC_VIEWPORT_KEY, DocSelectionRenderService, IEditorService, MoveCursorOperation, MoveSelectionOperation, ReplaceSnapshotCommand } from '@univerjs/docs-ui';
+import {
+    DocSelectionManagerService,
+    DocSkeletonManagerService,
+    DocStateChangeManagerService,
+    InsertTextCommand,
+    RichTextEditingMutation,
+} from '@univerjs/docs';
+import {
+    DocSelectionRenderService,
+    IEditorService,
+    InnerPasteCommand,
+    MoveCursorOperation,
+    MoveSelectionOperation,
+    ReplaceSnapshotCommand,
+    SetDocInputStyleCommand,
+    VIEWPORT_KEY,
+} from '@univerjs/docs-ui';
 import { IFunctionService, LexerTreeBuilder, matchToken } from '@univerjs/engine-formula';
-import { convertTextRotation, DeviceInputEventType, IRenderManagerService } from '@univerjs/engine-render';
+import {
+    convertTextRotation,
+    DeviceInputEventType,
+    getFocusedRenderForUnit,
+    IRenderManagerService,
+    NORMAL_TEXT_SELECTION_PLUGIN_STYLE,
+} from '@univerjs/engine-render';
 import {
     adjustRangeOnMutation,
     COMMAND_LISTENER_SKELETON_CHANGE,
+    getCellType,
+    getCellValue,
     InsertColMutation,
     InsertRowMutation,
+    isCellImage,
     MoveColsMutation,
     MoveRowsMutation,
     REF_SELECTIONS_ENABLED,
@@ -83,11 +111,18 @@ import {
     SheetInterceptorService,
     SheetsSelectionsService,
 } from '@univerjs/sheets';
-import { KeyCode, MetaKeys } from '@univerjs/ui';
+import { DISABLE_AUTO_FOCUS_KEY, KeyCode, MetaKeys } from '@univerjs/ui';
 import { distinctUntilChanged, filter } from 'rxjs';
+import type { IDocObjectParam } from '../../basics/editor/get-editor-object';
+import type { IUniverSheetsUIConfig } from '../../config/config';
+import type { ICellEditorState, IEditorBridgeServiceVisibleParam } from '../../services/editor-bridge.service';
 import { getEditorObject } from '../../basics/editor/get-editor-object';
 import { MoveSelectionCommand, MoveSelectionEnterAndTabCommand } from '../../commands/commands/set-selection.command';
-import { SetCellEditVisibleArrowOperation, SetCellEditVisibleOperation, SetCellEditVisibleWithF2Operation } from '../../commands/operations/cell-edit.operation';
+import {
+    SetCellEditVisibleArrowOperation,
+    SetCellEditVisibleOperation,
+    SetCellEditVisibleWithF2Operation,
+} from '../../commands/operations/cell-edit.operation';
 import { ScrollToRangeOperation } from '../../commands/operations/scroll-to-range.operation';
 import { SHEETS_UI_PLUGIN_CONFIG_KEY } from '../../config/config';
 import { IEditorBridgeService } from '../../services/editor-bridge.service';
@@ -97,9 +132,46 @@ import { EditorBridgeRenderController } from '../render-controllers/editor-bridg
 import { MOVE_SELECTION_KEYCODE_LIST } from '../shortcuts/editor.shortcut';
 import { extractStringFromForceString, isForceString } from '../utils/cell-tools';
 import { normalizeString } from '../utils/char-tools';
+import { getEditCellInputPosition } from './utils/get-edit-cell-input-position';
 import { isRangeSelector } from './utils/is-range-selector';
 
 const HIDDEN_EDITOR_POSITION = -1000;
+
+function getPercentOffset(editCellState: ICellEditorState, dataStream: string | undefined): Nullable<number> {
+    if (!editCellState.isPercentFormat || editCellState.isInArrayFormulaRange) {
+        return null;
+    }
+
+    const percentSuffix = `%${DEFAULT_EMPTY_DOCUMENT_VALUE}`;
+    return dataStream?.endsWith(percentSuffix) ? dataStream.length - percentSuffix.length : null;
+}
+
+function getPercentEditorSelection(
+    editCellState: ICellEditorState,
+    visibleParam: IEditorBridgeServiceVisibleParam,
+    dataStream: string | undefined
+): Nullable<ITextRange> {
+    const percentOffset = getPercentOffset(editCellState, dataStream);
+    if (percentOffset == null || visibleParam.eventType !== DeviceInputEventType.Keyboard) {
+        return null;
+    }
+
+    const { initialValue, keycode } = visibleParam;
+    // A formula's trailing percent sign is an operator, not a retained number-format suffix.
+    if (isFormulaString(dataStream) && keycode === KeyCode.F2) {
+        return null;
+    }
+
+    if (keycode === KeyCode.F2) {
+        return { startOffset: percentOffset, endOffset: percentOffset, collapsed: true };
+    }
+
+    if (keycode === KeyCode.BACKSPACE || keycode === KeyCode.DELETE || !/^\d/.test(initialValue ?? '')) {
+        return null;
+    }
+
+    return { startOffset: 0, endOffset: percentOffset, collapsed: false };
+}
 
 enum CursorChange {
     InitialState,
@@ -115,6 +187,8 @@ export class EditingRenderController extends Disposable {
 
     /** If the corresponding unit is active and prepared for editing. */
     private _editingUnit = '';
+
+    private _submitEmptyCellImageEdit = false;
 
     _cursorTimeout: NodeJS.Timeout;
 
@@ -134,7 +208,8 @@ export class EditingRenderController extends Disposable {
         @Inject(SheetInterceptorService) private readonly _sheetInterceptorService: SheetInterceptorService,
         @Inject(SheetCellEditorResizeService) private readonly _sheetCellEditorResizeService: SheetCellEditorResizeService,
         @Inject(SheetsSelectionsService) private readonly _selectionManagerService: SheetsSelectionsService,
-        @IConfigService private readonly _configService: IConfigService
+        @IConfigService private readonly _configService: IConfigService,
+        @Inject(DocStateChangeManagerService) private readonly _docStateChangeManagerService: DocStateChangeManagerService
     ) {
         super();
 
@@ -186,7 +261,7 @@ export class EditingRenderController extends Disposable {
 
                 if (!unit) return;
 
-                const editorBridgeRenderController = this._renderManagerService.getRenderById(unit.getUnitId())?.with(EditorBridgeRenderController);
+                const editorBridgeRenderController = getFocusedRenderForUnit(this._renderManagerService, unit.getUnitId())?.with(EditorBridgeRenderController);
                 if (editorBridgeRenderController) {
                     editorBridgeRenderController.refreshEditorPosition();
                 }
@@ -230,13 +305,17 @@ export class EditingRenderController extends Disposable {
 
     private _initialCursorSync(d: DisposableCollection) {
         d.add(this._cellEditorManagerService.focus$.pipe(filter((f) => !!f)).subscribe(() => {
-            const currentDoc = this._univerInstanceService.getCurrentUnitForType(UniverInstanceType.UNIVER_DOC);
-            if (!currentDoc) return;
+            const editorId = this._contextService.getContextValue(FOCUSING_FX_BAR_EDITOR)
+                ? DOCS_FORMULA_BAR_EDITOR_UNIT_ID_KEY
+                : this._editorBridgeService.getCurrentEditorId();
+            const docUnitId = editorId ?? this._univerInstanceService.getCurrentUnitOfType(UniverInstanceType.UNIVER_DOC)?.getUnitId();
+            if (!docUnitId) return;
 
-            const docSelectionRenderManager = this._renderManagerService.getRenderById(currentDoc?.getUnitId())?.with(DocSelectionRenderService);
+            const docSelectionRenderManager = this._renderManagerService.getRenderUnitById(docUnitId)?.with(DocSelectionRenderService);
             if (!docSelectionRenderManager) return;
 
             docSelectionRenderManager.sync();
+            this._cacheEmptyCellTextStyle();
         }));
     }
 
@@ -324,7 +403,6 @@ export class EditingRenderController extends Disposable {
                 snapshot: (documentModel!.getSnapshot()),
             });
 
-            this._contextService.setContextValue(FOCUSING_EDITOR_BUT_HIDDEN, true);
             this._textSelectionManagerService.replaceDocRanges(
                 [{
                     startOffset: 0,
@@ -333,18 +411,24 @@ export class EditingRenderController extends Disposable {
                 {
                     unitId: DOCS_NORMAL_EDITOR_UNIT_ID_KEY,
                     subUnitId: DOCS_NORMAL_EDITOR_UNIT_ID_KEY,
-                }
+                },
+                true,
+                { shouldFocus: !this._contextService.getContextValue(DISABLE_AUTO_FOCUS_KEY) }
             );
 
-            const cellSelectionRenderManager = this._renderManagerService.getRenderById(DOCS_NORMAL_EDITOR_UNIT_ID_KEY)?.with(DocSelectionRenderService);
-            const formulaSelectionRenderManager = this._renderManagerService.getRenderById(DOCS_FORMULA_BAR_EDITOR_UNIT_ID_KEY)?.with(DocSelectionRenderService);
+            const cellSelectionRenderManager = this._renderManagerService.getRenderUnitById(DOCS_NORMAL_EDITOR_UNIT_ID_KEY)?.with(DocSelectionRenderService);
+            const formulaSelectionRenderManager = this._renderManagerService.getRenderUnitById(DOCS_FORMULA_BAR_EDITOR_UNIT_ID_KEY)?.with(DocSelectionRenderService);
             if (cellSelectionRenderManager?.canFocusing || formulaSelectionRenderManager?.canFocusing) {
                 this._univerInstanceService.setCurrentUnitForType(DOCS_NORMAL_EDITOR_UNIT_ID_KEY);
-                cellSelectionRenderManager?.activate(
-                    HIDDEN_EDITOR_POSITION,
-                    HIDDEN_EDITOR_POSITION,
-                    true
-                );
+                if (this._contextService.getContextValue(DISABLE_AUTO_FOCUS_KEY)) {
+                    cellSelectionRenderManager?.setInputPosition(HIDDEN_EDITOR_POSITION, HIDDEN_EDITOR_POSITION);
+                } else {
+                    // Keep the hidden input on the selected cell, so the IME candidate window opens next to it
+                    // when the user starts typing before the cell editor is visible.
+                    const render = getFocusedRenderForUnit(this._renderManagerService, state.unitId);
+                    const { x, y } = getEditCellInputPosition(state, render?.engine);
+                    cellSelectionRenderManager?.activate(x, y, true);
+                }
             }
         }));
     }
@@ -353,6 +437,65 @@ export class EditingRenderController extends Disposable {
      * Listen to document edits to refresh the size of the sheet editor, not for normal editor.
      */
     private _commandExecutedListener(d: DisposableCollection) {
+        d.add(this._commandService.beforeCommandExecuted((command: ICommandInfo) => {
+            if (command.id !== InsertTextCommand.id && command.id !== InnerPasteCommand.id) {
+                return;
+            }
+
+            const insertParams = command.id === InsertTextCommand.id ? command.params as IInsertTextCommandParams : null;
+            const pasteParams = command.id === InnerPasteCommand.id ? command.params as IInnerPasteCommandParams : null;
+            const unitId = insertParams?.unitId ?? pasteParams?.unitId;
+            const visibleParam = this._editorBridgeService.isVisible();
+            const editCellState = this._editorBridgeService.getEditLocation();
+            if (unitId !== DOCS_NORMAL_EDITOR_UNIT_ID_KEY || !visibleParam.visible || editCellState == null) {
+                return;
+            }
+
+            const dataStream = this._getDocumentDataModel()?.getBody()?.dataStream;
+            if (dataStream == null) {
+                return;
+            }
+
+            const percentOffset = getPercentOffset(editCellState, dataStream);
+            if (percentOffset == null) {
+                return;
+            }
+
+            // The input event captures its range before the editor opens, so the first digit still carries a stale range.
+            if (
+                insertParams &&
+                !this._editorBridgeService.getEditorDirty() &&
+                visibleParam.eventType === DeviceInputEventType.Keyboard &&
+                /^\d/.test(visibleParam.initialValue ?? '') &&
+                /^\d/.test(insertParams.body.dataStream)
+            ) {
+                insertParams.range = {
+                    startOffset: 0,
+                    endOffset: percentOffset + (insertParams.body.dataStream.endsWith('%') ? 1 : 0),
+                    collapsed: false,
+                };
+            }
+
+            const selectionParams = { unitId, subUnitId: unitId };
+            const ranges = insertParams ? [insertParams.range] : this._textSelectionManagerService.getTextRanges(selectionParams);
+            const input = insertParams?.body.dataStream ?? pasteParams?.doc.body?.dataStream;
+            // Overtype the preserved suffix for typed and pasted percentages, but keep formula operators.
+            if (
+                !isFormulaString(dataStream) &&
+                input?.endsWith('%') &&
+                ranges?.length === 1 &&
+                ranges[0].endOffset === percentOffset &&
+                (!pasteParams || !this._textSelectionManagerService.getRectRanges(selectionParams)?.length)
+            ) {
+                const range = { ...ranges[0], endOffset: percentOffset + 1, collapsed: false };
+                if (insertParams) {
+                    insertParams.range = range;
+                } else if (pasteParams) {
+                    pasteParams.selections = [range];
+                }
+            }
+        }));
+
         d.add(this._commandService.onCommandExecuted((command: ICommandInfo) => {
             if (command.id === RichTextEditingMutation.id) {
                 const params = command.params as IRichTextEditingMutationParams;
@@ -386,8 +529,12 @@ export class EditingRenderController extends Disposable {
                  * the up, down, left, and right keys can no longer switch editing cells,
                  * but move the cursor within the editor instead.
                  */
-                if (keycode != null &&
-                    (this._cursorChange === CursorChange.CursorChange || this._contextService.getContextValue(FOCUSING_FX_BAR_EDITOR))) {
+                // Shift+arrows select text even when typing opened the editor without a pointer or F2.
+                if (keycode != null && (
+                    isShift ||
+                    this._cursorChange === CursorChange.CursorChange ||
+                    this._contextService.getContextValue(FOCUSING_FX_BAR_EDITOR)
+                )) {
                     this._moveInEditor(keycode, isShift);
                     return;
                 }
@@ -404,7 +551,6 @@ export class EditingRenderController extends Disposable {
     }
 
     // You can double-click on the cell or input content by keyboard to put the cell into the edit state.
-    // eslint-disable-next-line complexity
     private _handleEditorVisible(param: IEditorBridgeServiceVisibleParam) {
         const { eventType, keycode } = param;
         // Change `CursorChange` to changed status, when formula bar clicked.
@@ -418,7 +564,12 @@ export class EditingRenderController extends Disposable {
             return;
         }
 
+        const { unitId, isInArrayFormulaRange = false } = editCellState;
+
+        this._clearEditorHistory();
+
         this._commandService.syncExecuteCommand(ScrollToRangeOperation.id, {
+            unitId,
             range: {
                 startRow: editCellState.row,
                 startColumn: editCellState.column,
@@ -428,14 +579,13 @@ export class EditingRenderController extends Disposable {
         });
 
         this._editorBridgeService.refreshEditCellPosition(false);
-        const { unitId, isInArrayFormulaRange = false } = editCellState;
         const editorObject = this._getEditorObject();
 
         if (editorObject == null) {
             return;
         }
 
-        const { document, scene } = editorObject;
+        const { document } = editorObject;
 
         this._contextService.setContextValue(EDITOR_ACTIVATED, true);
 
@@ -445,17 +595,24 @@ export class EditingRenderController extends Disposable {
             return;
         }
 
-        this._sheetCellEditorResizeService?.fitTextSize(() => {
-            const viewMain = scene.getViewport(DOC_VIEWPORT_KEY.VIEW_MAIN);
-            viewMain?.scrollToViewportPos({
-                viewportScrollX: Number.POSITIVE_INFINITY,
-                viewportScrollY: Number.POSITIVE_INFINITY,
-            });
-        });
+        this._resizeEditorOnOpen(param, editorObject, !!isInArrayFormulaRange);
 
         const clearAndEdit = () => {
+            const resetPointerSelection = isInArrayFormulaRange && eventType === DeviceInputEventType.PointerDown;
+            const editorId = this._contextService.getContextValue(FOCUSING_FX_BAR_EDITOR)
+                ? DOCS_FORMULA_BAR_EDITOR_UNIT_ID_KEY
+                : this._editorBridgeService.getCurrentEditorId();
+            if (resetPointerSelection) {
+                // The pointer anchor was measured against inherited text that is about to be cleared.
+                this._renderManagerService.getRenderUnitById(editorId)
+                    ?.with(DocSelectionRenderService)
+                    .cancelPointerSelection();
+            }
             this._emptyDocumentDataModel(documentDataModel.getSnapshot().documentStyle, !!isInArrayFormulaRange);
             document.makeDirty();
+            if (resetPointerSelection) {
+                this._getEditorSkeleton(editorId)?.calculate();
+            }
 
             // @JOCS, Why calculate here?
             if (keycode === KeyCode.BACKSPACE || eventType === DeviceInputEventType.Dblclick) {
@@ -473,50 +630,103 @@ export class EditingRenderController extends Disposable {
                     subUnitId: DOCS_NORMAL_EDITOR_UNIT_ID_KEY,
                 }
             );
+            if (resetPointerSelection && editorId !== DOCS_NORMAL_EDITOR_UNIT_ID_KEY) {
+                const selectionTarget = { unitId: editorId, subUnitId: editorId };
+                const previousSelection = this._textSelectionManagerService.getSelectionInfo(selectionTarget);
+                // Native input must retain a caret while the refreshed formula-bar geometry is not ready.
+                this._textSelectionManagerService.replaceSelectionInfoWithoutRefresh({
+                    textRanges: [{ startOffset: 0, endOffset: 0, collapsed: true, isActive: true }],
+                    rectRanges: [],
+                    segmentId: '',
+                    segmentPage: -1,
+                    style: previousSelection?.style ?? NORMAL_TEXT_SELECTION_PLUGIN_STYLE,
+                    isEditing: true,
+                }, selectionTarget);
+                this._textSelectionManagerService.refreshSelection(selectionTarget, true);
+            }
         };
-        if (this._isCellImageData(documentDataModel.getSnapshot())) {
-            clearAndEdit();
-        } else if (eventType === DeviceInputEventType.Keyboard && keycode === KeyCode.F2) {
-            // f2, continue to edit
-            document.makeDirty();
-            this._textSelectionManagerService.replaceDocRanges([
-                {
-                    startOffset: 0,
-                    endOffset: 0,
-                },
-            ]);
-            const endOffset = (documentDataModel.getBody()?.dataStream.length ?? 2) - 2;
+        const replaceSelection = (selection: ITextRange) => {
+            // An embedded sheet may open its editor while the host document retains global focus.
             this._textSelectionManagerService.replaceDocRanges(
-                [{
-                    startOffset: endOffset,
-                    endOffset,
-                }],
+                [selection],
                 {
                     unitId: DOCS_NORMAL_EDITOR_UNIT_ID_KEY,
                     subUnitId: DOCS_NORMAL_EDITOR_UNIT_ID_KEY,
                 }
             );
-        } else if (
-            // clear and edit
-            eventType === DeviceInputEventType.Keyboard ||
-            (eventType === DeviceInputEventType.Dblclick && isInArrayFormulaRange)
-        ) {
+        };
+        const percentSelection = getPercentEditorSelection(editCellState, param, documentDataModel.getBody()?.dataStream);
+        const cellImage = isCellImage(documentDataModel.getSnapshot());
+        this._submitEmptyCellImageEdit = cellImage && eventType === DeviceInputEventType.Keyboard && keycode === KeyCode.BACKSPACE;
+
+        if (cellImage || isInArrayFormulaRange) {
             clearAndEdit();
+        } else if (eventType === DeviceInputEventType.Keyboard && keycode === KeyCode.F2) {
+            // f2, continue to edit
+            document.makeDirty();
+            replaceSelection({ startOffset: 0, endOffset: 0, collapsed: true });
+            const endOffset = (documentDataModel.getBody()?.dataStream.length ?? 2) - 2;
+            replaceSelection(percentSelection ?? { startOffset: endOffset, endOffset, collapsed: true });
+        } else if (eventType === DeviceInputEventType.Keyboard) {
+            if (percentSelection) {
+                replaceSelection(percentSelection);
+            } else {
+                clearAndEdit();
+            }
         } else if (eventType === DeviceInputEventType.Dblclick) {
             if (this._contextService.getContextValue(FOCUSING_EDITOR_INPUT_FORMULA)) {
                 return;
             }
 
-            const cursor = documentDataModel.getBody()!.dataStream.length - 2 || 0;
-            this._textSelectionManagerService.replaceDocRanges([
-                {
-                    startOffset: cursor,
-                    endOffset: cursor,
-                },
-            ]);
+            const dataStream = documentDataModel.getBody()!.dataStream;
+            const endOffset = (!isFormulaString(dataStream) ? getPercentOffset(editCellState, dataStream) : null) ?? dataStream.length - 2;
+            replaceSelection({ startOffset: endOffset, endOffset, collapsed: true });
         }
 
-        this._renderManagerService.getRenderById(unitId)?.scene.resetCursor();
+        getFocusedRenderForUnit(this._renderManagerService, unitId)?.scene.resetCursor();
+    }
+
+    private _resizeEditorOnOpen(param: IEditorBridgeServiceVisibleParam, editorObject: IDocObjectParam, isInArrayFormulaRange: boolean) {
+        const pointerPosition = param.eventType === DeviceInputEventType.Dblclick ? param.pointerPosition : undefined;
+        this._sheetCellEditorResizeService?.fitTextSize(() => {
+            if (pointerPosition && this._editorBridgeService.isVisible() !== param) {
+                return;
+            }
+
+            const { engine, scene } = editorObject;
+            scene.getViewport(VIEWPORT_KEY.VIEW_MAIN)?.scrollToViewportPos({
+                viewportScrollX: pointerPosition ? 0 : Number.POSITIVE_INFINITY,
+                viewportScrollY: pointerPosition ? 0 : Number.POSITIVE_INFINITY,
+            });
+            if (!pointerPosition || isInArrayFormulaRange) {
+                return;
+            }
+
+            const rect = engine.getCanvasElement().getBoundingClientRect();
+            if (rect.width > 0 && rect.height > 0) {
+                this._renderManagerService.getRenderUnitById(DOCS_NORMAL_EDITOR_UNIT_ID_KEY)?.with(DocSelectionRenderService).setCursorManually(
+                    (pointerPosition.x - rect.left) * engine.width / rect.width,
+                    (pointerPosition.y - rect.top) * engine.height / rect.height,
+                    true,
+                    true,
+                    { strict: false }
+                );
+            }
+        });
+    }
+
+    private _cacheEmptyCellTextStyle(): void {
+        const sourceBody = this._editorBridgeService.getEditLocation()?.documentLayoutObject.documentModel?.getBody();
+        const textRun = sourceBody?.textRuns?.length === 1 ? sourceBody.textRuns[0] : null;
+        if (
+            sourceBody?.dataStream === DEFAULT_EMPTY_DOCUMENT_VALUE
+            && textRun?.st === 0
+            && textRun.ed === 0
+        ) {
+            this._commandService.syncExecuteCommand(SetDocInputStyleCommand.id, {
+                style: Tools.deepClone(textRun.ts),
+            });
+        }
     }
 
     private _refreshCurrentSelections(sheetId: string) {
@@ -535,7 +745,9 @@ export class EditingRenderController extends Disposable {
         const editCellState = this._editorBridgeService.getEditCellState();
         const documentDataModel = this._univerInstanceService.getUnit<DocumentDataModel>(DOCS_NORMAL_EDITOR_UNIT_ID_KEY);
         const snapshot = Tools.deepClone(documentDataModel?.getSnapshot());
-        const { keycode } = param;
+        const { keycode, isShift } = param;
+        const shouldSubmitEmptyCellImageEdit = this._submitEmptyCellImageEdit;
+        this._submitEmptyCellImageEdit = false;
         this._cursorChange = CursorChange.InitialState;
         const currentUnitId = editCellState?.unitId ?? '';
         this._exitInput(param);
@@ -544,7 +756,11 @@ export class EditingRenderController extends Disposable {
         }
 
         const workbook = this._univerInstanceService.getUnit<Workbook>(currentUnitId, UniverInstanceType.UNIVER_SHEET);
-        if (!workbook) {
+        const editWorksheet = workbook?.getSheetBySheetId(editCellState.sheetId);
+        // A stale edit must not restore its former sheet or submit into a non-Grid sheet.
+        if (!workbook || !editWorksheet || (editWorksheet.getConfig().type ?? SheetTypes.GRID) !== SheetTypes.GRID) {
+            this._editorBridgeService.disableForceKeepVisible();
+            this._editorBridgeService.refreshEditCellState();
             return;
         }
         const worksheet = workbook.getActiveSheet();
@@ -557,7 +773,7 @@ export class EditingRenderController extends Disposable {
          */
         if (workbookId === unitId && sheetId !== worksheetId) {
             // SetWorksheetActivateCommand handler uses Promise
-            await this._commandService.executeCommand(SetWorksheetActivateCommand.id, {
+            await this._commandService.executeCommand<ISetWorksheetActivateCommandParams>(SetWorksheetActivateCommand.id, {
                 subUnitId: sheetId,
                 unitId,
             });
@@ -568,23 +784,24 @@ export class EditingRenderController extends Disposable {
             if (this._editorBridgeService.isForceKeepVisible()) {
                 this._editorBridgeService.disableForceKeepVisible();
             }
+            this._editorBridgeService.refreshEditCellState();
             this._refreshCurrentSelections(sheetId);
             return;
         }
 
         const isEmpty = snapshot?.body?.dataStream.length === 2;
-        const isCellImage = editCellState.documentLayoutObject.documentModel
-            ? this._isCellImageData(editCellState.documentLayoutObject.documentModel.getSnapshot())
+        const cellImage = editCellState.documentLayoutObject.documentModel
+            ? isCellImage(editCellState.documentLayoutObject.documentModel.getSnapshot())
             : false;
 
-        if (snapshot && !(isEmpty && isCellImage)) {
+        if (snapshot && shouldSubmitCellEdit({ isEmpty, isCellImage: cellImage, shouldSubmitEmptyCellImageEdit })) {
             const res = await this._submitEdit(snapshot, keycode === (MetaKeys.CTRL_COMMAND | KeyCode.ENTER) || keycode === (MetaKeys.MAC_CTRL | KeyCode.ENTER));
             if (res === false) return; // if the submit was rejected, don't move selection
         }
 
         // moveSelection need to put behind of SetRangeValuesCommand, fix https://github.com/dream-num/univer/issues/1155
         if (keycode !== undefined) {
-            this._moveSelection(keycode, currentUnitId, worksheetId);
+            this._moveSelection(keycode, currentUnitId, worksheetId, isShift);
         }
     }
 
@@ -592,18 +809,23 @@ export class EditingRenderController extends Disposable {
         return getEditorObject(this._editorBridgeService.getCurrentEditorId(), this._renderManagerService);
     }
 
-    private _isCellImageData(snapshot: IDocumentData) {
-        const drawingCount = snapshot.drawingsOrder?.length ?? 0;
-        return drawingCount > 0;
-    }
-
     submitCellData(documentDataModel: DocumentDataModel) {
-        return this._submitEdit(documentDataModel.getSnapshot());
+        const snapshot = Tools.deepClone(documentDataModel.getSnapshot());
+        const renderConfig = snapshot.documentStyle?.renderConfig;
+        if (renderConfig) {
+            renderConfig.isRenderStyle = BooleanNumber.FALSE;
+        }
+
+        return this._submitEdit(snapshot);
     }
 
     private async _submitEdit(snapshot: IDocumentData, wholeSelection = false) {
         const editCellState = this._editorBridgeService.getEditCellState();
         if (editCellState == null) {
+            return true;
+        }
+        // The editor may display an expanded date/time value; do not write that intercepted text back unless it was edited.
+        if (!this._editorBridgeService.getEditorDirty()) {
             return true;
         }
         const { unitId, sheetId, row, column } = editCellState;
@@ -643,14 +865,9 @@ export class EditingRenderController extends Disposable {
         const finalCell = this._sheetInterceptorService.onWriteCell(workbook, worksheet, row, column, cellData) as ICellData;
 
         // If the cell data after interceptor is the same as the raw cell data, there is no need to execute setRangeValue command, just return directly.
-        const finalCellCleaned = cleanCellDataObject(finalCell);
-        if (finalCellCleaned?.s) {
-            finalCellCleaned.s = workbook.getStyles().get(finalCellCleaned.s);
-        }
-        const rawCellCleaned = cleanCellDataObject(worksheet.getCellRaw(row, column));
-        if (rawCellCleaned?.s) {
-            rawCellCleaned.s = workbook.getStyles().get(rawCellCleaned.s);
-        }
+        const rawCell = worksheet.getCellRaw(row, column);
+        const finalCellCleaned = getComparableCellData(finalCell, workbook.getStyles(), rawCell);
+        const rawCellCleaned = getComparableCellData(rawCell, workbook.getStyles(), rawCell);
         if (Tools.diffValue(finalCellCleaned, rawCellCleaned)) {
             return true;
         }
@@ -669,12 +886,14 @@ export class EditingRenderController extends Disposable {
             subUnitId: sheetId,
             unitId,
             range,
-            value: finalCell,
+            value: Tools.deepClone(finalCell),
             redoUndoId,
         });
 
         if (res) {
-            const isValid = await this._sheetInterceptorService.onValidateCell(workbook, worksheet, row, column);
+            const singleEdit = !wholeSelection && this._workbookSelections.getSelectionsOfWorksheet(sheetId).length <= 1;
+            const editId = singleEdit ? redoUndoId : undefined;
+            const isValid = await this._sheetInterceptorService.onValidateCell(workbook, worksheet, row, column, editId);
             if (isValid === false) {
                 this._undoRedoService.rollback(redoUndoId, unitId);
                 return false;
@@ -701,13 +920,17 @@ export class EditingRenderController extends Disposable {
     private _exitInput(param: IEditorBridgeServiceVisibleParam) {
         this._contextService.setContextValue(FOCUSING_EDITOR_INPUT_FORMULA, false);
         this._contextService.setContextValue(EDITOR_ACTIVATED, false);
-        this._contextService.setContextValue(FOCUSING_EDITOR_BUT_HIDDEN, false);
         this._contextService.setContextValue(FOCUSING_FX_BAR_EDITOR, false);
         this._cellEditorManagerService.setState({
             show: param.visible,
         });
+        // Formula range editing mirrors selections into the formula bar while the cell editor is
+        // active. Clear the formula-bar editor on exit so its hidden input/caret cannot remain visible.
+        const formulaBarEditor = this._editorService.getEditor(DOCS_FORMULA_BAR_EDITOR_UNIT_ID_KEY);
+        formulaBarEditor?.setSelectionRanges([], false);
+        formulaBarEditor?.blur();
         const editorObject = this._getEditorObject();
-        editorObject?.scene.getViewport(DOC_VIEWPORT_KEY.VIEW_MAIN)?.scrollToViewportPos({
+        editorObject?.scene.getViewport(VIEWPORT_KEY.VIEW_MAIN)?.scrollToViewportPos({
             viewportScrollX: 0,
             viewportScrollY: 0,
         });
@@ -719,11 +942,17 @@ export class EditingRenderController extends Disposable {
         if (editorUnitId === DOCS_NORMAL_EDITOR_UNIT_ID_KEY) {
             this._getEditorSkeleton(DOCS_NORMAL_EDITOR_UNIT_ID_KEY)?.resetInitialWidth();
         }
-        this._undoRedoService.clearUndoRedo(editorUnitId);
-        this._undoRedoService.clearUndoRedo(DOCS_FORMULA_BAR_EDITOR_UNIT_ID_KEY);
+        this._clearEditorHistory();
     }
 
-    private _moveSelection(keycode: KeyCode | undefined, currentUnitId: string, worksheetId: string) {
+    private _clearEditorHistory(): void {
+        this._undoRedoService.clearUndoRedo(DOCS_NORMAL_EDITOR_UNIT_ID_KEY);
+        this._undoRedoService.clearUndoRedo(DOCS_FORMULA_BAR_EDITOR_UNIT_ID_KEY);
+        this._docStateChangeManagerService.clearHistory(DOCS_NORMAL_EDITOR_UNIT_ID_KEY);
+        this._docStateChangeManagerService.clearHistory(DOCS_FORMULA_BAR_EDITOR_UNIT_ID_KEY);
+    }
+
+    private _moveSelection(keycode: KeyCode | undefined, currentUnitId: string, worksheetId: string, isShift = false) {
         if (keycode == null || !MOVE_SELECTION_KEYCODE_LIST.includes(keycode)) {
             this._refreshCurrentSelections(worksheetId);
             return;
@@ -733,10 +962,10 @@ export class EditingRenderController extends Disposable {
 
         switch (keycode) {
             case KeyCode.ENTER:
-                direction = Direction.DOWN;
+                direction = isShift ? Direction.UP : Direction.DOWN;
                 break;
             case KeyCode.TAB:
-                direction = Direction.RIGHT;
+                direction = isShift ? Direction.LEFT : Direction.RIGHT;
                 break;
             case KeyCode.ARROW_DOWN:
                 direction = Direction.DOWN;
@@ -811,11 +1040,11 @@ export class EditingRenderController extends Disposable {
     }
 
     private _getEditorSkeleton(editorId: string) {
-        return this._renderManagerService.getRenderById(editorId)?.with(DocSkeletonManagerService).getSkeleton();
+        return this._renderManagerService.getRenderUnitById(editorId)?.with(DocSkeletonManagerService).getSkeleton();
     }
 
     private _getEditorViewModel(editorId: string) {
-        return this._renderManagerService.getRenderById(editorId)?.with(DocSkeletonManagerService).getViewModel();
+        return this._renderManagerService.getRenderUnitById(editorId)?.with(DocSkeletonManagerService).getViewModel();
     }
 
     private _getEditingUnit() {
@@ -848,7 +1077,6 @@ export class EditingRenderController extends Disposable {
     }
 }
 
-// eslint-disable-next-line complexity
 export function getCellDataByInput(
     cellData: ICellData,
     snapshot: Nullable<IDocumentData>,
@@ -861,6 +1089,7 @@ export function getCellDataByInput(
         return null;
     }
     const { body } = snapshot;
+    const previousFormula = cellData.f;
     cellData.t = undefined;
 
     const data = body.dataStream;
@@ -870,15 +1099,16 @@ export function getCellDataByInput(
     const currentLocale = localeService.getCurrentLocale();
     newDataStream = normalizeString(newDataStream, lexerTreeBuilder, currentLocale, functionService);
 
-    if (snapshot.drawingsOrder?.length) {
+    if (isCellImage(snapshot)) {
         cellData.v = '';
         cellData.f = null;
         cellData.si = null;
         cellData.p = snapshot;
         cellData.t = CellValueType.STRING;
-    }
-    // Text format ('@' or '@@@') has the highest priority
-    else if (cellData.s && isTextFormat(styles?.get(cellData.s)?.n?.pattern)) {
+    } else if (
+        // Text format ('@' or '@@@') has the highest priority
+        newDataStream !== '' && cellData.s && isTextFormat(styles?.get(cellData.s)?.n?.pattern)
+    ) {
         // If the style is text format ('@'or  '@@@'), the data should be set as a string.
         cellData.v = newDataStream;
         cellData.f = null;
@@ -887,7 +1117,7 @@ export function getCellDataByInput(
         cellData.t = CellValueType.STRING;
 
         // Text format supports rich text
-        if (isRichText(body) && body.dataStream !== '\r\n') {
+        if (isRichText(body)) {
             cellData.p = snapshot;
         }
 
@@ -917,24 +1147,17 @@ export function getCellDataByInput(
         cellData.si = null;
         cellData.p = null;
         cellData.t = CellValueType.FORCE_STRING;
-    } else if (isRichText(body)) {
-        if (body.dataStream === '\r\n') {
-            cellData.v = '';
-            cellData.f = null;
-            cellData.si = null;
-            cellData.p = null;
-        } else {
-            cellData.p = snapshot;
-            cellData.v = null;
-            cellData.f = null;
-            cellData.si = null;
-        }
+    } else if (newDataStream !== '' && isRichText(body)) {
+        cellData.p = snapshot;
+        cellData.v = null;
+        cellData.f = null;
+        cellData.si = null;
     } else {
-        // If the data is empty, the data is set to null.
-        if (newDataStream === '' && cellData.v == null && cellData.p == null) {
+        // An empty editor does not change an already empty cell.
+        if (newDataStream === '' && cellData.v == null && cellData.p == null && cellData.f == null && cellData.si == null) {
             return null;
         }
-        cellData.v = newDataStream;
+        cellData.v = newDataStream === '' ? null : newDataStream;
         cellData.f = null;
         cellData.si = null;
         cellData.p = null;
@@ -943,6 +1166,12 @@ export function getCellDataByInput(
         if (style) {
             cellData.s = style;
         }
+    }
+
+    // Editor input starts from a copy of the old cell, including imported metadata.
+    if (cellData.f !== previousFormula && (cellData.ft !== undefined || cellData.fd !== undefined)) {
+        cellData.ft = null;
+        cellData.fd = null;
     }
 
     return cellData;
@@ -971,6 +1200,22 @@ export function isRichText(body: IDocumentBody): boolean {
     );
 }
 
+export function shouldSubmitCellEdit({
+    isEmpty,
+    isCellImage,
+    shouldSubmitEmptyCellImageEdit,
+}: {
+    isEmpty?: boolean;
+    isCellImage: boolean;
+    shouldSubmitEmptyCellImageEdit: boolean;
+}): boolean {
+    if (!isEmpty || !isCellImage) {
+        return true;
+    }
+
+    return shouldSubmitEmptyCellImageEdit;
+}
+
 export function getCellStyleBySnapshot(snapshot: IDocumentData): Nullable<IStyleData> {
     const { body } = snapshot;
     if (!body) return null;
@@ -990,10 +1235,12 @@ export function getCellStyleBySnapshot(snapshot: IDocumentData): Nullable<IStyle
     return null;
 }
 
-function emptyBody(body: IDocumentBody, removeStyle = false) {
+export function emptyBody(body: IDocumentBody, removeStyle = false) {
     body.dataStream = DEFAULT_EMPTY_DOCUMENT_VALUE;
 
-    if (body.textRuns != null) {
+    // Keep an empty collection initialized so the first formula highlight can be
+    // applied without a Core TextX special case.
+    if (body.textRuns?.length) {
         if (body.textRuns.length === 1 && !removeStyle) {
             body.textRuns[0].st = 0;
             body.textRuns[0].ed = 1;
@@ -1006,6 +1253,7 @@ function emptyBody(body: IDocumentBody, removeStyle = false) {
         body.paragraphs = [
             {
                 startIndex: 0,
+                paragraphId: createParagraphId(new Set()),
             },
         ];
     }
@@ -1027,13 +1275,35 @@ function emptyBody(body: IDocumentBody, removeStyle = false) {
     }
 }
 
-function cleanCellDataObject(cellData: Nullable<ICellData>): Nullable<ICellData> {
-    if (!cellData) return cellData;
+export function getComparableCellData(
+    cellData: Nullable<ICellData>,
+    styles: Styles,
+    originalCell: Nullable<ICellData>
+): Nullable<ICellData> {
+    if (!cellData) {
+        return cellData;
+    }
+    const normalized = { ...cellData };
+    if (cellData.v != null) {
+        // Compare the value that SetRangeValuesMutation will persist, including its inferred type.
+        const type = getCellType(styles, cellData, originalCell ?? {});
+        normalized.t = type;
+        normalized.v = getCellValue(type, cellData);
+    }
+    if (normalized.s) {
+        normalized.s = styles.get(normalized.s);
+    }
     return Object.fromEntries(
-        Object.entries(cellData).filter(([_, value]) => {
-            if (value === undefined || value === null) return false;
-            if (Array.isArray(value) && value.length === 0) return false;
-            if (typeof value === 'object' && Object.keys(value).length === 0) return false;
+        Object.entries(normalized).filter(([_, value]) => {
+            if (value === undefined || value === null) {
+                return false;
+            }
+            if (Array.isArray(value) && value.length === 0) {
+                return false;
+            }
+            if (typeof value === 'object' && Object.keys(value).length === 0) {
+                return false;
+            }
             return true;
         })
     );

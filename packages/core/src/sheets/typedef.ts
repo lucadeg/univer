@@ -14,14 +14,17 @@
  * limitations under the License.
  */
 
+import type { ImageSourceType } from '../services/image-io/image-io.service';
 import type { IResources } from '../services/resource-manager/type';
 import type { IObjectArrayPrimitiveType, IObjectMatrixPrimitiveType, Nullable } from '../shared';
-import type { BooleanNumber } from '../types/enum';
-import type { LocaleType } from '../types/enum/locale-type';
-import type { IDocumentData } from '../types/interfaces';
+import type { DateSystem } from '../types/enum/date-system';
+import type { SheetTypes } from '../types/enum/sheet-types';
+import type { BooleanNumber } from '../types/enum/text-style';
 import type { ICellCustomRender } from '../types/interfaces/i-cell-custom-render';
+import type { IDocumentData } from '../types/interfaces/i-document-data';
 import type { IStyleData } from '../types/interfaces/i-style-data';
-import { CellValueType } from '../types/enum';
+import type { IWorkbookCalculationSettings } from './calculation-settings';
+import { CellValueType } from '../types/enum/text-style';
 
 /**
  * Snapshot of a workbook.
@@ -51,7 +54,16 @@ export interface IWorkbookData {
     /**
      * Locale of the document.
      */
-    locale: LocaleType;
+    locale: string;
+
+    /** Date serial system used by this workbook. Missing values mean Excel 1900. */
+    dateSystem?: DateSystem;
+
+    /**
+     * Calculation settings shared by all worksheets in this workbook and persisted in its snapshot.
+     * Optional for compatibility with older snapshots; omitted settings use the defaults with iterative calculation disabled.
+     */
+    calculationSettings?: IWorkbookCalculationSettings;
 
     /**
      * Style references.
@@ -77,15 +89,41 @@ export interface IWorkbookData {
     resources?: IResources;
 
     /**
-     * User stored custom fields
+     * User stored custom fields.
+     *
+     * @remarks
+     * This field is not recommended for external use. Use it at your own risk.
      */
     custom?: CustomData;
+}
+
+/** Worksheet-only hiding states; row/column and cell flags still use BooleanNumber. */
+export enum WorksheetHiddenState {
+    /** Visible in the sheet bar. Preserves the existing hidden: 0 value. */
+    VISIBLE = 0,
+    /** Hidden, and listed in the UI's Unhide dialog. Preserves hidden: 1. */
+    HIDDEN = 1,
+    /** Omitted from Unhide UI; can be revealed through the API. Not an access permission. */
+    VERY_HIDDEN = 2,
+}
+
+/** Image displayed behind the worksheet grid. */
+export interface IWorksheetBackgroundImage {
+    source: string;
+    imageSourceType: ImageSourceType;
+    /** Horizontal scale from source pixels to 96-DPI worksheet layout pixels. */
+    scaleX?: number;
+    /** Vertical scale from source pixels to 96-DPI worksheet layout pixels. */
+    scaleY?: number;
 }
 
 /**
  * Snapshot of a worksheet.
  */
 export interface IWorksheetData {
+    /** Sheet kind. Historical snapshots without this field use SheetTypes.GRID. */
+    type?: SheetTypes;
+
     /**
      * Id of the worksheet. This should be unique and immutable across the lifecycle of the worksheet.
      */
@@ -97,24 +135,21 @@ export interface IWorksheetData {
     tabColor: string;
 
     /**
-     * Determine whether the sheet is hidden.
-     *
-     * @remarks
-     * See {@link BooleanNumber| the BooleanNumber enum} for more details.
-     *
-     * @defaultValue `BooleanNumber.FALSE`
+     * Sheet hiding state: 0 = visible, 1 = hidden, 2 = very hidden.
+     * BooleanNumber remains accepted for existing 0/1 snapshots and integrations.
+     * Use WorksheetHiddenState for new code; do not interpret this as a boolean flag.
+     * @defaultValue WorksheetHiddenState.VISIBLE
      */
-    hidden: BooleanNumber;
+    hidden: WorksheetHiddenState | BooleanNumber;
 
     freeze: IFreeze;
 
     rowCount: number;
     columnCount: number;
-    /** @deprecated */
     zoomRatio: number;
-    /** @deprecated */
+    /** CHART view mode: omitted historical snapshots use fixed zoom; TRUE continuously fits the primary chart. */
+    zoomToFit?: BooleanNumber;
     scrollTop: number;
-    /** @deprecated */
     scrollLeft: number;
     defaultColumnWidth: number;
     defaultRowHeight: number;
@@ -148,10 +183,20 @@ export interface IWorksheetData {
      */
     gridlinesColor?: string;
 
+    /** Image tiled behind the worksheet grid. It is not included when printing. */
+    backgroundImage?: IWorksheetBackgroundImage;
+
+    /**
+     * Right-to-left sheet view flag, persisted with the worksheet snapshot for file and collaboration round-trips.
+     * Chart Sheet drawing placement reads it; grid rendering does not currently mirror the sheet.
+     */
     rightToLeft: BooleanNumber;
 
     /**
-     * User stored custom fields
+     * User stored custom fields.
+     *
+     * @remarks
+     * This field is not recommended for external use. Use it at your own risk.
      */
     custom?: CustomData;
 }
@@ -188,7 +233,10 @@ export interface IRowData {
     s?: Nullable<IStyleData | string>;
 
     /**
-     * User stored custom fields
+     * User stored custom fields.
+     *
+     * @remarks
+     * This field is not recommended for external use. Use it at your own risk.
      */
     custom?: CustomData;
 }
@@ -218,7 +266,10 @@ export interface IColumnData {
     s?: Nullable<IStyleData | string>;
 
     /**
-     * User stored custom fields
+     * User stored custom fields.
+     *
+     * @remarks
+     * This field is not recommended for external use. Use it at your own risk.
      */
     custom?: CustomData;
 }
@@ -232,6 +283,15 @@ export interface IColAutoWidthInfo {
  * Cell value type
  */
 export type CellValue = string | number | boolean;
+
+/** Formula kinds from SpreadsheetML ST_CellFormulaType. */
+export enum FormulaType {
+    NORMAL = 0,
+    SHARED = 1,
+    ARRAY = 2,
+    /** What-if analysis data table, not a structured table. */
+    DATA_TABLE = 3,
+}
 
 /**
  * Cell data
@@ -259,6 +319,12 @@ export interface ICellData {
      */
     f?: Nullable<string>;
 
+    /** Formula type, mapped from OOXML f@t. Omission preserves existing runtime behavior. */
+    ft?: Nullable<FormulaType>;
+
+    /** Dynamic array flag, mapped from the referenced dynamicArrayProperties@fDynamic metadata. */
+    fd?: Nullable<BooleanNumber>;
+
     /**
      * If the formula is a formula array, this field is used to store the referencing range.
      * @ignore
@@ -277,7 +343,10 @@ export interface ICellData {
     si?: Nullable<string>;
 
     /**
-     * User stored custom fields
+     * User stored custom fields.
+     *
+     * @remarks
+     * This field is not recommended for external use. Use it at your own risk.
      */
     custom?: CustomData;
 }
@@ -307,6 +376,8 @@ export interface IFontRenderExtension {
 export interface ICellDataForSheetInterceptor extends ICellData {
     interceptorStyle?: Nullable<IStyleData>;
     isInArrayFormulaRange?: Nullable<boolean>;
+    /** Marks intercepted cell data prepared for percentage editing. */
+    isPercentFormat?: boolean;
     markers?: ICellMarks;
     customRender?: Nullable<ICellCustomRender[]>;
     interceptorAutoHeight?: () => number | undefined;
@@ -331,6 +402,8 @@ export function isICellData(value: any): value is ICellData {
             (value as ICellData).v !== undefined ||
             (value as ICellData).t !== undefined ||
             (value as ICellData).f !== undefined ||
+            (value as ICellData).ft !== undefined ||
+            (value as ICellData).fd !== undefined ||
             (value as ICellData).si !== undefined ||
             (value as ICellData).custom !== undefined)
     );
@@ -356,7 +429,7 @@ export function isNullCell(cell: Nullable<ICellData>) {
         return true;
     }
 
-    const { v, f, si, p, custom } = cell;
+    const { v, f, si, p } = cell;
 
     if (!(v == null || (typeof v === 'string' && v.length === 0))) {
         return false;
@@ -367,10 +440,6 @@ export function isNullCell(cell: Nullable<ICellData>) {
     }
 
     if (p != null) {
-        return false;
-    }
-
-    if (custom != null) {
         return false;
     }
 
@@ -545,9 +614,6 @@ export type IColumnStartEndData = [startColumn: number, endColumn: number] | num
  *  row:[0,1],
  *  column:[0,1]
  * }
- *todo
-
- true false 枚举
  * means "A1:B2"
  */
 export interface IRangeArrayData {
@@ -582,34 +648,6 @@ export interface IRangeCellData {
  */
 export type IRangeType = IRange | IRangeStringData | IRangeArrayData | IRangeCellData;
 
-/**
- * Whether to clear only the contents. Whether to clear only the format; note that clearing format also clears data validation rules.
- */
-export interface IOptionData {
-    /**
-     * 1. designates that only the format should be copied
-     *
-     * 2. Whether to clear only the format; note that clearing format also clears data validation rules.
-     *
-     * 3. worksheet Whether to clear the format.
-     */
-    formatOnly?: boolean;
-    /**
-     * 1. designates that only the content should be copied
-     *
-     * 2. Whether to clear only the contents.
-     *
-     * 3. worksheet Whether to clear the content.
-     *
-     */
-    contentsOnly?: boolean;
-}
-
-/**
- * Option of copyTo function
- */
-export interface ICopyToOptionsData extends IOptionData { }
-
 export interface IRectLTRB {
     left: number;
     top: number;
@@ -639,16 +677,8 @@ export interface ISingleCell {
 export interface IRangeWithCoord extends IPosition, IRange { }
 
 /**
- * @deprecated use ICellWithCoord instead.
- */
-export interface ISelectionCellWithMergeInfo extends IPosition, ISingleCell {
-    mergeInfo: IRangeWithCoord; // merge cell, start and end is upper left cell
-}
-
-/**
  * SingleCell & coordinate and mergeRange.
  */
-// Original name: ISelectionCellWithMergeInfo
 export interface ICellWithCoord extends IPosition, ISingleCell {
     mergeInfo: IRangeWithCoord; // merge cell, start and end is upper left cell
 
@@ -722,6 +752,7 @@ export interface ISelection {
     primary: Nullable<ISelectionCell>;
 }
 export interface ITextRangeStart {
+    /** Inclusive insertion offset at the start of the selection. */
     startOffset: number;
 }
 
@@ -732,6 +763,7 @@ export enum RANGE_DIRECTION {
 }
 
 export interface ITextRange extends ITextRangeStart {
+    /** Exclusive insertion offset at the end of a non-collapsed selection. */
     endOffset: number;
     collapsed: boolean;
     direction?: RANGE_DIRECTION;
@@ -747,70 +779,6 @@ export interface ITextRangeParam extends ITextRange {
     segmentPage?: number; //The page number of the header, footer or footnote the location is in. An empty segment ID signifies the document's body.
     isActive?: boolean; // Whether the text range is active or current range.
     rangeType?: DOC_RANGE_TYPE;
-}
-
-/**
- * Determines whether the cell(row, column) is within the range of the merged cells.
- * @deprecated please use worksheet.getCellInfoInMergeData instead
- */
-export function getCellInfoInMergeData(row: number, column: number, mergeData?: IRange[]): ISelectionCell {
-    let isMerged = false; // The upper left cell only renders the content
-    let isMergedMainCell = false;
-    let newEndRow = row;
-    let newEndColumn = column;
-    let mergeRow = row;
-    let mergeColumn = column;
-
-    if (mergeData == null) {
-        return {
-            actualRow: row,
-            actualColumn: column,
-            isMergedMainCell,
-            isMerged,
-            endRow: newEndRow,
-            endColumn: newEndColumn,
-            startRow: mergeRow,
-            startColumn: mergeColumn,
-        };
-    }
-
-    for (let i = 0; i < mergeData.length; i++) {
-        const {
-            startRow: startRowMarge,
-            endRow: endRowMarge,
-            startColumn: startColumnMarge,
-            endColumn: endColumnMarge,
-        } = mergeData[i];
-        if (row === startRowMarge && column === startColumnMarge) {
-            newEndRow = endRowMarge;
-            newEndColumn = endColumnMarge;
-            mergeRow = startRowMarge;
-            mergeColumn = startColumnMarge;
-
-            isMergedMainCell = true;
-            break;
-        }
-        if (row >= startRowMarge && row <= endRowMarge && column >= startColumnMarge && column <= endColumnMarge) {
-            newEndRow = endRowMarge;
-            newEndColumn = endColumnMarge;
-            mergeRow = startRowMarge;
-            mergeColumn = startColumnMarge;
-
-            isMerged = true;
-            break;
-        }
-    }
-
-    return {
-        actualRow: row,
-        actualColumn: column,
-        isMergedMainCell,
-        isMerged,
-        endRow: newEndRow,
-        endColumn: newEndColumn,
-        startRow: mergeRow,
-        startColumn: mergeColumn,
-    };
 }
 
 export type ICellDataWithSpanAndDisplay = ICellData & { rowSpan?: number; colSpan?: number; displayV?: string };

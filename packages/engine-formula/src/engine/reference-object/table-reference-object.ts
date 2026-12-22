@@ -14,9 +14,12 @@
  * limitations under the License.
  */
 
+import type { ICellData, Nullable } from '@univerjs/core';
 import type { ISuperTable, IUnitSheetNameMap } from '../../basics/common';
 import { TableOptionType } from '../../basics/common';
+import { ErrorType } from '../../basics/error-type';
 import { matchToken } from '../../basics/token';
+import { getTableColumnIndex } from '../utils/reference';
 import { BaseReferenceObject } from './base-reference-object';
 
 /**
@@ -28,10 +31,11 @@ import { BaseReferenceObject } from './base-reference-object';
  * - =Table[#All] / [#Data] / [#Headers] / [#Totals] / [#This Row]
  * - =Table[[#All],[Column]]                 // Section + column/column range
  * - =Table[[#Data],[ColA]:[ColB]]
+ * - =Table[[#Data],[#Totals],[Column]] or =Table[[#Headers],[#Data],[Column]]
  * - =Table[[#This Row],[Column]]
  *
  * Not supported (invalid):
- * - Multiple sections in parallel (e.g., [[#Headers],[#Data]])
+ * - Non-adjacent sections (e.g., [[#Headers],[#Totals]])
  * - Non-existent sections (e.g., #Title)
  * - Column indices instead of column names (e.g., [[1]:[3]])
  */
@@ -56,10 +60,12 @@ export class TableReferenceObject extends BaseReferenceObject {
         const { sheetId, range, titleMap } = this._tableData;
         this.setForcedSheetIdDirect(sheetId);
 
-        const { startColumn, endColumn, type } = this._parseStructuredRef(this._columnDataString, titleMap);
+        const { startColumn, endColumn, type, includeHeaders, includeTotals } = this._parseStructuredRef(this._columnDataString, titleMap);
 
         const tableStartRow = range.startRow;
         const tableEndRow = range.endRow;
+        const dataStartRow = tableStartRow + (this._tableData.showHeader === false ? 0 : 1);
+        const dataEndRow = tableEndRow - (this._tableData.showFooter === true ? 1 : 0);
 
         let startRow = -1;
         let endRow = -1;
@@ -70,28 +76,33 @@ export class TableReferenceObject extends BaseReferenceObject {
                 endRow = tableEndRow;
                 break;
             case TableOptionType.DATA:
-                // Default: First row is header, data area = [startRow+1, endRow]
-                startRow = tableStartRow + 1;
-                endRow = tableEndRow;
+                startRow = includeHeaders ? tableStartRow : dataStartRow;
+                endRow = includeTotals ? tableEndRow : dataEndRow;
                 break;
             case TableOptionType.HEADERS:
+                if (this._tableData.showHeader === false) {
+                    startRow = -1;
+                    endRow = -1;
+                    break;
+                }
                 startRow = tableStartRow;
                 endRow = tableStartRow;
                 break;
             case TableOptionType.TOTALS:
-                startRow = tableEndRow;
-                endRow = tableEndRow;
+                if (this._tableData.showFooter !== false) {
+                    startRow = tableEndRow;
+                    endRow = tableEndRow;
+                }
                 break;
             case TableOptionType.THIS_ROW: {
-                const r = this._resolveThisRow(tableStartRow, tableEndRow);
+                const r = this._resolveThisRow(dataStartRow, dataEndRow);
                 startRow = r;
                 endRow = r;
                 break;
             }
             default:
-                // Defensive: Unknown type defaults to DATA
-                startRow = tableStartRow + 1;
-                endRow = tableEndRow;
+                startRow = dataStartRow;
+                endRow = dataEndRow;
                 break;
         }
 
@@ -101,6 +112,22 @@ export class TableReferenceObject extends BaseReferenceObject {
             startRow,
             endRow,
         });
+    }
+
+    getReferenceError(row: number, isBase: boolean): ErrorType | undefined {
+        const range = super.getRangeData();
+        const table = this._tableData;
+        if (range.startColumn < table.range.startColumn || range.endColumn > table.range.endColumn ||
+            range.endColumn < range.startColumn || range.startRow < 0 || range.endRow < range.startRow) {
+            return ErrorType.REF;
+        }
+        if (this._isCurrentRowForRange && !isBase) {
+            const firstDataRow = table.range.startRow + (table.showHeader === false ? 0 : 1);
+            const lastDataRow = table.range.endRow - (table.showFooter === true ? 1 : 0);
+            if (row < firstDataRow || row > lastDataRow) {
+                return ErrorType.VALUE;
+            }
+        }
     }
 
     override getRangeData() {
@@ -116,6 +143,17 @@ export class TableReferenceObject extends BaseReferenceObject {
             };
         }
         return rangeData;
+    }
+
+    override getCellData(row: number, column: number): Nullable<ICellData> {
+        if (this._isCurrentRowForRange) {
+            const { startRow, endRow } = this._tableData.range;
+            const lastCurrentRow = endRow - (this._tableData.showFooter === true ? 1 : 0);
+            if (row < startRow || row > lastCurrentRow) {
+                return { v: ErrorType.NA };
+            }
+        }
+        return super.getCellData(row, column);
     }
 
     override getRefOffset() {
@@ -147,7 +185,7 @@ export class TableReferenceObject extends BaseReferenceObject {
     private _parseStructuredRef(
         raw: string | undefined,
         titleMap: Map<string, number>
-    ): { startColumn: number; endColumn: number; type: TableOptionType } {
+    ): { startColumn: number; endColumn: number; type: TableOptionType; includeHeaders?: boolean; includeTotals?: boolean } {
         const { range } = this._tableData;
         const fullStartCol = range.startColumn ?? 0;
         const fullEndCol = range.endColumn ?? 0;
@@ -199,8 +237,23 @@ export class TableReferenceObject extends BaseReferenceObject {
         const columnsRaw = body.slice(commaAt + 1).trim(); // May be "[Col]" or "[[ColA]:[ColB]]" or "Col"
 
         const section = this._parseSectionMaybeBracketed(sectionRaw);
-        const { startColumn, endColumn } = this._parseColumnOrRange(columnsRaw, titleMap, fullStartCol);
+        if (section === undefined) {
+            const { startColumn, endColumn } = this._parseColumnOrRange(body, titleMap, fullStartCol);
+            return { startColumn, endColumn, type: TableOptionType.DATA };
+        }
+        const nextComma = this._findCommaAtTopLevel(columnsRaw);
+        const next = this._parseSectionMaybeBracketed(nextComma === -1 ? columnsRaw : columnsRaw.slice(0, nextComma));
+        const includesData = section === TableOptionType.DATA || next === TableOptionType.DATA;
+        const includeHeaders = includesData && (section === TableOptionType.HEADERS || next === TableOptionType.HEADERS);
+        const includeTotals = includesData && (section === TableOptionType.TOTALS || next === TableOptionType.TOTALS);
+        if (includeHeaders || includeTotals) {
+            const columns = nextComma === -1
+                ? { startColumn: fullStartCol, endColumn: fullEndCol }
+                : this._parseColumnOrRange(columnsRaw.slice(nextComma + 1).trim(), titleMap, fullStartCol);
+            return { ...columns, type: TableOptionType.DATA, includeHeaders, includeTotals };
+        }
 
+        const { startColumn, endColumn } = this._parseColumnOrRange(columnsRaw, titleMap, fullStartCol);
         return { startColumn, endColumn, type: section };
     }
 
@@ -229,13 +282,12 @@ export class TableReferenceObject extends BaseReferenceObject {
 
     /**
      * Parse Section, compatible with both "[#Data]" and "#Data" inputs
-     * Returns TableOptionType if matched; returns DATA if not (could throw error instead)
+     * Returns TableOptionType if matched; returns undefined when the comma belongs to a column title.
      */
-    private _parseSectionMaybeBracketed(raw: string): TableOptionType {
+    private _parseSectionMaybeBracketed(raw: string): TableOptionType | undefined {
         const x = raw.trim();
         const inner = (x.startsWith('[') && x.endsWith(']')) ? this._stripOuterBracketOnce(x) : x;
-        const typeMaybe = this._mapSection(inner);
-        return typeMaybe ?? TableOptionType.DATA;
+        return this._mapSection(inner);
     }
 
     /**
@@ -275,12 +327,18 @@ export class TableReferenceObject extends BaseReferenceObject {
     ): { startColumn: number; endColumn: number } {
         const s = raw.trim();
 
+        const singleColumnIndex = getTableColumnIndex(this._stripOuterBracketIfAny(s), titleMap);
+        if (singleColumnIndex !== -1) {
+            const column = fullStartCol + singleColumnIndex;
+            return { startColumn: column, endColumn: column };
+        }
+
         // Check if there's a range colon at top level
         const colonAt = this._findColonAtTopLevel(s);
         if (colonAt === -1) {
             // Single column (may be "[Col]" or "Col")
             const name = this._stripOuterBracketIfAny(s);
-            const idx = this._titleToIndex(name, titleMap);
+            const idx = getTableColumnIndex(name, titleMap);
             return { startColumn: fullStartCol + idx, endColumn: +fullStartCol + idx };
         }
 
@@ -291,8 +349,8 @@ export class TableReferenceObject extends BaseReferenceObject {
         const leftName = this._stripOuterBracketIfAny(left);
         const rightName = this._stripOuterBracketIfAny(right);
 
-        const l = this._titleToIndex(leftName, titleMap);
-        const r = this._titleToIndex(rightName, titleMap);
+        const l = getTableColumnIndex(leftName, titleMap);
+        const r = getTableColumnIndex(rightName, titleMap);
 
         // Excel requires l <= r; swap for error tolerance here (could throw error for strict conformance)
         if (l !== -1 && r !== -1 && l > r) {
@@ -320,20 +378,9 @@ export class TableReferenceObject extends BaseReferenceObject {
         return -1;
     }
 
-    /** Column title → column index; returns -1 if not found (caller should handle as parse error) */
-    private _titleToIndex(name: string, titleMap: Map<string, number>): number {
-        const key = name.trim();
-        const hit = titleMap.get(key);
-        if (hit !== undefined) return hit;
-
-        // Defensive: Full-width space → half-width, then trim
-        const keyNorm = key.replace(/\u3000/g, ' ').trim();
-        return titleMap.get(keyNorm) ?? -1;
-    }
-
     /** Resolve #This Row's row number; takes first data row (tableStartRow+1) when no context available */
-    private _resolveThisRow(tableStartRow: number, tableEndRow: number): number {
+    private _resolveThisRow(dataStartRow: number, dataEndRow: number): number {
         this._isCurrentRowForRange = true;
-        return Math.min(tableStartRow + 1, tableEndRow);
+        return Math.min(dataStartRow, dataEndRow);
     }
 }

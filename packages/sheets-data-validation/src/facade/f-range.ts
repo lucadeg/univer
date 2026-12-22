@@ -15,12 +15,22 @@
  */
 
 import type { IDataValidationRule, IRange, Nullable } from '@univerjs/core';
-import type { IAddSheetDataValidationCommandParams, IClearRangeDataValidationCommandParams } from '@univerjs/sheets-data-validation';
-import type { IDataValidationError } from './f-workbook';
+import type {
+    IAddSheetDataValidationCommandParams,
+    IClearRangeDataValidationCommandParams,
+} from '@univerjs/sheets-data-validation';
 import { DataValidationStatus } from '@univerjs/core';
-import { AddSheetDataValidationCommand, ClearRangeDataValidationCommand, SheetDataValidationModel, SheetsDataValidationValidatorService } from '@univerjs/sheets-data-validation';
+import {
+    AddSheetDataValidationCommand,
+    ClearRangeDataValidationCommand,
+    getRangesInWorksheet,
+    SheetDataValidationModel,
+    SheetsDataValidationValidatorService,
+} from '@univerjs/sheets-data-validation';
 import { FRange } from '@univerjs/sheets/facade';
+import type { IDataValidationError } from './f-workbook';
 import { FDataValidation } from './f-data-validation';
+import { getValidationFormulaForWorkbook } from './f-data-validation-builder';
 
 /**
  * @ignore
@@ -28,12 +38,17 @@ import { FDataValidation } from './f-data-validation';
 export interface IFRangeSheetsDataValidationMixin {
     /**
      * Set a data validation rule to current range. if rule is null, clear data validation rule.
-     * @param {Nullable<FDataValidation>} rule data validation rule, build by `FUniver.newDataValidation`
+     *
+     * To apply or clear the same rule for multiple cells, call this method once on the full target range
+     * instead of calling it on each cell separately.
+     *
+     * @param {Nullable<FDataValidation>} rule data validation rule, built by `univerAPI.newDataValidation()`
      * @returns current range
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Create a data validation rule that requires a number between 1 and 10 for the range A1:B10
      * const fRange = fWorksheet.getRange('A1:B10');
@@ -56,7 +71,8 @@ export interface IFRangeSheetsDataValidationMixin {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Create a data validation rule that requires a number equal to 20 for the range A1:B10
      * const fRange = fWorksheet.getRange('A1:B10');
@@ -84,7 +100,8 @@ export interface IFRangeSheetsDataValidationMixin {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Create a data validation rule that requires a number equal to 20 for the range A1:B10
      * const fRange1 = fWorksheet.getRange('A1:B10');
@@ -114,7 +131,8 @@ export interface IFRangeSheetsDataValidationMixin {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Set some values in the range A1:B10
      * const fRange = fWorksheet.getRange('A1:B10');
@@ -149,11 +167,12 @@ export interface IFRangeSheetsDataValidationMixin {
     getValidatorStatus(): Promise<DataValidationStatus[][]>;
     /**
      * Get data validation errors for a specific range in current worksheet.
-     * @returns A promise that resolves to an array of validation errors in the specified range.
+     * @returns {Promise<IDataValidationError[]>} A promise that resolves to an array of validation errors in the specified range.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B10');
      * const errors = await fRange.getDataValidationErrorAsync();
      *
@@ -178,11 +197,13 @@ export class FRangeSheetsDataValidationMixin extends FRange implements IFRangeSh
             return this;
         }
 
+        const unitId = this._workbook.getUnitId();
         const params: IAddSheetDataValidationCommandParams = {
-            unitId: this._workbook.getUnitId(),
+            unitId,
             subUnitId: this._worksheet.getSheetId(),
             rule: {
                 ...rule.rule,
+                formula1: getValidationFormulaForWorkbook(rule, unitId),
                 ranges: [this._range],
             },
         };
@@ -241,7 +262,7 @@ export class FRangeSheetsDataValidationMixin extends FRange implements IFRangeSh
         const sheetName = worksheet.getName();
         const errors: IDataValidationError[] = [];
 
-        for (const range of ranges) {
+        for (const range of getRangesInWorksheet(ranges, worksheet)) {
             const promises: Promise<void>[] = [];
 
             for (let row = range.startRow; row <= range.endRow; row++) {
@@ -250,12 +271,11 @@ export class FRangeSheetsDataValidationMixin extends FRange implements IFRangeSh
                         try {
                             const status = await validatorService.validatorCell(unitId, sheetId, row, col);
 
-                            // Only collect errors (non-VALID status)
-                            if (status !== DataValidationStatus.VALID) {
+                            if (status === DataValidationStatus.INVALID) {
                                 const dataValidationModel = this._injector.get(SheetDataValidationModel);
                                 const rule = dataValidationModel.getRuleByLocation(unitId, sheetId, row, col);
                                 if (rule) {
-                                    const cellValue = worksheet.getCell(row, col)?.v || null;
+                                    const cellValue = worksheet.getCell(row, col)?.v ?? null;
                                     const error = this._createDataValidationError(
                                         sheetName,
                                         row,
@@ -300,6 +320,5 @@ export class FRangeSheetsDataValidationMixin extends FRange implements IFRangeSh
 
 FRange.extend(FRangeSheetsDataValidationMixin);
 declare module '@univerjs/sheets/facade' {
-    // eslint-disable-next-line ts/naming-convention
     interface FRange extends IFRangeSheetsDataValidationMixin { }
 }

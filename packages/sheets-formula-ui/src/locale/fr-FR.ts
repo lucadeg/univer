@@ -15,49 +15,31 @@
  */
 
 import type enUS from './en-US';
-import array from './function-list/array/fr-FR';
-import compatibility from './function-list/compatibility/fr-FR';
-import cube from './function-list/cube/fr-FR';
-import database from './function-list/database/fr-FR';
-import date from './function-list/date/fr-FR';
-import engineering from './function-list/engineering/fr-FR';
-import financial from './function-list/financial/fr-FR';
-import information from './function-list/information/fr-FR';
-import logical from './function-list/logical/fr-FR';
-import lookup from './function-list/lookup/fr-FR';
-import math from './function-list/math/fr-FR';
-import statistical from './function-list/statistical/fr-FR';
-import text from './function-list/text/fr-FR';
-import univer from './function-list/univer/fr-FR';
-import web from './function-list/web/fr-FR';
 
 const locale: typeof enUS = {
-    shortcut: {
-        'sheets-formula-ui': {
+    'sheets-formula-ui': {
+        calculation: {
+            circularTitle: 'Référence circulaire',
+            title: 'Options de calcul',
+            enable: 'Activer le calcul itératif',
+            iterations: 'Nombre maximal d’itérations (1–{0})',
+            change: 'Écart maximal',
+            workbook: 'Ces paramètres s’appliquent au classeur actuel.',
+            invalidIterations: 'Le nombre maximal d’itérations doit être un entier de 1 à {0}.',
+            invalidChange: 'L’écart maximal doit être un nombre positif et fini.',
+            cancel: 'Annuler',
+            confirm: 'OK',
+            circular: 'Cette formule contient une référence circulaire. Ouvrez les options de calcul pour activer le calcul itératif.',
+            action: 'Calcul itératif',
+        },
+
+        shortcut: {
             'quick-sum': 'Somme rapide',
         },
-    },
-    formula: {
+
         insert: {
             tooltip: 'Fonctions',
             common: 'Fonctions courantes',
-        },
-        functionList: {
-            ...financial,
-            ...date,
-            ...math,
-            ...statistical,
-            ...lookup,
-            ...database,
-            ...text,
-            ...logical,
-            ...information,
-            ...engineering,
-            ...cube,
-            ...compatibility,
-            ...web,
-            ...array,
-            ...univer,
         },
         prompt: {
             helpExample: 'EXEMPLE',
@@ -83,10 +65,10 @@ const locale: typeof enUS = {
 
         functionType: {
             financial: 'Financier',
-            date: 'Date & Heure',
-            math: 'Math & Trigo',
+            date: 'Date & heure',
+            math: 'Math & trigo',
             statistical: 'Statistique',
-            lookup: 'Recherche & Référence',
+            lookup: 'Recherche & référence',
             database: 'Base de données',
             text: 'Texte',
             logical: 'Logique',
@@ -108,9 +90,28 @@ const locale: typeof enUS = {
             allFunctions: 'Toutes les fonctions',
             syntax: 'SYNTAXE',
         },
+        mobileFunction: {
+            title: 'Insérer une fonction',
+            recommended: 'Recommandées',
+            recent: 'Récentes',
+            details: 'Détails',
+            insert: 'Insérer la fonction',
+            empty: 'Aucune fonction',
+            close: 'Fermer',
+        },
         operation: {
             copyFormulaOnly: 'Copier uniquement la formule',
             pasteFormula: 'Coller la formule',
+        },
+
+        rangeSelector: {
+            title: 'Sélectionner une plage de données',
+            removeRange: 'Supprimer la plage {0}',
+            addAnotherRange: 'Ajouter une plage',
+            buttonTooltip: 'Sélectionner une plage de données',
+            placeHolder: 'Sélectionner une plage ou entrer.',
+            confirm: 'Confirmer',
+            cancel: 'Annuler',
         },
     },
 };

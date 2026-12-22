@@ -15,8 +15,8 @@
  */
 
 import type { IGroupBaseBound, ITransformState, Nullable } from '@univerjs/core';
+import { Disposable, EventSubject } from '@univerjs/core';
 import type { IDragEvent, IMouseEvent, IPointerEvent, IWheelEvent } from './basics/i-events';
-
 import type { IObjectFullState, ITransformChangeState } from './basics/interfaces';
 import type { ITransformerConfig } from './basics/transformer-config';
 import type { IViewportInfo, Vector2 } from './basics/vector2';
@@ -24,9 +24,8 @@ import type { UniverRenderingContext } from './context';
 import type { Engine } from './engine';
 import type { Layer } from './layer';
 import type { Scene } from './scene';
-import { Disposable, EventSubject } from '@univerjs/core';
-import { getRenderTransformBaseOnParentBound } from './basics';
 import { CURSOR_TYPE, RENDER_CLASS_TYPE } from './basics/const';
+import { mapChildBoundInDrawingGroup } from './basics/group-transform';
 import { TRANSFORM_CHANGE_OBSERVABLE_TYPE } from './basics/interfaces';
 import { generateRandomKey, toPx } from './basics/tools';
 import { Transform } from './basics/transform';
@@ -48,8 +47,7 @@ export const BASE_OBJECT_ARRAY = [
 
 export enum ObjectType {
     UNKNOWN,
-    RICH_TEXT,
-    SHAPE,
+    SHAPE = 2,
     IMAGE,
     RECT,
     CIRCLE,
@@ -409,6 +407,15 @@ export abstract class BaseObject extends Disposable {
         return this._zIndex;
     }
 
+    /** Opt in only when pixels depend on invalidated render state, not animation or external callbacks. */
+    viewportCacheReusable = false;
+
+    canReuseViewportCache(): boolean {
+        return this.viewportCacheReusable;
+    }
+
+    onViewportCacheReuse(_viewportInfo: IViewportInfo): void {}
+
     makeDirty(state: boolean = true) {
         this._dirty = state;
 
@@ -422,6 +429,10 @@ export abstract class BaseObject extends Disposable {
         }
 
         return this;
+    }
+
+    isForceDirty(): boolean {
+        return this._forceDirty;
     }
 
     makeForceDirty(state: boolean = true) {
@@ -606,6 +617,26 @@ export abstract class BaseObject extends Disposable {
         };
     }
 
+    /**
+     * Returns the flip state after composing this object with every ancestor
+     * drawing group whose transform participates in rendering.
+     */
+    getEffectiveFlipState(): { flipX: boolean; flipY: boolean } {
+        let flipX = this.flipX;
+        let flipY = this.flipY;
+        let isInGroup = this.isInGroup;
+        let parent = this.getParent();
+
+        while (isInGroup && parent?.classType === RENDER_CLASS_TYPE.GROUP) {
+            flipX = flipX !== Boolean(parent.flipX);
+            flipY = flipY !== Boolean(parent.flipY);
+            isInGroup = Boolean(parent.isInGroup);
+            parent = parent.getParent();
+        }
+
+        return { flipX, flipY };
+    }
+
     getRealBound(): IGroupBaseBound {
         let { width: realWidth, height: realHeight, left: realLeft, top: realTop } = this;
         let baseBound;
@@ -614,18 +645,26 @@ export abstract class BaseObject extends Disposable {
         }
         if (baseBound) {
             const parentState = this.getParent();
+            const parentRealBound = typeof parentState.getRealBound === 'function'
+                ? parentState.getRealBound()
+                : parentState;
             const parentBound = {
-                top: parentState.top || 0,
-                left: parentState.left,
-                width: parentState.width || 0,
-                height: parentState.height || 0,
+                top: parentRealBound.top || 0,
+                left: parentRealBound.left,
+                width: parentRealBound.width || 0,
+                height: parentRealBound.height || 0,
             };
-            const realBound = getRenderTransformBaseOnParentBound(baseBound, parentBound, { width: realWidth, height: realHeight, left: realLeft, top: realTop });
+            const mappedBound = mapChildBoundInDrawingGroup(
+                baseBound,
+                parentBound,
+                { width: realWidth, height: realHeight, left: realLeft, top: realTop },
+                this.angle
+            );
 
-            realWidth = realBound.width;
-            realHeight = realBound.height;
-            realLeft = realBound.left - parentBound.left - parentBound.width / 2;
-            realTop = realBound.top - parentBound.top - parentBound.height / 2;
+            realWidth = mappedBound.width;
+            realHeight = mappedBound.height;
+            realLeft = mappedBound.left - parentBound.left - parentBound.width / 2;
+            realTop = mappedBound.top - parentBound.top - parentBound.height / 2;
 
             // const isParentFlipX = this.parent?.flipX;
             // const isParentFlipY = this.parent?.flipY;

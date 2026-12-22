@@ -16,13 +16,11 @@
 
 import type { DocumentDataModel, IAccessor, ICommand, IMutationInfo, IParagraphStyle } from '@univerjs/core';
 import type { IRichTextEditingMutationParams } from '@univerjs/docs';
-import { BuildTextUtils, CommandType, ICommandService, IUniverInstanceService, JSONX, MemoryCursor, TextX, TextXActionType, UniverInstanceType, UpdateDocsAttributeType } from '@univerjs/core';
-import { DocSelectionManagerService, RichTextEditingMutation } from '@univerjs/docs';
-import { getRichTextEditPath } from '../util';
+import { BuildTextUtils, CommandType, getDocumentParagraphStyleForUpdate, getRichTextEditPath, ICommandService, IUniverInstanceService, JSONX, MemoryCursor, TextX, TextXActionType, UniverInstanceType, UpdateDocsAttributeType } from '@univerjs/core';
+import { DocHistoryAction, DocSelectionManagerService, RichTextEditingMutation } from '@univerjs/docs';
 
 export interface IDocParagraphSettingCommandParams {
-    paragraph: Partial<Pick<IParagraphStyle, 'hanging' | 'horizontalAlign' | 'spaceBelow' | 'spaceAbove' | 'indentEnd' | 'indentStart' | 'lineSpacing' | 'indentFirstLine' | 'snapToGrid' | 'spacingRule'>>;
-    sections?: Record<string, any>;
+    paragraph?: Partial<Pick<IParagraphStyle, 'hanging' | 'horizontalAlign' | 'spaceBelow' | 'spaceAbove' | 'indentEnd' | 'indentStart' | 'lineSpacing' | 'indentFirstLine' | 'snapToGrid' | 'spacingRule' | 'wordWrap'>>;
 };
 export const DocParagraphSettingCommand: ICommand<IDocParagraphSettingCommandParams> = {
     id: 'doc-paragraph-setting.command',
@@ -33,7 +31,7 @@ export const DocParagraphSettingCommand: ICommand<IDocParagraphSettingCommandPar
         const univerInstanceService = accessor.get(IUniverInstanceService);
         const commandService = accessor.get(ICommandService);
 
-        const docDataModel = univerInstanceService.getCurrentUnitForType<DocumentDataModel>(UniverInstanceType.UNIVER_DOC);
+        const docDataModel = univerInstanceService.getCurrentUnitOfType<DocumentDataModel>(UniverInstanceType.UNIVER_DOC);
         const docRanges = docSelectionManagerService.getDocRanges();
 
         if (!docDataModel || docRanges.length === 0 || !config) {
@@ -45,19 +43,24 @@ export const DocParagraphSettingCommand: ICommand<IDocParagraphSettingCommandPar
         const unitId = docDataModel.getUnitId();
 
         const segment = docDataModel.getSelfOrHeaderFooterModel(segmentId);
-        const allParagraphs = segment.getBody()?.paragraphs ?? [];
-        const dataStream = segment.getBody()?.dataStream ?? '';
+        const segmentBody = segment?.getBody();
+        const allParagraphs = segmentBody?.paragraphs ?? [];
+        const dataStream = segmentBody?.dataStream ?? '';
         const paragraphs = BuildTextUtils.range.getParagraphsInRanges(docRanges, allParagraphs, dataStream) ?? [];
 
         const doMutation: IMutationInfo<IRichTextEditingMutationParams> = {
             id: RichTextEditingMutation.id,
             params: {
                 unitId,
+                historyAction: DocHistoryAction.FormatParagraph,
                 actions: [],
                 textRanges: docRanges,
             },
         };
 
+        if (!config.paragraph || Object.keys(config.paragraph).length === 0) {
+            return false;
+        }
         const memoryCursor = new MemoryCursor();
         memoryCursor.reset();
 
@@ -70,23 +73,16 @@ export const DocParagraphSettingCommand: ICommand<IDocParagraphSettingCommandPar
                 t: TextXActionType.RETAIN,
                 len: startIndex - memoryCursor.cursor,
             });
-            // See: univer/packages/engine-render/src/components/docs/block/paragraph/layout-ruler.ts line:802 comments.
-            const paragraphStyle: IParagraphStyle = {
-                ...paragraph.paragraphStyle,
-                ...config.paragraph,
-            };
             textX.push({
                 t: TextXActionType.RETAIN,
                 len: 1,
                 body: {
                     dataStream: '',
-                    paragraphs: [
-                        {
-                            ...paragraph,
-                            paragraphStyle,
-                            startIndex: 0,
-                        },
-                    ],
+                    paragraphs: [{
+                        ...paragraph,
+                        paragraphStyle: getDocumentParagraphStyleForUpdate(docDataModel.getSnapshot(), paragraph, config.paragraph),
+                        startIndex: 0,
+                    }],
                 },
                 coverType: UpdateDocsAttributeType.REPLACE,
             });

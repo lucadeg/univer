@@ -24,7 +24,9 @@ export const UNIT_NAME_REGEX = '\\[([^\\[\\]\\/?:"<>|*\\\\]+)\\]'; // '[Book-1.x
 
 export const UNIT_NAME_REGEX_PRECOMPILING = new RegExp(UNIT_NAME_REGEX);
 
-export const SHEET_NAME_REGEX = '((?![\\[\\]\\/?*\\\\]).)*!';
+const QUOTED_SHEET_NAME = String.raw`(?:[^'\[\]/?*\\\r\n]|'')*`;
+const UNQUOTED_SHEET_NAME = String.raw`[^'!,\[\]/?*\\\r\n]*`;
+export const SHEET_NAME_REGEX = `(?:'${QUOTED_SHEET_NAME}'|${UNQUOTED_SHEET_NAME})!`;
 
 export const ABSOLUTE_SYMBOL = '$';
 
@@ -34,7 +36,10 @@ export const RANGE_SYMBOL = '\\s*?:\\s*?';
 const COLUMN_REGEX = '[A-Za-z]+';
 const ROW_REGEX = '[1-9][0-9]*';
 
-export const UNIT_NAME_SHEET_NAME_REGEX = `'?(${UNIT_NAME_REGEX})?(${SHEET_NAME_REGEX})?'?`;
+// Excel quotes the path, workbook and sheet together. Also accept [workbook]'sheet'! from stored Univer references.
+const WORKBOOK_PATH = String.raw`(?:[^'\[]|'')*[\\/]`;
+const EXTERNAL_SHEET = `'(?:${WORKBOOK_PATH})?${UNIT_NAME_REGEX}${QUOTED_SHEET_NAME}'!`;
+export const UNIT_NAME_SHEET_NAME_REGEX = `(?:${EXTERNAL_SHEET}|(?:${UNIT_NAME_REGEX})?${SHEET_NAME_REGEX}|${UNIT_NAME_REGEX})?`;
 
 export const SIMPLE_SINGLE_RANGE_REGEX = `\\${ABSOLUTE_SYMBOL}?${COLUMN_REGEX}\\${ABSOLUTE_SYMBOL}?${ROW_REGEX}`;
 
@@ -62,21 +67,28 @@ export const REFERENCE_REGEX_SINGLE_COLUMN = `^${UNIT_NAME_SHEET_NAME_REGEX}\\s*
 
 export const REFERENCE_REGEX_SINGLE_COLUMN_PRECOMPILING = new RegExp(REFERENCE_REGEX_SINGLE_COLUMN);
 
-const TABLE_NAME_REGEX = '((?![~!@#$%^&*()_+<>?:,./;’，。、‘：“《》？~！@#￥%……（）【】\\[\\]\\/\\\\]).)+';
+const TABLE_NAME_REGEX = '((?![~!@#$%^&*()+<>?:,./;’，。、‘：“《》？~！@#￥%……（）【】\\[\\]\\/\\\\]).)+';
 
 const TABLE_TITLE_REGEX = '\\[#.+\\]\\s*?,\\s*?';
 
-const TABLE_CONTENT_REGEX = '\\[((?<!#).)*\\]';
+const TABLE_CONTENT_REGEX = '\\[[^#]*#?\\]';
 
 const TABLE_MULTIPLE_COLUMN_REGEX = `${TABLE_CONTENT_REGEX}${RANGE_SYMBOL}${TABLE_CONTENT_REGEX}`;
 
-export const REFERENCE_TABLE_ALL_COLUMN_REGEX = `^(${UNIT_NAME_REGEX})?${TABLE_NAME_REGEX}$`;
+// Display formulas use Book!Table[Column], OOXML formulas use [n]!Table[Column],
+// and the legacy runtime-id form [unitId]Table[Column] remains accepted.
+// Univer display names are not Excel file names: characters such as `|` are valid,
+// and `]` is escaped as `]]` by the Formula reference builder.
+const TABLE_BRACKETED_UNIT_QUALIFIER_REGEX = '\\[(?:[^\\]]|\\]\\])+\\]';
+const TABLE_UNIT_QUALIFIER_REGEX = `(?:(?:${TABLE_BRACKETED_UNIT_QUALIFIER_REGEX}|'(?:[^']|'')+'|[^\\s!\\[\\]]+)!)?(?:${TABLE_BRACKETED_UNIT_QUALIFIER_REGEX})?`;
 
-export const REFERENCE_TABLE_SINGLE_COLUMN_REGEX = `^(${UNIT_NAME_REGEX})?${TABLE_NAME_REGEX}(${TABLE_CONTENT_REGEX}|\\[${TABLE_TITLE_REGEX}${TABLE_CONTENT_REGEX}\\])+$`; // =Table1[Column1] | =Table1[[#Title],[Column1]]
+export const REFERENCE_TABLE_ALL_COLUMN_REGEX = `^${TABLE_UNIT_QUALIFIER_REGEX}${TABLE_NAME_REGEX}$`;
 
-export const REFERENCE_TABLE_MULTIPLE_COLUMN_REGEX = `^(${UNIT_NAME_REGEX})?${TABLE_NAME_REGEX}(\\[${TABLE_MULTIPLE_COLUMN_REGEX}\\])?$|^${TABLE_NAME_REGEX}(\\[${TABLE_TITLE_REGEX}${TABLE_MULTIPLE_COLUMN_REGEX}\\])?$`; // =Table1[[#Title],[Column1]:[Column2]] | =Table1[[Column1]:[Column2]]
+export const REFERENCE_TABLE_SINGLE_COLUMN_REGEX = `^${TABLE_UNIT_QUALIFIER_REGEX}${TABLE_NAME_REGEX}(${TABLE_CONTENT_REGEX}|\\[${TABLE_TITLE_REGEX}${TABLE_CONTENT_REGEX}\\])+$`; // =Table1[Column1] | =Table1[[#Title],[Column1]]
 
-export const REFERENCE_TABLE_TITLE_ONLY_ANY_HASH_REGEX = `^(${UNIT_NAME_REGEX})?${TABLE_NAME_REGEX}\\[\\s*#([^\\]]+)\\s*\\]$`; // =Table1[#All] | =Table1[#Data] | =Table1[#Headers] | =Table1[#Totals] | =Table1[#This Row]
+export const REFERENCE_TABLE_MULTIPLE_COLUMN_REGEX = `^${TABLE_UNIT_QUALIFIER_REGEX}${TABLE_NAME_REGEX}(\\[${TABLE_MULTIPLE_COLUMN_REGEX}\\])?$|^${TABLE_UNIT_QUALIFIER_REGEX}${TABLE_NAME_REGEX}(\\[${TABLE_TITLE_REGEX}${TABLE_MULTIPLE_COLUMN_REGEX}\\])?$`; // =Table1[[#Title],[Column1]:[Column2]] | =Table1[[Column1]:[Column2]]
+
+export const REFERENCE_TABLE_TITLE_ONLY_ANY_HASH_REGEX = `^${TABLE_UNIT_QUALIFIER_REGEX}${TABLE_NAME_REGEX}\\[\\s*#([^\\]]+)\\s*\\]$`; // =Table1[#All] | =Table1[#Data] | =Table1[#Headers] | =Table1[#Totals] | =Table1[#This Row]
 
 export const REFERENCE_TABLE_ALL_COLUMN_REGEX_PRECOMPILING = new RegExp(REFERENCE_TABLE_ALL_COLUMN_REGEX);
 
@@ -122,11 +134,6 @@ export function regexTestSingleRow(token: string): boolean {
 export function regexTestSingleColumn(token: string): boolean {
     REFERENCE_REGEX_SINGLE_COLUMN_PRECOMPILING.lastIndex = 0;
     return REFERENCE_REGEX_SINGLE_COLUMN_PRECOMPILING.test(token);
-}
-
-export function regexTestSuperTableColumn(token: string): boolean {
-    SUPER_TABLE_COLUMN_REGEX_PRECOMPILING.lastIndex = 0;
-    return SUPER_TABLE_COLUMN_REGEX_PRECOMPILING.test(token);
 }
 
 export function regexTestReferenceTableAllColumn(token: string): boolean {

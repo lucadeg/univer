@@ -16,82 +16,26 @@
 
 import type { IRenderContext, IRenderModule, Spreadsheet } from '@univerjs/engine-render';
 import type { MenuConfig } from '@univerjs/ui';
-import type { IUniverSheetsUIConfig } from '../../config/config';
-import { Disposable, IConfigService, Inject, Injector, IPermissionService } from '@univerjs/core';
+import { Disposable, IConfigService, Inject, IPermissionService, ThemeService } from '@univerjs/core';
 import { IRenderManagerService } from '@univerjs/engine-render';
-import { CheckMarkIcon, DeleteIcon, LockIcon, ProtectIcon, WriteIcon } from '@univerjs/icons';
 import { RangeProtectionRuleModel, WorksheetProtectionRuleModel } from '@univerjs/sheets';
-import { ComponentManager } from '@univerjs/ui';
-import { merge, throttleTime } from 'rxjs';
+import { merge, skip, throttleTime } from 'rxjs';
+import type { IUniverSheetsUIConfig } from '../../config/config';
 import { convertToShadowStrategy, SHEETS_UI_PLUGIN_CONFIG_KEY } from '../../config/config';
-import {
-    permissionCheckIconKey,
-    permissionDeleteIconKey,
-    permissionEditIconKey,
-    permissionLockIconKey,
-    permissionMenuIconKey,
-    UNIVER_SHEET_PERMISSION_DIALOG,
-    UNIVER_SHEET_PERMISSION_PANEL,
-    UNIVER_SHEET_PERMISSION_USER_DIALOG,
-    UNIVER_SHEET_PERMISSION_USER_PART,
-} from '../../consts/permission';
 import { SheetSkeletonManagerService } from '../../services/sheet-skeleton-manager.service';
-import { SheetPermissionDialog, SheetPermissionPanel, SheetPermissionUserDialog } from '../../views/permission';
-import { AlertDialog } from '../../views/permission/error-msg-dialog';
-import { UNIVER_SHEET_PERMISSION_ALERT_DIALOG } from '../../views/permission/error-msg-dialog/interface';
-import { RANGE_PROTECTION_CAN_NOT_VIEW_RENDER_EXTENSION_KEY, RANGE_PROTECTION_CAN_VIEW_RENDER_EXTENSION_KEY, RangeProtectionCanNotViewRenderExtension, RangeProtectionCanViewRenderExtension } from '../../views/permission/extensions/range-protection.render';
-import { worksheetProtectionKey, WorksheetProtectionRenderExtension } from '../../views/permission/extensions/worksheet-permission.render';
+import {
+    RANGE_PROTECTION_CAN_NOT_VIEW_RENDER_EXTENSION_KEY,
+    RANGE_PROTECTION_CAN_VIEW_RENDER_EXTENSION_KEY,
+    RangeProtectionCanNotViewRenderExtension,
+    RangeProtectionCanViewRenderExtension,
+} from '../../views/permission/extensions/range-protection.render';
+import {
+    worksheetProtectionKey,
+    WorksheetProtectionRenderExtension,
+} from '../../views/permission/extensions/worksheet-permission.render';
 
 export interface IUniverSheetsPermissionMenuConfig {
     menu: MenuConfig;
-}
-
-export class SheetPermissionRenderManagerController extends Disposable {
-    constructor(
-        @Inject(Injector) private _injector: Injector,
-        @Inject(ComponentManager) private _componentManager: ComponentManager
-    ) {
-        super();
-        this._init();
-    }
-
-    private _init(): void {
-        this._initComponents();
-        this._initUiPartComponents();
-    }
-
-    private _initComponents(): void {
-        ([
-            [permissionMenuIconKey, ProtectIcon],
-            [permissionDeleteIconKey, DeleteIcon],
-            [permissionEditIconKey, WriteIcon],
-            [permissionCheckIconKey, CheckMarkIcon],
-            [permissionLockIconKey, LockIcon],
-            [UNIVER_SHEET_PERMISSION_PANEL, SheetPermissionPanel],
-            [UNIVER_SHEET_PERMISSION_USER_DIALOG, SheetPermissionUserDialog],
-            [UNIVER_SHEET_PERMISSION_DIALOG, SheetPermissionDialog],
-            [UNIVER_SHEET_PERMISSION_ALERT_DIALOG, AlertDialog],
-        ] as const).forEach(([key, comp]) => {
-            this.disposeWithMe(this._componentManager.register(
-                key,
-                comp
-            ));
-        });
-    }
-
-    private _initUiPartComponents(): void {
-        const configService = this._injector.get(IConfigService);
-        const config = configService.getConfig<IUniverSheetsUIConfig>(SHEETS_UI_PLUGIN_CONFIG_KEY);
-
-        if (config?.protectedRangeUserSelector) {
-            const { component, framework } = config.protectedRangeUserSelector;
-            this.disposeWithMe(
-                this._componentManager.register(UNIVER_SHEET_PERMISSION_USER_PART, component, {
-                    framework,
-                })
-            );
-        }
-    }
 }
 
 export class SheetPermissionRenderController extends Disposable implements IRenderModule {
@@ -103,7 +47,8 @@ export class SheetPermissionRenderController extends Disposable implements IRend
         @Inject(RangeProtectionRuleModel) private _rangeProtectionRuleModel: RangeProtectionRuleModel,
         @Inject(SheetSkeletonManagerService) private _sheetSkeletonManagerService: SheetSkeletonManagerService,
         @IPermissionService private _permissionService: IPermissionService,
-        @IConfigService private _configService: IConfigService
+        @IConfigService private _configService: IConfigService,
+        @Inject(ThemeService) private readonly _themeService: ThemeService
     ) {
         super();
 
@@ -113,8 +58,8 @@ export class SheetPermissionRenderController extends Disposable implements IRend
         const shadowStrategy = convertToShadowStrategy(config?.protectedRangeShadow);
 
         // Create render extensions with the shadow strategy
-        this._rangeProtectionCanViewRenderExtension = new RangeProtectionCanViewRenderExtension(shadowStrategy);
-        this._rangeProtectionCanNotViewRenderExtension = new RangeProtectionCanNotViewRenderExtension(shadowStrategy);
+        this._rangeProtectionCanViewRenderExtension = new RangeProtectionCanViewRenderExtension(this._themeService, shadowStrategy);
+        this._rangeProtectionCanNotViewRenderExtension = new RangeProtectionCanNotViewRenderExtension(this._themeService, shadowStrategy);
 
         this._initSkeleton();
         this._initRender();
@@ -150,7 +95,8 @@ export class SheetPermissionRenderController extends Disposable implements IRend
         this.disposeWithMe(merge(
             this._permissionService.permissionPointUpdate$.pipe(throttleTime(300, undefined, { trailing: true })),
             this._rangeProtectionRuleModel.rangeRuleInitStateChange$,
-            this._rangeProtectionRuleModel.ruleChange$
+            this._rangeProtectionRuleModel.ruleChange$,
+            this._themeService.darkMode$.pipe(skip(1))
         ).pipe().subscribe(markDirtySkeleton));
     }
 }
@@ -163,7 +109,8 @@ export class WorksheetProtectionRenderController extends Disposable implements I
         @Inject(IRenderManagerService) private _renderManagerService: IRenderManagerService,
         @Inject(SheetSkeletonManagerService) private _sheetSkeletonManagerService: SheetSkeletonManagerService,
         @Inject(WorksheetProtectionRuleModel) private _worksheetProtectionRuleModel: WorksheetProtectionRuleModel,
-        @Inject(IConfigService) private _configService: IConfigService
+        @Inject(IConfigService) private _configService: IConfigService,
+        @Inject(ThemeService) private readonly _themeService: ThemeService
     ) {
         super();
 
@@ -173,7 +120,7 @@ export class WorksheetProtectionRenderController extends Disposable implements I
         const shadowStrategy = convertToShadowStrategy(config?.protectedRangeShadow);
 
         // Create render extension with the shadow strategy
-        this._worksheetProtectionRenderExtension = new WorksheetProtectionRenderExtension(shadowStrategy);
+        this._worksheetProtectionRenderExtension = new WorksheetProtectionRenderExtension(this._themeService, shadowStrategy);
 
         this._initSkeleton();
         if (shadowStrategy === 'none') {
@@ -185,7 +132,7 @@ export class WorksheetProtectionRenderController extends Disposable implements I
 
     private _initRender() {
         const renderId = this._context.unitId;
-        const render = renderId && this._renderManagerService.getRenderById(renderId);
+        const render = renderId && this._renderManagerService.getRenderUnitById(renderId);
         const spreadsheetRender = render && render.mainComponent as Spreadsheet;
         if (spreadsheetRender) {
             if (!spreadsheetRender.getExtensionByKey(worksheetProtectionKey)) {
@@ -201,7 +148,8 @@ export class WorksheetProtectionRenderController extends Disposable implements I
         };
 
         this.disposeWithMe(merge(
-            this._worksheetProtectionRuleModel.worksheetRuleInitStateChange$
+            this._worksheetProtectionRuleModel.worksheetRuleInitStateChange$,
+            this._themeService.darkMode$.pipe(skip(1))
         ).pipe().subscribe(markDirtySkeleton));
     }
 }

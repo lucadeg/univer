@@ -17,11 +17,25 @@
 import type enUS from './en-US';
 
 const locale: typeof enUS = {
-    'sheets-table': {
+    'sheets-table-ui': {
+        defaultStyleNumber: 'سبک پیش‌فرض {0}',
+        customStyleNumber: 'سبک سفارشی {0}',
+        removeCustomStyle: 'حذف سبک سفارشی {0}',
+        calculatedColumn: 'ستون محاسباتی',
+        columnFormula: 'فرمول',
+        columnFormulaHint: 'بلافاصله {0} سلول داده را بدون سربرگ و جمع جایگزین می‌کند. توقف، سلول‌های موجود را حفظ می‌کند. قابل واگرد است.',
+        applyColumnFormula: 'اعمال به کل ستون',
+        stopColumnFormula: 'توقف پرکردن خودکار',
+        columnFormulaApplied: 'تنظیم ستون اعمال شد',
+        settings: 'تنظیمات جدول',
+        showFilterButtons: 'نمایش دکمه‌های فیلتر',
+        columnFilterButtons: 'دکمه‌های فیلتر ستون‌ها',
+        filterButtonsHint: 'پنهان کردن دکمه‌ها معیارهای فیلتر موجود را حفظ می‌کند.',
+        settingsError: 'ذخیره نشد. ممکن است جدول تغییر کرده باشد. تنظیمات را دوباره باز کنید.',
         title: 'جدول',
         selectRange: 'انتخاب محدوده جدول',
         rename: 'تغییر نام جدول',
-        renamePlaceholder: 'Enter table name',
+        renamePlaceholder: 'نام جدول را وارد کنید',
         updateRange: 'به‌روزرسانی محدوده جدول',
         tableRangeWithMergeError: 'محدوده جدول نمی‌تواند با سلول‌های ادغام‌شده همپوشانی داشته باشد',
         tableRangeWithOtherTableError: 'محدوده جدول نمی‌تواند با جداول دیگر همپوشانی داشته باشد',
@@ -39,13 +53,16 @@ const locale: typeof enUS = {
         footer: 'پاورقی',
         firstLine: 'خط اول',
         secondLine: 'خط دوم',
-        columnPrefix: 'ستون',
-        tablePrefix: 'جدول',
-        tableNameError: 'لا يمكن أن يحتوي اسم الجدول على مسافات، ولا يمكن أن يبدأ برقم، ولا يمكن أن يتكرر مع أسماء الجداول الموجودة',
+        tableNameError: 'نام جدول نمی‌تواند شامل فاصله باشد، نمی‌تواند با عدد شروع شود و نمی‌تواند با نام جدول‌های موجود تکراری باشد',
         columnMenu: {
-            'insert-left': 'Insert 1 table column left',
-            'insert-right': 'Insert 1 table column right',
-            delete: 'Delete table column',
+            'insert-left': 'درج ۱ ستون جدول در سمت چپ',
+            'insert-right': 'درج ۱ ستون جدول در سمت راست',
+            delete: 'حذف ستون جدول',
+        },
+
+        sort: {
+            'sort-asc': 'صعودی',
+            'sort-desc': 'نزولی',
         },
 
         insert: {
@@ -139,12 +156,20 @@ const locale: typeof enUS = {
             },
         },
         filter: {
+            title: 'فیلتر',
             'by-values': 'بر اساس مقادیر',
+            'by-colors': 'بر اساس رنگ‌ها',
             'by-conditions': 'بر اساس شرایط',
+            back: 'بازگشت',
+            resize: 'تغییر اندازه',
+            'filter-by-cell-fill-color': 'رنگ پس‌زمینه سلول',
+            'filter-by-cell-text-color': 'رنگ متن سلول',
+            'filter-by-color-none': 'این ستون فقط یک رنگ دارد',
             'clear-filter': 'پاک کردن فیلتر',
             cancel: 'انصراف',
             confirm: 'تایید',
             'search-placeholder': 'برای جداسازی کلیدواژه‌ها از فاصله استفاده کنید',
+            'input-values-placeholder': 'ورود مقادیر',
             'select-all': 'انتخاب همه',
         },
     },

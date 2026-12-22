@@ -18,17 +18,20 @@ import type { DocumentDataModel, ICommandInfo, IDocumentBody, IDocumentStyle, ID
 import type { IRichTextEditingMutationParams } from '@univerjs/docs';
 import type { DocumentViewModel } from '@univerjs/engine-render';
 import type { IMoveRangeMutationParams, ISetRangeValuesMutationParams } from '@univerjs/sheets';
-import type { ICellEditorState } from '../../services/editor-bridge.service';
 import {
     BooleanNumber,
+    createParagraphId,
     Disposable,
     DOCS_FORMULA_BAR_EDITOR_UNIT_ID_KEY,
     DOCS_NORMAL_EDITOR_UNIT_ID_KEY,
     DocumentFlavor,
+    FOCUSING_FX_BAR_EDITOR,
     HorizontalAlign,
     ICommandService,
+    IContextService,
     Inject,
     IUniverInstanceService,
+    ThemeService,
     Tools,
     UniverInstanceType,
     VerticalAlign,
@@ -36,8 +39,10 @@ import {
 } from '@univerjs/core';
 import { DocSkeletonManagerService, RichTextEditingMutation } from '@univerjs/docs';
 import { ReplaceSnapshotCommand } from '@univerjs/docs-ui';
-import { DeviceInputEventType, IRenderManagerService } from '@univerjs/engine-render';
+import { IRenderManagerService } from '@univerjs/engine-render';
 import { MoveRangeMutation, RangeProtectionRuleModel, SetRangeValuesMutation, WorksheetProtectionRuleModel } from '@univerjs/sheets';
+import { skip } from 'rxjs';
+import type { ICellEditorState } from '../../services/editor-bridge.service';
 import { IEditorBridgeService } from '../../services/editor-bridge.service';
 import { IFormulaEditorManagerService } from '../../services/editor/formula-editor-manager.service';
 import { FormulaEditorController } from './formula-editor.controller';
@@ -64,6 +69,12 @@ const formulaEditorStyle: IDocumentStyle = {
 };
 
 /**
+ * Cell properties an editor works on. `s` (cell style) is rendered by the editor but never owned by it,
+ * so a style-only write must not invalidate an open draft.
+ */
+const CELL_CONTENT_KEYS = new Set(['v', 't', 'f', 'si', 'p']);
+
+/**
  * sync data between cell editor and formula editor
  */
 export class EditorDataSyncController extends Disposable {
@@ -75,7 +86,9 @@ export class EditorDataSyncController extends Disposable {
         @Inject(RangeProtectionRuleModel) private readonly _rangeProtectionRuleModel: RangeProtectionRuleModel,
         @Inject(WorksheetProtectionRuleModel) private readonly _worksheetProtectionRuleModel: WorksheetProtectionRuleModel,
         @Inject(FormulaEditorController) private readonly _formulaEditorController: FormulaEditorController,
-        @IFormulaEditorManagerService private readonly _formulaEditorManagerService: IFormulaEditorManagerService
+        @IFormulaEditorManagerService private readonly _formulaEditorManagerService: IFormulaEditorManagerService,
+        @IContextService private readonly _contextService: IContextService,
+        @Inject(ThemeService) private readonly _themeService: ThemeService
     ) {
         super();
 
@@ -85,10 +98,12 @@ export class EditorDataSyncController extends Disposable {
     private _initialize() {
         this._syncFormulaEditorContent();
         this._commandExecutedListener();
+        this._syncFormulaRefRenderStyleOnFocusChange();
+        this._syncFormulaBarTextColorOnThemeChange();
     }
 
     private _getEditorViewModel(unitId: string): Nullable<DocumentViewModel> {
-        return this._renderManagerService.getRenderById(unitId)?.with(DocSkeletonManagerService).getViewModel();
+        return this._renderManagerService.getRenderUnitById(unitId)?.with(DocSkeletonManagerService).getViewModel();
     }
 
     // Sync cell content to formula editor bar when sheet selection changed.
@@ -113,16 +128,18 @@ export class EditorDataSyncController extends Disposable {
         let body = Tools.deepClone(param.documentLayoutObject.documentModel?.getBody());
         const drawings = Tools.deepClone(param.documentLayoutObject.documentModel?.drawings);
         const drawingsOrder = Tools.deepClone(param.documentLayoutObject.documentModel?.getDrawingsOrder());
+        const { visible } = this._editorBridgeService.isVisible();
 
         if (
             !body ||
-            (param.isInArrayFormulaRange === true && this._editorBridgeService.isVisible().eventType === DeviceInputEventType.Dblclick)
+            (param.isInArrayFormulaRange === true && visible)
         ) {
             body = {
                 dataStream: '\r\n',
                 paragraphs: [
                     {
                         startIndex: 0,
+                        paragraphId: createParagraphId(new Set()),
                     },
                 ],
                 textRuns: [],
@@ -170,35 +187,83 @@ export class EditorDataSyncController extends Disposable {
 
                 const editCellState = this._editorBridgeService.getEditLocation();
 
-                if (editCellState == null) {
+                if (editCellState == null || !this._shouldRefreshCurrentEditCell(command, editCellState)) {
                     return;
                 }
 
-                const { row, column } = editCellState;
+                /**
+                 * While the cell editor is open its document holds an uncommitted draft, so an external update
+                 * must not rebuild it. When such an update replaces the edited cell's content, the draft no
+                 * longer describes the cell and is committed when editing ends.
+                 */
+                if (this._editorBridgeService.isVisible().visible) {
+                    if (this._writesCellContent(command, editCellState)) {
+                        this._editorBridgeService.changeEditorDirty(true);
+                    }
 
-                if (this._shouldRefreshCurrentEditCell(command, row, column)) {
-                    /**
-                     * Refresh the current edit-cell snapshot so both the hidden cell editor and
-                     * the formula bar stay aligned with external cell mutations.
-                     */
-                    this._editorBridgeService.refreshEditCellState();
+                    return;
                 }
+
+                /**
+                 * Refresh the current edit-cell snapshot so both the hidden cell editor and
+                 * the formula bar stay aligned with external cell mutations.
+                 */
+                this._editorBridgeService.refreshEditCellState();
             })
         );
     }
 
-    private _shouldRefreshCurrentEditCell(command: ICommandInfo, row: number, column: number): boolean {
+    private _shouldRefreshCurrentEditCell(command: ICommandInfo, editCell: ICellEditorState): boolean {
+        const { row, column } = editCell;
+
         if (command.id === SetRangeValuesMutation.id && command.params) {
             const params = command.params as ISetRangeValuesMutationParams;
-            return this._hasMatrixCell(params.cellValue, row, column);
+            return this._isEditedUnit(editCell, params.unitId, params.subUnitId)
+                && this._hasMatrixCell(params.cellValue, row, column);
         }
 
         if (command.id === MoveRangeMutation.id && command.params) {
             const params = command.params as IMoveRangeMutationParams;
-            return this._hasMatrixCell(params.from.value, row, column) || this._hasMatrixCell(params.to.value, row, column);
+            return (this._isEditedUnit(editCell, params.unitId, params.from.subUnitId)
+                    && this._hasMatrixCell(params.from.value, row, column))
+                || (this._isEditedUnit(editCell, params.unitId, params.to.subUnitId)
+                    && this._hasMatrixCell(params.to.value, row, column));
         }
 
         return false;
+    }
+
+    /**
+     * Whether a matched mutation replaces the edited cell's content. Moving cells into or out of the edited
+     * cell does; a style-only write does not, because the editor does not own the cell style it renders with.
+     */
+    private _writesCellContent(command: ICommandInfo, editCell: ICellEditorState): boolean {
+        // MoveRange only reaches this point when it writes or clears the edited cell's coordinates.
+        if (command.id === MoveRangeMutation.id) {
+            return true;
+        }
+
+        if (command.id !== SetRangeValuesMutation.id || !command.params) {
+            return false;
+        }
+
+        const params = command.params as ISetRangeValuesMutationParams;
+        const cell = params.cellValue?.[editCell.row]?.[editCell.column];
+
+        // Clearing the cell changes its content just like writing a value does.
+        if (cell == null) {
+            return true;
+        }
+
+        return Object.keys(cell).some((key) => CELL_CONTENT_KEYS.has(key));
+    }
+
+    /**
+     * A row/column pair is only meaningful inside the workbook and worksheet it belongs to, so a mutation
+     * on another sheet or another workbook must not be treated as an update of the edit cell.
+     */
+    private _isEditedUnit(editCell: ICellEditorState, unitId: string, subUnitId: string): boolean {
+        return editCell.unitId === unitId && editCell.sheetId === subUnitId;
     }
 
     private _hasMatrixCell(
@@ -216,7 +281,7 @@ export class EditorDataSyncController extends Disposable {
         parmas: IRichTextEditingMutationParams
     ) {
         const INCLUDE_LIST = [DOCS_NORMAL_EDITOR_UNIT_ID_KEY, DOCS_FORMULA_BAR_EDITOR_UNIT_ID_KEY];
-        const currentRender = this._renderManagerService.getRenderById(unitId);
+        const currentRender = this._renderManagerService.getRenderUnitById(unitId);
         if (currentRender == null) {
             return;
         }
@@ -237,6 +302,7 @@ export class EditorDataSyncController extends Disposable {
             syncer: parmas.unitId,
         });
 
+        this._checkAndSetRenderStyleConfig(docDataModel);
         docViewModel.reset(docDataModel);
 
         skeleton.calculate();
@@ -259,7 +325,7 @@ export class EditorDataSyncController extends Disposable {
         }
         const INCLUDE_LIST = [DOCS_NORMAL_EDITOR_UNIT_ID_KEY, DOCS_FORMULA_BAR_EDITOR_UNIT_ID_KEY];
 
-        const skeleton = this._renderManagerService.getRenderById(unitId)?.with(DocSkeletonManagerService).getSkeleton();
+        const skeleton = this._renderManagerService.getRenderUnitById(unitId)?.with(DocSkeletonManagerService).getSkeleton();
         const docDataModel = this._univerInstanceService.getUnit<DocumentDataModel>(unitId, UniverInstanceType.UNIVER_DOC);
         const docViewModel = this._getEditorViewModel(unitId);
 
@@ -267,13 +333,16 @@ export class EditorDataSyncController extends Disposable {
             return;
         }
 
-        docDataModel.getSnapshot().body = body;
-        docDataModel.getSnapshot().drawings = drawings ?? {};
-        docDataModel.getSnapshot().drawingsOrder = drawingsOrder ?? [];
+        docDataModel.reset({
+            ...docDataModel.getSnapshot(),
+            body,
+            drawings: drawings ?? {},
+            drawingsOrder: drawingsOrder ?? [],
+        });
 
         this._checkAndSetRenderStyleConfig(docDataModel);
         docViewModel.reset(docDataModel);
-        const currentRender = this._renderManagerService.getRenderById(unitId);
+        const currentRender = this._renderManagerService.getRenderUnitById(unitId);
         if (currentRender == null) {
             return;
         }
@@ -289,34 +358,97 @@ export class EditorDataSyncController extends Disposable {
         }
     }
 
-    private _checkAndSetRenderStyleConfig(documentDataModel: DocumentDataModel) {
-        const snapshot = documentDataModel.getSnapshot();
-        const { body } = snapshot;
+    private _syncFormulaRefRenderStyleOnFocusChange() {
+        this.disposeWithMe(this._contextService.subscribeContextValue$(FOCUSING_FX_BAR_EDITOR).subscribe(() => {
+            this._refreshRenderStyleConfig(DOCS_NORMAL_EDITOR_UNIT_ID_KEY);
+            this._refreshRenderStyleConfig(DOCS_FORMULA_BAR_EDITOR_UNIT_ID_KEY);
+        }));
+    }
 
-        if (snapshot.id !== DOCS_FORMULA_BAR_EDITOR_UNIT_ID_KEY) {
+    private _syncFormulaBarTextColorOnThemeChange() {
+        this.disposeWithMe(this._themeService.currentTheme$.pipe(skip(1)).subscribe(() => {
+            this._refreshRenderStyleConfig(DOCS_FORMULA_BAR_EDITOR_UNIT_ID_KEY);
+        }));
+    }
+
+    private _refreshRenderStyleConfig(unitId: string) {
+        const currentRender = this._renderManagerService.getRenderUnitById(unitId);
+        const skeleton = currentRender?.with(DocSkeletonManagerService).getSkeleton();
+        const docDataModel = this._univerInstanceService.getUnit<DocumentDataModel>(unitId, UniverInstanceType.UNIVER_DOC);
+        const docViewModel = this._getEditorViewModel(unitId);
+
+        if (currentRender == null || skeleton == null || docDataModel == null || docViewModel == null) {
             return;
         }
 
-        snapshot.documentStyle = formulaEditorStyle;
+        this._checkAndSetRenderStyleConfig(docDataModel);
+        docViewModel.reset(docDataModel);
+        skeleton.calculate();
+        currentRender.mainComponent?.makeDirty();
+
+        if (unitId === DOCS_FORMULA_BAR_EDITOR_UNIT_ID_KEY) {
+            this._formulaEditorController.autoScroll();
+        }
+    }
+
+    private _checkAndSetRenderStyleConfig(documentDataModel: DocumentDataModel) {
+        const snapshot = documentDataModel.getSnapshot();
+
+        if (snapshot.id !== DOCS_FORMULA_BAR_EDITOR_UNIT_ID_KEY && snapshot.id !== DOCS_NORMAL_EDITOR_UNIT_ID_KEY) {
+            return;
+        }
+
+        const isFormulaBar = snapshot.id === DOCS_FORMULA_BAR_EDITOR_UNIT_ID_KEY;
+        const previousPageWidth = snapshot.documentStyle?.pageSize?.width;
+        if (isFormulaBar) {
+            snapshot.documentStyle = {
+                ...formulaEditorStyle,
+                pageSize: { ...formulaEditorStyle.pageSize },
+                renderConfig: { ...formulaEditorStyle.renderConfig },
+                textStyle: {
+                    // The formula bar's display color must not be copied into typed text.
+                    cl: this._contextService.getContextValue(FOCUSING_FX_BAR_EDITOR) ? null : { rgb: this._getFormulaBarTextColor() },
+                },
+            };
+        } else {
+            snapshot.documentStyle ??= {};
+        }
         let renderConfig = snapshot.documentStyle.renderConfig;
 
         if (renderConfig == null) {
             renderConfig = {};
             snapshot.documentStyle.renderConfig = renderConfig;
         }
-        const position = this._formulaEditorManagerService.getPosition();
-        if (position) {
-            const width = position.width;
-            snapshot.documentStyle.pageSize = {
-                width,
-                height: Infinity,
-            };
+        const position = isFormulaBar ? this._formulaEditorManagerService.getPosition() : null;
+        if (isFormulaBar && position) {
+            // A non-positive width means the formula bar is not laid out, so keep the last valid width.
+            const width = position.width > 0 ? position.width : previousPageWidth;
+            if (width != null && width > 0) {
+                snapshot.documentStyle.pageSize = {
+                    width,
+                    height: Infinity,
+                };
+            }
         }
-        if ((body?.dataStream ?? '').startsWith('=')) {
-            renderConfig.isRenderStyle = BooleanNumber.TRUE;
-        } else {
-            renderConfig.isRenderStyle = BooleanNumber.FALSE;
+
+        const isFormula = (snapshot.body?.dataStream ?? '').startsWith('=');
+        if (!isFormula) {
+            renderConfig.isRenderStyle = this._getSourceStyleRenderValue(isFormulaBar);
+            return;
         }
+
+        const isFocusFxBar = this._contextService.getContextValue(FOCUSING_FX_BAR_EDITOR);
+        renderConfig.isRenderStyle = isFormulaBar === isFocusFxBar ? BooleanNumber.TRUE : BooleanNumber.FALSE;
+    }
+
+    private _getFormulaBarTextColor(): string {
+        const isInheritedFormula = this._editorBridgeService.getEditLocation()?.isInArrayFormulaRange === true
+            && !this._editorBridgeService.isVisible().visible;
+        return this._themeService.getColorFromTheme(isInheritedFormula ? 'gray.300' : 'gray.900');
+    }
+
+    protected _getSourceStyleRenderValue(isFormulaBar: boolean): BooleanNumber {
+        return isFormulaBar ? BooleanNumber.FALSE : BooleanNumber.TRUE;
     }
 
     private _clearParagraph(paragraphs: IParagraph[]) {

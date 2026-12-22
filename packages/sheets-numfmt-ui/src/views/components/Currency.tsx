@@ -14,67 +14,69 @@
  * limitations under the License.
  */
 
-import type { FC } from 'react';
+import type { LocaleKey } from '../../locale/types';
 import type { IBusinessComponentProps } from './interface';
 import { isPatternEqualWithoutDecimal, LocaleService } from '@univerjs/core';
 import { InputNumber, Select, SelectList } from '@univerjs/design';
-import { getCurrencyFormatOptions, getCurrencyType, getDecimalFromPattern, setPatternDecimal } from '@univerjs/sheets-numfmt';
+import {
+    getCurrencyFormatOptions,
+    getCurrencyType,
+    getDecimalFromPattern,
+    setPatternDecimal,
+} from '@univerjs/sheets-numfmt';
 import { useDependency } from '@univerjs/ui';
 import { useContext, useMemo, useState } from 'react';
 import { UserHabitCurrencyContext } from '../../controllers/user-habit.controller';
+import { usePanelPattern } from '../hooks/use-panel-pattern';
 
 export const isCurrencyPanel = (pattern: string) => {
     const type = getCurrencyType(pattern);
     return !!type && !pattern.startsWith('_(');
 };
 
-export const CurrencyPanel: FC<IBusinessComponentProps> = (props) => {
+export function CurrencyPanel(props: IBusinessComponentProps) {
     const localeService = useDependency(LocaleService);
-    const t = localeService.t;
     const userHabitCurrency = useContext(UserHabitCurrencyContext);
-    const [suffix, setSuffix] = useState(() => getCurrencyType(props.defaultPattern) || userHabitCurrency[0]);
+    const [selectedCurrency, setSelectedCurrency] = useState(() => getCurrencyType(props.defaultPattern));
+    const suffix = selectedCurrency ?? userHabitCurrency[0];
     const [decimal, setDecimal] = useState(() => getDecimalFromPattern(props.defaultPattern || '', 2));
-    const [pattern, setPattern] = useState(() => {
-        const negativeOptions = getCurrencyFormatOptions(suffix);
-        const pattern =
-            negativeOptions.find((item) => isPatternEqualWithoutDecimal(item.value, props.defaultPattern))?.value ||
-            negativeOptions[0].value;
-        return pattern;
-    });
-
     const negativeOptions = useMemo(() => getCurrencyFormatOptions(suffix), [suffix]);
+    const [selectedStyle, setSelectedStyle] = useState<number>();
+    const pattern = selectedStyle === undefined
+        ? negativeOptions.find((item) => isPatternEqualWithoutDecimal(item.value, props.defaultPattern))?.value ?? negativeOptions[0].value
+        : negativeOptions[selectedStyle].value;
     const options = useMemo(() => userHabitCurrency.map((key) => ({ label: key, value: key })), [userHabitCurrency]);
 
-    props.action.current = () => setPatternDecimal(pattern, decimal);
+    usePanelPattern(setPatternDecimal(pattern, decimal), props);
 
     const onSelect = (value: string) => {
         if (value === undefined) {
             return;
         }
-        setSuffix(value);
-        const pattern = getCurrencyFormatOptions(value)[0].value;
-        setPattern(pattern);
-        props.onChange(setPatternDecimal(pattern, decimal));
+        setSelectedCurrency(value);
+        setSelectedStyle(0);
     };
 
-    const onChange = (value: any) => {
-        if (value === undefined) {
+    const onChange = (value: string | string[] | undefined) => {
+        if (typeof value !== 'string') {
             return;
         }
-        setPattern(value);
-        props.onChange(setPatternDecimal(value, decimal));
+        const index = negativeOptions.findIndex((option) => option.value === value);
+        if (index < 0) return;
+        setSelectedStyle(index);
     };
 
     const onDecimalChange = (v: number | null) => {
         setDecimal(v || 0);
-        props.onChange(setPatternDecimal(pattern, v || 0));
     };
 
     return (
         <div>
             <div className="univer-mt-4 univer-flex univer-justify-between">
                 <div className="option">
-                    <div className="univer-text-sm univer-text-gray-400">{t('sheet.numfmt.decimalLength')}</div>
+                    <div className="univer-text-sm univer-text-gray-400">
+                        {localeService.t<LocaleKey>('sheets-numfmt-ui.decimalLength')}
+                    </div>
                     <div className="univer-mt-2 univer-w-32">
                         <InputNumber
                             value={decimal}
@@ -85,7 +87,9 @@ export const CurrencyPanel: FC<IBusinessComponentProps> = (props) => {
                     </div>
                 </div>
                 <div className="option">
-                    <div className="univer-text-sm univer-text-gray-400">{t('sheet.numfmt.currencyType')}</div>
+                    <div className="univer-text-sm univer-text-gray-400">
+                        {localeService.t<LocaleKey>('sheets-numfmt-ui.currencyType')}
+                    </div>
                     <div className="univer-mt-2 univer-w-36">
                         <Select
                             value={suffix}
@@ -96,14 +100,16 @@ export const CurrencyPanel: FC<IBusinessComponentProps> = (props) => {
                 </div>
             </div>
             <div className="label univer-mt-4">
-                {t('sheet.numfmt.negType')}
+                {localeService.t<LocaleKey>('sheets-numfmt-ui.negType')}
             </div>
 
             <div className="univer-mt-2">
                 <SelectList value={pattern} options={negativeOptions} onChange={onChange} />
             </div>
 
-            <div className="univer-mt-4 univer-text-sm univer-text-gray-400">{t('sheet.numfmt.currencyDes')}</div>
+            <div className="univer-mt-4 univer-text-sm univer-text-gray-400">
+                {localeService.t<LocaleKey>('sheets-numfmt-ui.currencyDes')}
+            </div>
         </div>
     );
 };

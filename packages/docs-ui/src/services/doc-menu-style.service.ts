@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-import type { DocumentDataModel, ITextStyle, Nullable } from '@univerjs/core';
-import { Disposable, Inject, IUniverInstanceService, UniverInstanceType } from '@univerjs/core';
+import type { DocumentDataModel, ICommand, ITextStyle, Nullable } from '@univerjs/core';
+import { CommandType, Disposable, Inject, IUniverInstanceService, ThemeService, UniverInstanceType } from '@univerjs/core';
 import { DocSelectionManagerService, DocSkeletonManagerService } from '@univerjs/docs';
 import { DocumentEditArea, IRenderManagerService } from '@univerjs/engine-render';
 
@@ -40,7 +40,8 @@ export class DocMenuStyleService extends Disposable {
     constructor(
         @Inject(DocSelectionManagerService) private readonly _textSelectionManagerService: DocSelectionManagerService,
         @IUniverInstanceService private readonly _univerInstanceService: IUniverInstanceService,
-        @IRenderManagerService private readonly _renderManagerService: IRenderManagerService
+        @IRenderManagerService private readonly _renderManagerService: IRenderManagerService,
+        @Inject(ThemeService) private readonly _themeService: ThemeService
     ) {
         super();
 
@@ -49,12 +50,19 @@ export class DocMenuStyleService extends Disposable {
 
     private _init() {
         this._listenDocRangeChange();
+        this.disposeWithMe(
+            this._univerInstanceService.getCurrentTypeOfUnit$(UniverInstanceType.UNIVER_DOC).subscribe(() => {
+                this._clearStyleCache();
+            })
+        );
     }
 
     private _listenDocRangeChange() {
         this.disposeWithMe(
-            this._textSelectionManagerService.textSelection$.subscribe(() => {
-                this._clearStyleCache();
+            this._textSelectionManagerService.textSelection$.subscribe(({ options }) => {
+                if (!options?.preserveInputStyle) {
+                    this._clearStyleCache();
+                }
             })
         );
     }
@@ -64,22 +72,31 @@ export class DocMenuStyleService extends Disposable {
     }
 
     getDefaultStyle(): ITextStyle {
+        const defaultTextStyle: ITextStyle = {
+            ...DEFAULT_TEXT_STYLE,
+            cl: { rgb: this._themeService.getColorFromTheme('gray.900') },
+        };
         const docDataModel = this._univerInstanceService
-            .getCurrentUnitForType<DocumentDataModel>(UniverInstanceType.UNIVER_DOC);
+            .getCurrentUnitOfType<DocumentDataModel>(UniverInstanceType.UNIVER_DOC);
 
         if (docDataModel == null) {
             return {
-                ...DEFAULT_TEXT_STYLE,
+                ...defaultTextStyle,
             };
         }
 
+        const documentDefaultTextStyle = {
+            ...defaultTextStyle,
+            ...docDataModel.getDocumentStyle().textStyle,
+        };
+
         const unitId = docDataModel?.getUnitId();
-        const docSkeletonManagerService = this._renderManagerService.getRenderById(unitId)?.with(DocSkeletonManagerService);
+        const docSkeletonManagerService = this._renderManagerService.getRenderUnitById(unitId)?.with(DocSkeletonManagerService);
         const docViewModel = docSkeletonManagerService?.getViewModel();
 
         if (docViewModel == null) {
             return {
-                ...DEFAULT_TEXT_STYLE,
+                ...documentDefaultTextStyle,
             };
         }
 
@@ -87,11 +104,11 @@ export class DocMenuStyleService extends Disposable {
 
         if (editArea === DocumentEditArea.BODY) {
             return {
-                ...DEFAULT_TEXT_STYLE,
+                ...documentDefaultTextStyle,
             };
         } else {
             return {
-                ...DEFAULT_TEXT_STYLE,
+                ...documentDefaultTextStyle,
                 fs: HEADER_FOOTER_DEFAULT_FONTSIZE,
             };
         }
@@ -108,3 +125,19 @@ export class DocMenuStyleService extends Disposable {
         this._cacheStyle = null;
     }
 }
+
+export interface ISetDocInputStyleCommandParams {
+    style: ITextStyle;
+}
+
+export const SetDocInputStyleCommand: ICommand<ISetDocInputStyleCommandParams> = {
+    id: 'doc.command.set-input-style',
+    type: CommandType.COMMAND,
+    handler: (accessor, params) => {
+        if (!params) {
+            return false;
+        }
+        accessor.get(DocMenuStyleService).setStyleCache(params.style);
+        return true;
+    },
+};

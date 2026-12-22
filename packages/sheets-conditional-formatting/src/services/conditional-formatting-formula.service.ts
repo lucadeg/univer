@@ -14,15 +14,16 @@
  * limitations under the License.
  */
 
-import type { ICellData, IRange, Nullable } from '@univerjs/core';
+import type { ICellData, IRange, Nullable, Workbook } from '@univerjs/core';
 import type { IOtherFormulaResult } from '@univerjs/engine-formula';
-import type { IConditionalFormattingRuleConfig, IConditionFormattingRule } from '../models/type';
-import { BooleanNumber, CellValueType, Disposable, Inject, ObjectMatrix, RefAlias } from '@univerjs/core';
+import { BooleanNumber, CellValueType, Disposable, Inject, IUniverInstanceService, ObjectMatrix, RefAlias, UniverInstanceType } from '@univerjs/core';
 import { FormulaResultStatus, OtherFormulaBizType, RegisterOtherFormulaService } from '@univerjs/engine-formula';
 import { Subject } from 'rxjs';
-
-import { CFRuleType, CFSubRuleType, CFValueType } from '../base/const';
+import type { IConditionFormattingRule } from '../models/type';
+import { CFRuleType, CFSubRuleType } from '../base/const';
 import { ConditionalFormattingRuleModel } from '../models/conditional-formatting-rule-model';
+import { getRangesInWorksheet } from '../utils/range';
+import { getRuleFormulas } from '../utils/rule-formulas';
 
 // eslint-disable-next-line ts/consistent-type-definitions
 type IFormulaItem = {
@@ -44,7 +45,8 @@ export class ConditionalFormattingFormulaService extends Disposable {
 
     constructor(
         @Inject(RegisterOtherFormulaService) private _registerOtherFormulaService: RegisterOtherFormulaService,
-        @Inject(ConditionalFormattingRuleModel) private _conditionalFormattingRuleModel: ConditionalFormattingRuleModel
+        @Inject(ConditionalFormattingRuleModel) private _conditionalFormattingRuleModel: ConditionalFormattingRuleModel,
+        @IUniverInstanceService private readonly _univerInstanceService: IUniverInstanceService
     ) {
         super();
         this._initFormulaResultChange();
@@ -52,30 +54,15 @@ export class ConditionalFormattingFormulaService extends Disposable {
     }
 
     private _initRuleChange() {
-        const isNeedMarkFormulaDirty = (rule: IConditionalFormattingRuleConfig) => {
-            switch (rule.type) {
-                case CFRuleType.colorScale: {
-                    return rule.config.some((item) => item.value.type === CFValueType.formula);
-                }
-                case CFRuleType.dataBar: {
-                    return [rule.config.max, rule.config.min].some((item) => item.type === CFValueType.formula);
-                }
-                case CFRuleType.iconSet: {
-                    return rule.config.some((item) => item.value.type === CFValueType.formula);
-                }
-            }
-        };
         this.disposeWithMe(this._conditionalFormattingRuleModel.$ruleChange.subscribe((option) => {
             const { unitId, subUnitId, rule, oldRule } = option;
             if (option.type === 'delete') {
                 this._removeFormulaByCfId(unitId, subUnitId, rule.cfId);
             }
-            if (option.type === 'set') {
-                if (isNeedMarkFormulaDirty(rule.rule) || (oldRule && isNeedMarkFormulaDirty(oldRule.rule))) {
-                    this._removeFormulaByCfId(unitId, subUnitId, rule.cfId);
-                }
+            if (option.type === 'set' && getRuleFormulas(oldRule ?? rule).length) {
+                this._removeFormulaByCfId(unitId, subUnitId, oldRule?.cfId ?? rule.cfId);
             }
-            if (option.type === 'add') {
+            if (option.type === 'add' || option.type === 'set') {
                 this._registerRuleFormulas(unitId, subUnitId, rule);
             }
         }));
@@ -112,7 +99,7 @@ export class ConditionalFormattingFormulaService extends Disposable {
                 for (const subUnitId in results[unitId]) {
                     const subUnitResults = results[unitId][subUnitId];
                     for (const formulaResult of subUnitResults) {
-                        const formulaMapAlias = this._ensureSubunitFormulaMap(unitId, subUnitId).getValue(formulaResult.formulaId, ['formulaId']);
+                        const formulaMapAlias = this.getSubUnitFormulaMap(unitId, subUnitId)?.getValue(formulaResult.formulaId, ['formulaId']);
                         if (!formulaMapAlias) {
                             continue;
                         }
@@ -147,15 +134,37 @@ export class ConditionalFormattingFormulaService extends Disposable {
         return this._formulaMap.get(unitId)?.get(subUnitId);
     }
 
+    removeUnit(unitId: string) {
+        const sheets = this._formulaMap.get(unitId);
+        if (!sheets) return;
+        this._formulaMap.delete(unitId);
+        sheets.forEach((formulas, subUnitId) => {
+            const ids = formulas.getValues().map((item) => item.formulaId);
+            if (ids.length) {
+                this._registerOtherFormulaService.deleteFormula(unitId, subUnitId, ids);
+            }
+        });
+    }
+
     public registerFormulaWithRange(unitId: string, subUnitId: string, cfId: string, formulaText: string, ranges: IRange[] = [{ startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 }]) {
         const formulaMap = this._ensureSubunitFormulaMap(unitId, subUnitId);
         const cfFormulaId = this.createCFormulaId(cfId, formulaText);
         if (formulaMap.getValue(cfFormulaId, ['id'])) {
             return;
         }
+        const worksheet = this._univerInstanceService
+            .getUnit<Workbook>(unitId, UniverInstanceType.UNIVER_SHEET)
+            ?.getSheetBySheetId(subUnitId);
+        if (!worksheet) {
+            return;
+        }
+        const effectiveRanges = getRangesInWorksheet(ranges, worksheet);
+        if (!effectiveRanges.length) {
+            return;
+        }
         // Always sort ranges by top-left so the formula engine uses a consistent anchor (ranges[0])
         // regardless of the call path (e.g. rule-add event vs preComputing).
-        const sortedRanges = [...ranges].sort((a, b) =>
+        const sortedRanges = effectiveRanges.sort((a, b) =>
             a.startRow !== b.startRow ? a.startRow - b.startRow : a.startColumn - b.startColumn
         );
         const formulaId = this._registerOtherFormulaService.registerFormulaWithRange(unitId, subUnitId, formulaText, sortedRanges, undefined, OtherFormulaBizType.CONDITIONAL_FORMATTING, cfId);
@@ -171,6 +180,7 @@ export class ConditionalFormattingFormulaService extends Disposable {
 
     private _removeFormulaByCfId(unitId: string, subUnitId: string, cfId: string) {
         const values = this.deleteCache(unitId, subUnitId, cfId);
+        if (!values.length) return;
         const formulaIdList = values.map((item) => item.formulaId);
         this._registerOtherFormulaService.deleteFormula(unitId, subUnitId, formulaIdList);
     }

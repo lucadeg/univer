@@ -14,10 +14,15 @@
  * limitations under the License.
  */
 
-import type { IAccessor, ICellData, ICommand, IMutationInfo, IObjectMatrixPrimitiveType, Nullable, Workbook } from '@univerjs/core';
-import type { IInsertSheetMutationParams, IRemoveSheetMutationParams } from '../../basics/interfaces/mutation-interface';
-import type { IUniverSheetsConfig } from '../../config/config';
-import type { ISetRangeValuesMutationParams } from '../mutations/set-range-values.mutation';
+import type {
+    IAccessor,
+    ICellData,
+    ICommand,
+    IMutationInfo,
+    IObjectMatrixPrimitiveType,
+    Nullable,
+    Workbook,
+} from '@univerjs/core';
 import {
     cloneWorksheetData,
     CommandType,
@@ -29,6 +34,13 @@ import {
     LocaleService,
     sequenceExecute,
 } from '@univerjs/core';
+import type {
+    IInsertSheetMutationParams,
+    IRemoveSheetMutationParams,
+} from '../../basics/interfaces/mutation-interface';
+import type { IUniverSheetsConfig } from '../../config/config';
+import type { LocaleKey } from '../../locale/types';
+import type { ISetRangeValuesMutationParams } from '../mutations/set-range-values.mutation';
 import { defaultLargeSheetOperationConfig, SHEETS_PLUGIN_CONFIG_KEY } from '../../config/config';
 import { SheetLazyExecuteScheduleService } from '../../services/lazy-execute-schedule.service';
 import { SheetInterceptorService } from '../../services/sheet-interceptor/sheet-interceptor.service';
@@ -128,6 +140,12 @@ export interface ICopySheetCommandParams {
     subUnitId?: string;
 }
 
+export interface ICopySheetCommandInterceptorParams extends ICopySheetCommandParams {
+    targetSubUnitId: string;
+    targetSubUnitName: string;
+    copyContext: Map<string, unknown>;
+}
+
 const COPY_SHEET_COMMAND_ID = 'sheet.command.copy-sheet';
 
 interface IBuildCopySheetResult {
@@ -188,6 +206,7 @@ function buildCopySheetMutations(
             index: sheetIndex + 1,
             sheet: sheetConfigWithFirstChunk,
             unitId,
+            isCopy: true,
         };
 
         // Remaining mutations will be scheduled for idle execution
@@ -198,6 +217,7 @@ function buildCopySheetMutations(
             index: sheetIndex + 1,
             sheet: config,
             unitId,
+            isCopy: true,
         };
     }
 
@@ -206,9 +226,16 @@ function buildCopySheetMutations(
         insertSheetMutationParams
     );
 
+    const copyContext = new Map<string, unknown>();
     const intercepted = sheetInterceptorService.onCommandExecute({
         id: COPY_SHEET_COMMAND_ID,
-        params: { unitId, subUnitId, targetSubUnitId: config.id },
+        params: {
+            unitId,
+            subUnitId,
+            targetSubUnitId: config.id,
+            targetSubUnitName: config.name,
+            copyContext,
+        } satisfies ICopySheetCommandInterceptorParams,
     });
 
     // Redos only include InsertSheetMutation (with first chunk), remaining mutations are scheduled
@@ -305,11 +332,11 @@ export const CopySheetCommand: ICommand = {
 
 // If Sheet1(Copy) already exists and you copy Sheet1, you should get Sheet1(Copy2)
 export function getCopyUniqueSheetName(workbook: Workbook, localeService: LocaleService, name: string): string {
-    let output = `${name} ${localeService.t('sheets.tabs.sheetCopy', '')}`;
+    let output = `${name} ${localeService.t<LocaleKey>('sheets.tabs.sheetCopy', '')}`;
     let count = 2;
 
     while (workbook.checkSheetName(output)) {
-        output = `${name} ${localeService.t('sheets.tabs.sheetCopy', `${count}`)}`;
+        output = `${name} ${localeService.t<LocaleKey>('sheets.tabs.sheetCopy', `${count}`)}`;
         count++;
     }
     return output;

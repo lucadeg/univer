@@ -15,27 +15,36 @@
  */
 
 import type { Nullable } from '@univerjs/core';
+import { Disposable, EventSubject, sortRules, sortRulesByDesc, toDisposable, Tools } from '@univerjs/core';
+import { BehaviorSubject, Subject } from 'rxjs';
 import type { BaseObject } from './base-object';
-import type { IDragEvent, IKeyboardEvent, IMouseEvent, IPointerEvent, IWheelEvent } from './basics/i-events';
+import type { IDragEvent, IMouseEvent, IPointerEvent, IWheelEvent } from './basics/i-events';
 import type { ISceneTransformState, ITransformChangeState } from './basics/interfaces';
 import type { ITransformerConfig } from './basics/transformer-config';
-import type { Vector2 } from './basics/vector2';
+import type { IBoundRectNoAngle, IViewportInfo, Vector2 } from './basics/vector2';
 import type { Canvas } from './canvas';
 import type { UniverRenderingContext } from './context';
 import type { Engine } from './engine';
+import type { ILayerRenderOptions, IScrollRenderInfo } from './layer';
 import type { SceneViewer } from './scene-viewer';
 import type { Viewport } from './viewport';
-import { Disposable, EventSubject, sortRules, sortRulesByDesc, toDisposable } from '@univerjs/core';
-import { BehaviorSubject } from 'rxjs';
 import { CURSOR_TYPE, RENDER_CLASS_TYPE } from './basics/const';
+import { DeviceType } from './basics/i-events';
 import { TRANSFORM_CHANGE_OBSERVABLE_TYPE } from './basics/interfaces';
 import { precisionTo, requestNewFrame } from './basics/tools';
 import { Transform } from './basics/transform';
-import { Layer } from './layer';
+import { Layer, scrollAndClearCanvas } from './layer';
 import { InputManager } from './scene.input-manager';
 import { Transformer } from './scene.transformer';
+import { Control } from './shape/control';
 
 export const MAIN_VIEW_PORT_KEY = 'viewMain';
+
+const SCROLLBAR_SEEK_SETTLE_MS = 64;
+const SCROLLBAR_SEEK_EXPENSIVE_RENDER_MIN_MS = 32;
+const SCROLLBAR_SEEK_EXPENSIVE_RENDER_FRAME_INTERVALS = 2;
+const SCROLLBAR_SEEK_RENDER_COST_SAMPLE_WEIGHT = 0.25;
+const VIEWPORT_SHARED_EDGE_TOLERANCE = 1;
 
 export interface ISceneInputControlOptions {
     enableDown: boolean;
@@ -44,6 +53,144 @@ export interface ISceneInputControlOptions {
     enableWheel: boolean;
     enableEnter: boolean;
     enableLeave: boolean;
+}
+
+interface ISceneScrollRenderState {
+    canPreserveEngine: boolean;
+    dirtyBounds: IBoundRectNoAngle[];
+    scrollRenderInfos: IScrollRenderInfo[];
+    viewportInfos: Map<string, IViewportInfo>;
+}
+
+interface IViewportScrollRenderState {
+    canPreserveEngine: boolean;
+    dirtyBounds: IBoundRectNoAngle[];
+    scrollRenderInfo?: IScrollRenderInfo;
+    viewportInfo: IViewportInfo;
+}
+
+interface IViewportScrollPosition {
+    viewportScrollX: number;
+    viewportScrollY: number;
+}
+
+function createScrollRepaintBounds(viewportBounds: IBoundRectNoAngle, copyBounds: IBoundRectNoAngle, offsetX: number, offsetY: number) {
+    const left = copyBounds.left + Math.max(0, offsetX);
+    const right = copyBounds.right + Math.min(0, offsetX);
+    const top = copyBounds.top + Math.max(0, offsetY);
+    const bottom = copyBounds.bottom + Math.min(0, offsetY);
+    const dirtyBounds: IBoundRectNoAngle[] = [];
+    if (left > viewportBounds.left) {
+        dirtyBounds.push({ ...viewportBounds, right: left });
+    }
+    if (right < viewportBounds.right) {
+        dirtyBounds.push({ ...viewportBounds, left: right });
+    }
+    if (top > viewportBounds.top) {
+        dirtyBounds.push({ ...viewportBounds, bottom: top });
+    }
+    if (bottom < viewportBounds.bottom) {
+        dirtyBounds.push({ ...viewportBounds, top: bottom });
+    }
+    return dirtyBounds;
+}
+
+function createScrollbarBounds(viewport: Viewport, contentBounds: IBoundRectNoAngle, viewportBounds: IBoundRectNoAngle) {
+    const scrollbarBounds: IBoundRectNoAngle[] = [];
+    const scrollBar = viewport.getScrollBar();
+    if (scrollBar?.enableVertical) {
+        scrollbarBounds.push({
+            left: contentBounds.right,
+            top: viewportBounds.top,
+            right: viewportBounds.right,
+            bottom: viewportBounds.bottom,
+        });
+    }
+    if (scrollBar?.enableHorizontal) {
+        scrollbarBounds.push({
+            left: viewportBounds.left,
+            top: contentBounds.bottom,
+            right: viewportBounds.right,
+            bottom: viewportBounds.bottom,
+        });
+    }
+    return scrollbarBounds;
+}
+
+// Viewports are rendered in order, so a later viewport owns any shared boundary pixel.
+// Excluding that pixel from earlier canvas copies prevents fixed headers from leaking into scrollable content.
+function trimSharedViewportEdges(bounds: IBoundRectNoAngle, followingViewportBounds: IBoundRectNoAngle[]) {
+    const result = { ...bounds };
+
+    for (const other of followingViewportBounds) {
+        const overlapWidth = Math.min(result.right, other.right) - Math.max(result.left, other.left);
+        const overlapHeight = Math.min(result.bottom, other.bottom) - Math.max(result.top, other.top);
+        if (overlapWidth <= 0 || overlapHeight <= 0) {
+            continue;
+        }
+
+        const width = result.right - result.left;
+        const height = result.bottom - result.top;
+        const coversWidth = overlapWidth >= width - VIEWPORT_SHARED_EDGE_TOLERANCE;
+        const coversHeight = overlapHeight >= height - VIEWPORT_SHARED_EDGE_TOLERANCE;
+
+        if (coversHeight && other.left <= result.left && other.right > result.left) {
+            result.left = Math.min(other.right, result.right);
+        } else if (coversHeight && other.left < result.right && other.right >= result.right) {
+            result.right = Math.max(other.left, result.left);
+        }
+
+        if (coversWidth && other.top <= result.top && other.bottom > result.top) {
+            result.top = Math.min(other.bottom, result.bottom);
+        } else if (coversWidth && other.top < result.bottom && other.bottom >= result.bottom) {
+            result.bottom = Math.max(other.top, result.top);
+        }
+    }
+
+    return result;
+}
+
+function isInvalidScrollBounds(bounds: IBoundRectNoAngle, offsetX: number, offsetY: number) {
+    const width = bounds.right - bounds.left;
+    const height = bounds.bottom - bounds.top;
+    return !Number.isFinite(offsetX) ||
+        !Number.isFinite(offsetY) ||
+        width <= 0 ||
+        height <= 0 ||
+        Math.abs(offsetX) >= width ||
+        Math.abs(offsetY) >= height;
+}
+
+function createViewportScrollRenderState(viewport: Viewport, scaleX: number, scaleY: number): IViewportScrollRenderState {
+    const viewportInfo = viewport.calcViewportInfo();
+    const { diffX = 0, diffY = 0, viewPortPosition } = viewportInfo;
+    if (viewportInfo.isDirty || viewportInfo.isForceDirty || viewPortPosition == null) {
+        return { canPreserveEngine: false, dirtyBounds: [], viewportInfo };
+    }
+
+    const offsetX = diffX * scaleX;
+    const offsetY = diffY * scaleY;
+    if (offsetX === 0 && offsetY === 0) {
+        return { canPreserveEngine: true, dirtyBounds: [], viewportInfo };
+    }
+
+    const scrollBar = viewport.getScrollBar();
+    const bounds = {
+        left: viewPortPosition.left,
+        top: viewPortPosition.top,
+        right: viewPortPosition.right - (scrollBar?.enableVertical ? scrollBar.totalSize : 0),
+        bottom: viewPortPosition.bottom - (scrollBar?.enableHorizontal ? scrollBar.totalSize : 0),
+    };
+    if (isInvalidScrollBounds(bounds, offsetX, offsetY)) {
+        return { canPreserveEngine: false, dirtyBounds: [], viewportInfo };
+    }
+
+    return {
+        canPreserveEngine: true,
+        dirtyBounds: createScrollbarBounds(viewport, bounds, viewPortPosition),
+        scrollRenderInfo: { bounds, offsetX, offsetY },
+        viewportInfo,
+    };
 }
 
 export class Scene extends Disposable {
@@ -63,6 +210,18 @@ export class Scene extends Disposable {
 
     private _layers: Layer[] = [];
     private _viewports: Viewport[] = [];
+    private _preserveEngineOnRender = false;
+    private _viewportCacheReuseKey: Nullable<string> = null;
+    private _viewportCacheReuseBlocked = true;
+    private _viewportCacheReusePending = false;
+    private _renderedViewportCacheKey: Nullable<string> = null;
+    private _hasPostRenderCanvasMutation = false;
+    private _scrollbarDragViewport: Nullable<Viewport> = null;
+    private _isScrollbarSeeking = false;
+    private _isScrollbarPreviewDirty = false;
+    private _lastScrollbarSeekInputAt = Number.NEGATIVE_INFINITY;
+    private _estimatedFullRenderDuration = 0;
+    private _renderedViewportScrollPositions = new Map<string, IViewportScrollPosition>();
 
     private _cursor: CURSOR_TYPE = CURSOR_TYPE.DEFAULT;
     private _defaultCursor: CURSOR_TYPE = CURSOR_TYPE.DEFAULT;
@@ -89,16 +248,9 @@ export class Scene extends Disposable {
     onTripleClick$ = new EventSubject<IPointerEvent | IMouseEvent>();
     onMouseWheel$ = new EventSubject<IWheelEvent>();
 
-    /**
-     * @deprecated  use `fromGlobalEvent('keydown')` from rx.js instead.
-     */
-    onKeyDown$ = new EventSubject<IKeyboardEvent>();
-
-    /**
-     * @deprecated  use `fromGlobalEvent('keyup')` from rx.js instead.
-     */
-    onKeyUp$ = new EventSubject<IKeyboardEvent>();
-
+    private readonly _prepareRender$ = new Subject<void>();
+    /** Layout updates before scroll-cache decisions; paint on the canvas in beforeRender$ instead. */
+    readonly prepareRender$ = this._prepareRender$.asObservable();
     private _beforeRender$ = new BehaviorSubject<Nullable<Canvas>>(null);
     readonly beforeRender$ = this._beforeRender$.asObservable();
     private _afterRender$ = new BehaviorSubject<Nullable<Canvas>>(null);
@@ -275,6 +427,10 @@ export class Scene extends Disposable {
     }
 
     makeDirty(state: boolean = true) {
+        if (state) {
+            this.invalidateViewportCacheReuse();
+        }
+        this._preserveEngineOnRender = false;
         this._layers.forEach((layer) => {
             layer.makeDirty(state);
         });
@@ -284,7 +440,136 @@ export class Scene extends Disposable {
         return this;
     }
 
+    makeDirtyForScrolling() {
+        if (this._viewportCacheReusePending) {
+            return this;
+        }
+        this._preserveEngineOnRender = true;
+        this._layers.forEach((layer) => {
+            layer.makeDirty(true);
+        });
+        return this;
+    }
+
+    setViewportCacheReuseKey(key: Nullable<string>): void {
+        this._viewportCacheReuseKey = key;
+        this._renderedViewportCacheKey = null;
+        this.invalidateViewportCacheReuse();
+    }
+
+    invalidateViewportCacheReuse(): void {
+        this._viewportCacheReuseBlocked = true;
+        this._viewportCacheReusePending = false;
+    }
+
+    isViewportCacheReusePending(): boolean {
+        return this._viewportCacheReusePending;
+    }
+
+    makeDirtyForViewportScroll(viewport: Viewport): void {
+        const geometry = this._getViewportCacheGeometry();
+        const canReuse = viewport.viewportKey === this._viewportCacheReuseKey &&
+            !this._viewportCacheReuseBlocked && !this._preserveEngineOnRender &&
+            (!this.isDirty() || this._viewportCacheReusePending) &&
+            geometry != null && geometry.key === this._renderedViewportCacheKey &&
+            this._layers.some((layer) => layer.canReuseViewportCache()) &&
+            this._layers.every((layer) => layer.getObjectsByOrder().every((object) => !object.isDirty() && !object.isForceDirty())) &&
+            this._viewports.every((view) => !view.shouldIntoRender() || (!view.isDirty && !view.isForceDirty));
+        if (!canReuse) {
+            this.makeDirty(true);
+            return;
+        }
+        this._viewportCacheReusePending = true;
+        this._layers.forEach((layer) => layer.makeDirtyForViewportScroll());
+    }
+
+    private _getViewportCacheGeometry(): { key: string; bottom: number; viewportKeys: ReadonlySet<string> } | null {
+        const main = this._viewportCacheReuseKey ? this.getViewport(this._viewportCacheReuseKey) : null;
+        const canvas = this.getEngine()?.getCanvas();
+        if (!main || !canvas || this._parent.classType !== RENDER_CLASS_TYPE.ENGINE || this._beforeRender$.observed) {
+            return null;
+        }
+        const bottom = main.top;
+        const physicalBottom = bottom * canvas.getPixelRatio();
+        if (!Number.isInteger(bottom) || !Number.isInteger(physicalBottom) || bottom <= 0 || bottom >= canvas.getHeight()) {
+            return null;
+        }
+        const viewports = this._viewports.filter((viewport) => viewport.shouldIntoRender());
+        if (viewports.some((viewport) => viewport.top < bottom && viewport.top + viewport.height! > bottom)) {
+            return null;
+        }
+        const stationary = viewports.filter((viewport) => viewport.top + viewport.height! <= bottom);
+        if (stationary.length === 0) {
+            return null;
+        }
+        const viewportKeys = new Set(stationary.map((viewport) => viewport.viewportKey));
+        const key = JSON.stringify({
+            width: canvas.getWidth(),
+            height: canvas.getHeight(),
+            ratio: canvas.getPixelRatio(),
+            bottom,
+            transform: this.transform.getMatrix(),
+            viewports: viewports.map((viewport) => [viewport.viewportKey, viewport.left, viewport.top, viewport.width, viewport.height, viewport.viewportScrollX, viewportKeys.has(viewport.viewportKey) ? viewport.viewportScrollY : null]),
+        });
+        return { key, bottom, viewportKeys };
+    }
+
+    beginScrollbarDrag(viewport: Viewport) {
+        if (this._parent.classType !== RENDER_CLASS_TYPE.ENGINE) {
+            return;
+        }
+
+        this._scrollbarDragViewport = viewport;
+        this._isScrollbarSeeking = false;
+        this._isScrollbarPreviewDirty = false;
+    }
+
+    updateScrollbarDrag(viewport: Viewport) {
+        if (viewport !== this._scrollbarDragViewport) {
+            return;
+        }
+
+        const now = Tools.now();
+        this._lastScrollbarSeekInputAt = now;
+        this._isScrollbarPreviewDirty = true;
+        if (this._isScrollbarSeeking) {
+            return;
+        }
+
+        const renderedPosition = this._renderedViewportScrollPositions.get(viewport.viewportKey);
+        if (!renderedPosition) {
+            return;
+        }
+
+        const { scaleX, scaleY } = this.getAncestorScale();
+        const viewportWidth = (viewport.width ?? 0) / Math.max(Math.abs(scaleX), Number.EPSILON);
+        const viewportHeight = (viewport.height ?? 0) / Math.max(Math.abs(scaleY), Number.EPSILON);
+        const isOutsideRenderedViewport = Math.abs(viewport.viewportScrollX - renderedPosition.viewportScrollX) >= viewportWidth ||
+            Math.abs(viewport.viewportScrollY - renderedPosition.viewportScrollY) >= viewportHeight;
+        if (isOutsideRenderedViewport) {
+            this._isScrollbarSeeking = true;
+        }
+    }
+
+    endScrollbarDrag(viewport: Viewport) {
+        if (viewport !== this._scrollbarDragViewport) {
+            return;
+        }
+
+        this._scrollbarDragViewport = null;
+        this._isScrollbarSeeking = false;
+        this._isScrollbarPreviewDirty = false;
+    }
+
+    isScrollRenderPending() {
+        return this._preserveEngineOnRender;
+    }
+
     makeDirtyNoParent(state: boolean = true) {
+        if (state) {
+            this.invalidateViewportCacheReuse();
+        }
+        this._preserveEngineOnRender = false;
         this._layers.forEach((layer) => {
             layer.makeDirty(state);
         });
@@ -333,35 +618,6 @@ export class Scene extends Disposable {
     setDefaultCursor(val: CURSOR_TYPE) {
         this._defaultCursor = val;
         this.resetCursor();
-    }
-
-    /**
-     * @deprecated use transformByState instead.
-     * @param width
-     * @param height
-     */
-    resize(width?: number, height?: number) {
-        const preWidth = this.width;
-        if (width !== undefined) {
-            this.width = width;
-        }
-
-        const preHeight = this.height;
-        if (height !== undefined) {
-            this.height = height;
-        }
-
-        this._transformHandler();
-        this.onTransformChange$.emitEvent({
-            type: TRANSFORM_CHANGE_OBSERVABLE_TYPE.resize,
-            value: {
-                width: this.width,
-                height: this.height,
-            },
-            preValue: { width: preWidth, height: preHeight },
-        });
-
-        return this;
     }
 
     /**
@@ -711,6 +967,12 @@ export class Scene extends Disposable {
             const viewport = this._viewports[i];
             if (viewport.viewportKey === key) {
                 this._viewports.splice(i, 1);
+                this._renderedViewportScrollPositions.delete(key);
+                if (viewport === this._scrollbarDragViewport) {
+                    this._scrollbarDragViewport = null;
+                    this._isScrollbarSeeking = false;
+                    this._isScrollbarPreviewDirty = false;
+                }
                 return viewport;
             }
         }
@@ -732,20 +994,187 @@ export class Scene extends Disposable {
         }
     }
 
+    private _createScrollRenderState(pixelRatio: number): ISceneScrollRenderState {
+        const dirtyBounds: IBoundRectNoAngle[] = [];
+        const scrollRenderInfos: IScrollRenderInfo[] = [];
+        const viewportInfos = new Map<string, IViewportInfo>();
+        const { scaleX, scaleY } = this.getAncestorScale();
+        let canPreserveEngine = true;
+
+        const viewportStates = this._viewports
+            .filter((viewport) => viewport.shouldIntoRender())
+            .map((viewport) => createViewportScrollRenderState(viewport, scaleX, scaleY));
+
+        for (const [index, viewportState] of viewportStates.entries()) {
+            const { viewportInfo, scrollRenderInfo } = viewportState;
+            viewportInfos.set(viewportInfo.viewportKey, viewportInfo);
+            if (!viewportState.canPreserveEngine) {
+                canPreserveEngine = false;
+                continue;
+            }
+            dirtyBounds.push(...viewportState.dirtyBounds);
+            if (scrollRenderInfo) {
+                const followingViewportBounds = viewportStates
+                    .slice(index + 1)
+                    .map((state) => state.viewportInfo.viewPortPosition)
+                    .filter((bounds): bounds is IBoundRectNoAngle => bounds != null);
+                const { bounds: viewportBounds, offsetX, offsetY } = scrollRenderInfo;
+                const bounds = trimSharedViewportEdges(viewportBounds, followingViewportBounds);
+                // A partial device pixel at a viewport edge can contain both header and sheet pixels.
+                const pixelCoordinates = [...Object.values(viewportBounds), ...Object.values(bounds), offsetX, offsetY];
+                if (isInvalidScrollBounds(bounds, offsetX, offsetY) ||
+                    pixelCoordinates.some((value) => !Number.isInteger(precisionTo(value * pixelRatio, 6)))) {
+                    canPreserveEngine = false;
+                    continue;
+                }
+                dirtyBounds.push(...createScrollRepaintBounds(viewportBounds, bounds, offsetX, offsetY));
+                scrollRenderInfos.push({ bounds, offsetX, offsetY });
+            }
+        }
+
+        return { canPreserveEngine, dirtyBounds, scrollRenderInfos, viewportInfos };
+    }
+
+    private _renderScrollbarSeekPreview(canvas: Canvas) {
+        if (!this._isScrollbarPreviewDirty) {
+            return;
+        }
+
+        const ctx = canvas.getContext();
+        const pixelRatio = canvas.getPixelRatio();
+        for (const viewport of this._viewports) {
+            if (viewport.shouldIntoRender()) {
+                viewport.renderScrollbarOnly(ctx, pixelRatio);
+            }
+        }
+        this._isScrollbarPreviewDirty = false;
+    }
+
+    private _shouldDeferScrollbarSeekRender(now: number) {
+        if (!this._isScrollbarSeeking) {
+            return false;
+        }
+
+        const hasSettled = now - this._lastScrollbarSeekInputAt >= SCROLLBAR_SEEK_SETTLE_MS;
+        if (hasSettled) {
+            return false;
+        }
+
+        const frameInterval = this.getEngine()?.getEstimatedFrameInterval() ?? 1000 / 60;
+        const expensiveRenderThreshold = Math.max(
+            SCROLLBAR_SEEK_EXPENSIVE_RENDER_MIN_MS,
+            frameInterval * SCROLLBAR_SEEK_EXPENSIVE_RENDER_FRAME_INTERVALS
+        );
+        return this._estimatedFullRenderDuration >= expensiveRenderThreshold;
+    }
+
+    private _recordRenderedViewportScrollPositions() {
+        for (const viewport of this._viewports) {
+            if (viewport.shouldIntoRender()) {
+                this._renderedViewportScrollPositions.set(viewport.viewportKey, {
+                    viewportScrollX: viewport.viewportScrollX,
+                    viewportScrollY: viewport.viewportScrollY,
+                });
+            }
+        }
+    }
+
+    private _recordFullRenderDuration(duration: number, isScrollbarSeekRender: boolean) {
+        if (!isScrollbarSeekRender || this._estimatedFullRenderDuration === 0) {
+            this._estimatedFullRenderDuration = duration;
+            return;
+        }
+
+        this._estimatedFullRenderDuration +=
+            (duration - this._estimatedFullRenderDuration) * SCROLLBAR_SEEK_RENDER_COST_SAMPLE_WEIGHT;
+    }
+
+    private _notifyAfterRender(canvasInstance: Nullable<Canvas>) {
+        if (!canvasInstance) {
+            this._afterRender$.next(canvasInstance);
+            return false;
+        }
+
+        return canvasInstance.getContext().detectBitmapMutation(() => this._afterRender$.next(canvasInstance));
+    }
+
     render(parentCtx?: UniverRenderingContext) {
         if (!this.isDirty()) {
             return;
         }
 
-        !parentCtx && this.getEngine()?.clearCanvas();
-
         const layers = this._layers.sort(sortRules);
         const canvasInstance = this.getEngine()?.getCanvas();
-        this._beforeRender$.next(canvasInstance);
-        for (let i = 0, len = layers.length; i < len; i++) {
-            layers[i].render(parentCtx, i === len - 1);
+        this._prepareRender$.next();
+        const shouldTryPreservingEngine = this._preserveEngineOnRender &&
+            !this._hasPostRenderCanvasMutation &&
+            parentCtx == null &&
+            canvasInstance != null;
+        const isScrollbarSeekRender = this._isScrollbarSeeking && parentCtx == null && canvasInstance != null;
+        const shouldMeasureFullRender = parentCtx == null && canvasInstance != null;
+        const fullRenderStartedAt = Tools.now();
+        if (isScrollbarSeekRender) {
+            this._renderScrollbarSeekPreview(canvasInstance);
         }
-        this._afterRender$.next(canvasInstance);
+        if (isScrollbarSeekRender && this._shouldDeferScrollbarSeekRender(fullRenderStartedAt)) {
+            this.getEngine()?.renderFrameTags$.next(['scrollDetailDeferred', true]);
+            return;
+        }
+
+        const retainedViewportCache = !parentCtx && !shouldTryPreservingEngine && this._viewportCacheReusePending && !this._viewportCacheReuseBlocked
+            ? this._getViewportCacheGeometry()
+            : null;
+        const canRetainViewportCache = retainedViewportCache?.key === this._renderedViewportCacheKey &&
+            this._viewports.every((viewport) => !viewport.shouldIntoRender() || (!viewport.isDirty && !viewport.isForceDirty));
+        this._viewportCacheReusePending = false;
+        this._preserveEngineOnRender = false;
+        let layerRenderOptions: ILayerRenderOptions | undefined;
+
+        if (shouldTryPreservingEngine) {
+            const pixelRatio = canvasInstance.getPixelRatio();
+            const scrollRenderState = this._createScrollRenderState(pixelRatio);
+            const { canPreserveEngine, dirtyBounds, scrollRenderInfos, viewportInfos } = scrollRenderState;
+            if (canPreserveEngine) {
+                scrollAndClearCanvas(
+                    canvasInstance.getContext(),
+                    pixelRatio,
+                    scrollRenderInfos,
+                    dirtyBounds
+                );
+                layerRenderOptions = {
+                    dirtyBounds,
+                    preserveCache: true,
+                    viewportInfos,
+                };
+            } else {
+                this.getEngine()?.clearCanvas();
+                layerRenderOptions = { viewportInfos };
+            }
+        } else if (!parentCtx) {
+            this.getEngine()?.clearCanvas();
+        }
+
+        if (retainedViewportCache && canRetainViewportCache) {
+            layerRenderOptions = { ...layerRenderOptions, retainedViewportCache };
+        }
+        this.getEngine()?.renderFrameTags$.next(['retainedViewportCache', false]);
+        this._beforeRender$.next(canvasInstance);
+        try {
+            for (let i = 0, len = layers.length; i < len; i++) {
+                layers[i].render(parentCtx, i === len - 1, layerRenderOptions);
+            }
+        } catch (error) {
+            this.invalidateViewportCacheReuse();
+            this._renderedViewportCacheKey = null;
+            throw error;
+        }
+        this._renderedViewportCacheKey = parentCtx ? null : this._getViewportCacheGeometry()?.key ?? null;
+        this._viewportCacheReuseBlocked = parentCtx != null;
+        this._hasPostRenderCanvasMutation = this._notifyAfterRender(canvasInstance);
+        this._recordRenderedViewportScrollPositions();
+        if (shouldMeasureFullRender) {
+            this._recordFullRenderDuration(Tools.now() - fullRenderStartedAt, isScrollbarSeekRender);
+        }
     }
 
     async requestRender(parentCtx?: UniverRenderingContext) {
@@ -809,15 +1238,6 @@ export class Scene extends Disposable {
     }
 
     /**
-     * @deprecated use `getScrollXYInfoByViewport` instead.
-     * @param pos
-     * @param viewPort
-     */
-    getVpScrollXYInfoByPosToVp(pos: Vector2, viewPort?: Viewport) {
-        return this.getScrollXYInfoByViewport(pos, viewPort);
-    }
-
-    /**
      * getViewportScrollXYInfo by viewport under cursor position
      * prev getScrollXYByRelativeCoords
      * @param pos
@@ -847,15 +1267,6 @@ export class Scene extends Disposable {
             x,
             y,
         };
-    }
-
-    /**
-     * @deprecated use `getCoordRelativeToViewport` instead
-     * @param coord
-     * @returns
-     */
-    getRelativeToViewportCoord(coord: Vector2) {
-        return this.getCoordRelativeToViewport(coord);
     }
 
     /**
@@ -937,12 +1348,15 @@ export class Scene extends Disposable {
 
         this.clearLayer();
         this.clearViewports();
+        this._renderedViewportScrollPositions.clear();
+        this._scrollbarDragViewport = null;
         this.detachControl();
         this.onTransformChange$?.complete();
         this._inputManager?.dispose();
         this._inputManager = null;
         this._transformer?.dispose();
         this._transformer = null;
+        this._prepareRender$.complete();
 
         this.onFileLoaded$.complete();
         this.onClick$.complete();
@@ -963,8 +1377,6 @@ export class Scene extends Disposable {
         this.onDblclick$.complete();
         this.onTripleClick$.complete();
         this.onMouseWheel$.complete();
-        this.onKeyDown$.complete();
-        this.onKeyUp$.complete();
         this._addObject$.complete();
 
         super.dispose();
@@ -975,7 +1387,7 @@ export class Scene extends Disposable {
      * @param {Vector2} coord
      * @return {Nullable<BaseObject | Scene>} object under the pointer
      */
-    pick(coord: Vector2): Nullable<BaseObject | Scene> {
+    pick(coord: Vector2, deviceType?: DeviceType): Nullable<BaseObject | Scene> {
         let pickedViewport = this.getActiveViewportByCoord(coord);
 
         if (!pickedViewport) {
@@ -998,12 +1410,24 @@ export class Scene extends Disposable {
         const objectOrder = this.getAllObjectsByOrderForPick().reverse();
         const objectLength = objectOrder.length;
 
+        let nearestControl: Control | null = null;
+        let controlDistance = Number.POSITIVE_INFINITY;
+
         for (let i = 0; i < objectLength; i++) {
             const testObject = objectOrder[i];
             if (!testObject.visible || !testObject.evented || (testObject.isInGroup && testObject.parent?.classType === RENDER_CLASS_TYPE.GROUP && testObject.isDrawingObject)) {
                 continue;
             }
             const svCoord = vecFromSheetContent;
+            // Resolve overlapping touch targets by distance, without reaching through a higher overlay.
+            if (deviceType === DeviceType.Touch && testObject instanceof Control) {
+                const distance = testObject.getTouchHitDistance(svCoord);
+                if (distance < controlDistance) {
+                    nearestControl = testObject;
+                    controlDistance = distance;
+                }
+                continue;
+            }
             // if (o.isInGroup && o.parent?.classType === RENDER_CLASS_TYPE.GROUP) {
             //     const { cumLeft, cumTop } = this._getGroupCumLeftRight(o);
             //     svCoord = svCoord.clone().add(Vector2.FromArray([-cumLeft, -cumTop]));
@@ -1011,7 +1435,7 @@ export class Scene extends Disposable {
 
             if (testObject.isHit(svCoord)) {
                 if (testObject.classType === RENDER_CLASS_TYPE.SCENE_VIEWER) {
-                    const pickedObject = (testObject as SceneViewer).pick(svCoord);
+                    const pickedObject = (testObject as SceneViewer).pick(svCoord, deviceType);
                     if (pickedObject) {
                         isPickedObject = pickedObject;
                     } else {
@@ -1025,12 +1449,16 @@ export class Scene extends Disposable {
                 testObject.classType === RENDER_CLASS_TYPE.SCENE_VIEWER &&
                 (testObject as SceneViewer).allowSelectedClipElement()
             ) {
-                const pickedObject = (testObject as SceneViewer).pick(svCoord);
+                const pickedObject = (testObject as SceneViewer).pick(svCoord, deviceType);
                 if (pickedObject) {
                     isPickedObject = pickedObject;
                     break;
                 }
             }
+        }
+
+        if (nearestControl) {
+            return nearestControl;
         }
 
         if (!isPickedObject && this._parent.classType === RENDER_CLASS_TYPE.ENGINE) {

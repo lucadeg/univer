@@ -16,39 +16,61 @@
 
 import type { IAccessor } from '@univerjs/core';
 import type { IMenuItem } from '@univerjs/ui';
-import { UniverInstanceType } from '@univerjs/core';
-import { RangeProtectionPermissionEditPoint, WorkbookEditablePermission, WorksheetEditPermission } from '@univerjs/sheets';
-import { getCurrentRangeDisable$ } from '@univerjs/sheets-ui';
+import { IUniverInstanceService, SheetTypes, UniverInstanceType } from '@univerjs/core';
+import {
+    RangeProtectionPermissionEditPoint,
+    WorkbookEditablePermission,
+    WorksheetEditPermission,
+} from '@univerjs/sheets';
+import { deriveStateFromActiveSheet$, getCurrentRangeDisable$ } from '@univerjs/sheets-ui';
 import { getMenuHiddenObservable, MenuItemType } from '@univerjs/ui';
+import { combineLatest, map, of } from 'rxjs';
+import type { LocaleKey } from '../locale/types';
 import { InsertCellImageCommand, InsertFloatImageCommand } from '../commands/commands/insert-image.command';
+import { getDrawingMenuDisabled$ } from '../services/drawing-permission';
 
 export const SHEETS_IMAGE_MENU_ID = 'sheet.menu.image';
 
-export function ImageMenuFactory(accessor: IAccessor): IMenuItem {
+function getCellImageMenuDisabled$(accessor: IAccessor) {
+    return deriveStateFromActiveSheet$(accessor.get(IUniverInstanceService), true, ({ worksheet }) => {
+        if (worksheet.getConfig().type === SheetTypes.CHART) return of(true);
+        return getCurrentRangeDisable$(accessor, {
+            workbookTypes: [WorkbookEditablePermission],
+            worksheetTypes: [WorksheetEditPermission],
+            rangeTypes: [RangeProtectionPermissionEditPoint],
+        });
+    });
+}
+
+export function ImageMenuFactory(accessor: IAccessor): IMenuItem<LocaleKey> {
     return {
         id: SHEETS_IMAGE_MENU_ID,
         type: MenuItemType.SUBITEMS,
         icon: 'AddImageIcon',
-        tooltip: 'sheetImage.title',
+        tooltip: 'sheets-drawing-ui.title',
         hidden$: getMenuHiddenObservable(accessor, UniverInstanceType.UNIVER_SHEET),
-        disabled$: getCurrentRangeDisable$(accessor, { workbookTypes: [WorkbookEditablePermission], worksheetTypes: [WorksheetEditPermission], rangeTypes: [RangeProtectionPermissionEditPoint] }),
+        disabled$: combineLatest([getDrawingMenuDisabled$(accessor), getCellImageMenuDisabled$(accessor)]).pipe(
+            map(([floating, cell]) => floating && cell)
+        ),
     };
 }
 
-export function UploadFloatImageMenuFactory(_accessor: IAccessor): IMenuItem {
+export function UploadFloatImageMenuFactory(accessor: IAccessor): IMenuItem<LocaleKey> {
     return {
         id: InsertFloatImageCommand.id,
-        title: 'sheetImage.upload.float',
+        title: 'sheets-drawing-ui.upload.float',
+        disabled$: getDrawingMenuDisabled$(accessor),
         type: MenuItemType.BUTTON,
-        hidden$: getMenuHiddenObservable(_accessor, UniverInstanceType.UNIVER_SHEET),
+        hidden$: getMenuHiddenObservable(accessor, UniverInstanceType.UNIVER_SHEET),
     };
 }
 
-export function UploadCellImageMenuFactory(_accessor: IAccessor): IMenuItem {
+export function UploadCellImageMenuFactory(accessor: IAccessor): IMenuItem<LocaleKey> {
     return {
         id: InsertCellImageCommand.id,
-        title: 'sheetImage.upload.cell',
+        title: 'sheets-drawing-ui.upload.cell',
+        disabled$: getCellImageMenuDisabled$(accessor),
         type: MenuItemType.BUTTON,
-        hidden$: getMenuHiddenObservable(_accessor, UniverInstanceType.UNIVER_SHEET),
+        hidden$: getMenuHiddenObservable(accessor, UniverInstanceType.UNIVER_SHEET),
     };
 }

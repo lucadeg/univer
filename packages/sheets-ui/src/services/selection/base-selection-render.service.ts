@@ -25,24 +25,41 @@ import type {
     IRangeWithCoord,
     Nullable,
 } from '@univerjs/core';
-import type { IMouseEvent, IPointerEvent, IRenderModule, Scene, SpreadsheetSkeleton, Viewport } from '@univerjs/engine-render';
+import type {
+    IMouseEvent,
+    IPointerEvent,
+    IRenderModule,
+    Scene,
+    SpreadsheetSkeleton,
+    Viewport,
+} from '@univerjs/engine-render';
 import type { ISelectionStyle, ISelectionWithCoord, ISelectionWithStyle } from '@univerjs/sheets';
 import type { Theme } from '@univerjs/themes';
 import type { IShortcutService } from '@univerjs/ui';
 import type { Observable, Subscription } from 'rxjs';
-import type { SheetSkeletonManagerService } from '../sheet-skeleton-manager.service';
 import {
     convertCellToRange,
     createIdentifier,
     Disposable,
+    IConfigService,
     InterceptorManager,
     RANGE_TYPE,
     ThemeService,
 } from '@univerjs/core';
 import { ScrollTimer, ScrollTimerType, SHEET_VIEWPORT_KEY, Vector2 } from '@univerjs/engine-render';
-import { attachSelectionWithCoord, convertPrimaryWithCoordToPrimary, REF_SELECTIONS_ENABLED, SELECTIONS_ENABLED } from '@univerjs/sheets';
+import {
+    attachSelectionWithCoord,
+    convertPrimaryWithCoordToPrimary,
+    REF_SELECTIONS_ENABLED,
+    SELECTIONS_ENABLED,
+} from '@univerjs/sheets';
+import { IPlatformService } from '@univerjs/ui';
 import { BehaviorSubject, Subject } from 'rxjs';
+import type { IUniverSheetsUIConfig } from '../../config/config';
+import type { SheetSkeletonManagerService } from '../sheet-skeleton-manager.service';
 import { SHEET_COMPONENT_SELECTION_LAYER_INDEX } from '../../common/keys';
+import { isSheetContextMenuGesture, isSheetMultiSelectModifier } from '../../common/selection-input';
+import { SHEETS_UI_PLUGIN_CONFIG_KEY } from '../../config/config';
 import { genNormalSelectionStyle, RANGE_FILL_PERMISSION_CHECK, RANGE_MOVE_PERMISSION_CHECK } from './const';
 import { SelectionControl } from './selection-control';
 import { SelectionLayer } from './selection-layer';
@@ -65,17 +82,9 @@ export interface ISheetSelectionRenderService {
         RANGE_FILL_PERMISSION_CHECK: IInterceptor<boolean, { x: number; y: number; skeleton: SpreadsheetSkeleton; scene: Scene }>;
     }>;
 
-    /** @deprecated This should not be provided by the selection render service. */
-    getViewPort(): Viewport; // AutoFill
-
     getSkeleton(): SpreadsheetSkeleton;
 
     getSelectionControls(): SelectionControl[];
-
-    /**
-     * @deprecated Please use `getCellWithCoordByOffset` instead.
-     */
-    getSelectionCellByPosition(x: number, y: number): ICellWithCoord;
 
     getCellWithCoordByOffset(x: number, y: number, skeleton?: SpreadsheetSkeleton): Nullable<ICellWithCoord>; // drawing
 
@@ -201,6 +210,21 @@ export class BaseSelectionRenderService extends Disposable implements ISheetSele
         this._initMoving();
     }
 
+    override dispose(): void {
+        if (this._disposed) {
+            return;
+        }
+
+        this._clearRuntime();
+
+        this._controlFillConfig$.complete();
+        this._selectionMoveEnd$.complete();
+        this._selectionMoving$.complete();
+        this._selectionMoveStart$.complete();
+
+        super.dispose();
+    }
+
     /**
      * If true, the selector will respond to the range of merged cells and automatically extend the selected range. If false, it will ignore the merged cells.
      */
@@ -229,11 +253,6 @@ export class BaseSelectionRenderService extends Disposable implements ISheetSele
     //     this._setSelectionStyle(genNormalSelectionStyle(this._themeService));
     // }
 
-    /** @deprecated This should not be provided by the selection render service. */
-    getViewPort(): Viewport {
-        return this._activeViewport!;
-    }
-
     setSingleSelectionEnabled(enabled: boolean = false): void {
         this._singleSelectionEnabled = enabled;
     }
@@ -246,7 +265,9 @@ export class BaseSelectionRenderService extends Disposable implements ISheetSele
             columnHeaderHeight,
             columnHeaderHeightAndMarginTop,
         } = skeleton;
+        const config = this._injector.get(IConfigService).getConfig<IUniverSheetsUIConfig>(SHEETS_UI_PLUGIN_CONFIG_KEY);
         const control = new SelectionControl(scene, zIndex, this._selectionTheme, {
+            enableAutoFill: config?.enableFillHandle,
             highlightHeader: this._highlightHeader,
             rowHeaderWidth,
             columnHeaderHeight,
@@ -340,7 +361,9 @@ export class BaseSelectionRenderService extends Disposable implements ISheetSele
      */
     getSelectionDataWithStyle(): ISelectionWithCoord[] {
         const selectionControls = this._selectionControls;
-        if (this._skeleton.worksheet) {
+        // Removing a worksheet disposes its skeleton and clears the `worksheet` it was built from, while the
+        // render services keep the disposed instance until the skeleton manager publishes the next one.
+        if (this._skeleton?.worksheet) {
             const [unitId, sheetId] = this._skeleton.getLocation();
             return selectionControls.map((control) => {
                 const v = control.getValue();
@@ -373,6 +396,16 @@ export class BaseSelectionRenderService extends Disposable implements ISheetSele
         return control;
     }
 
+    protected _clearRuntime(): void {
+        this._clearUpdatingListeners();
+        this._reset();
+        this._escapeShortcutDisposable?.dispose();
+        this._escapeShortcutDisposable = null;
+        this._skeleton = undefined!;
+        this._activeViewport = null;
+        this._selectionMoving = false;
+    }
+
     protected _clearAllSelectionControls(): void {
         const allSelectionControls = this._selectionControls;
         for (const control of allSelectionControls) {
@@ -383,7 +416,7 @@ export class BaseSelectionRenderService extends Disposable implements ISheetSele
     }
 
     protected _getFreeze(): Nullable<IFreeze> {
-        const freeze = this._sheetSkeletonManagerService.getCurrentParam()?.skeleton.getWorksheetConfig().freeze;
+        const freeze = this._sheetSkeletonManagerService.getCurrentParam()?.skeleton.worksheet.getFreeze();
         return freeze;
     }
 
@@ -502,6 +535,11 @@ export class BaseSelectionRenderService extends Disposable implements ISheetSele
         // #region onPointerMove$
         // eslint-disable-next-line max-lines-per-function, complexity
         this._scenePointerMoveSub = scene.onPointerMove$.subscribeEvent((moveEvt: IPointerEvent | IMouseEvent) => {
+            if (moveEvt.buttons === 0) {
+                this.endSelection();
+                return;
+            }
+
             const { offsetX: moveOffsetX, offsetY: moveOffsetY } = moveEvt;
 
             const { x: newMoveOffsetX, y: newMoveOffsetY } = scene.getCoordRelativeToViewport(Vector2.FromArray([moveOffsetX, moveOffsetY]));
@@ -604,7 +642,7 @@ export class BaseSelectionRenderService extends Disposable implements ISheetSele
                     const shouldResetX = startXY.x !== endXY.x && isCrossingX && xCrossTime % 2 === 1;
                     const shouldResetY = startXY.y !== endXY.y && isCrossingY && yCrossTime % 2 === 1;
 
-                    if (shouldResetX || shouldResetY) {
+                    if (rangeType !== RANGE_TYPE.NORMAL && (shouldResetX || shouldResetY)) {
                         viewportMain.scrollToBarPos({
                             x: shouldResetX ? startXY.x : undefined,
                             y: shouldResetY ? startXY.y : undefined,
@@ -648,13 +686,6 @@ export class BaseSelectionRenderService extends Disposable implements ISheetSele
         // #endregion
     }
 
-    /**
-     * @deprecated Please use `getCellWithCoordByOffset` instead.
-     */
-    getSelectionCellByPosition(x: number, y: number): ICellWithCoord {
-        return this.getCellWithCoordByOffset(x, y);
-    }
-
     getCellWithCoordByOffset(x: number, y: number, skeletonParam?: SpreadsheetSkeleton): ICellWithCoord {
         const scene = this._scene;
         const skeleton = skeletonParam ?? this._skeleton;
@@ -691,8 +722,8 @@ export class BaseSelectionRenderService extends Disposable implements ISheetSele
         const targetViewport = this._getViewportByCell(currSelectionRange.endRow, currSelectionRange.endColumn) ?? viewportMain;
 
         const scrollXY = scene.getScrollXYInfoByViewport(
-            Vector2.FromArray([this._startViewportPosX, this._startViewportPosY]),
-            targetViewport
+            Vector2.FromArray([offsetX, offsetY]),
+            rangeType === RANGE_TYPE.NORMAL ? undefined : targetViewport
         );
 
         const { scaleX, scaleY } = scene.getAncestorScale();
@@ -741,7 +772,7 @@ export class BaseSelectionRenderService extends Disposable implements ISheetSele
 
     protected _clearUpdatingListeners(): void {
         const scene = this._scene;
-        scene.enableObjectsEvent();
+        scene?.enableObjectsEvent();
 
         this._scenePointerMoveSub?.unsubscribe();
         this._scenePointerMoveSub = null;
@@ -805,7 +836,9 @@ export class BaseSelectionRenderService extends Disposable implements ISheetSele
                 { firstMatch: true } // for visible
             );
 
-            if (!primaryWithCoord) return;
+            if (!primaryWithCoord) {
+                return;
+            }
 
             const rangeWithCoord = convertCellToRange(primaryWithCoord);
             return {
@@ -850,13 +883,23 @@ export class BaseSelectionRenderService extends Disposable implements ISheetSele
         //#endregion
     }
 
+    protected _isContextMenuGesture(evt: IPointerEvent | IMouseEvent): boolean {
+        return isSheetContextMenuGesture(evt, this._injector.get(IPlatformService).isMac, this.inRefSelectionMode());
+    }
+
+    protected _isMultiSelectModifier(evt: IPointerEvent | IMouseEvent): boolean {
+        return isSheetMultiSelectModifier(evt, this._injector.get(IPlatformService).isMac);
+    }
+
     protected _checkClearPreviousControls(evt: IPointerEvent | IMouseEvent): void {
         const curControls = this.getSelectionControls();
-        if (curControls.length === 0) return;
+        if (curControls.length === 0) {
+            return;
+        }
 
-        // In addition to pressing the ctrl or shift key, we must clear the previous selection.
         if (
-            (!evt.ctrlKey && !evt.shiftKey && !this._remainLastEnabled) ||
+            (this._isContextMenuGesture(evt) && !this.inRefSelectionMode()) ||
+            (!this._isMultiSelectModifier(evt) && !evt.shiftKey && !this._remainLastEnabled) ||
             (this._singleSelectionEnabled && !evt.shiftKey)
         ) {
             this._clearAllSelectionControls();
@@ -871,25 +914,32 @@ export class BaseSelectionRenderService extends Disposable implements ISheetSele
         activeControl: SelectionControl
     ): void {
         const { actualRow, actualColumn, mergeInfo: actualMergeInfo } = currentCell;
-        this._startRangeWhenPointerDown = { ...currentCell.mergeInfo };
+        const anchorRange = { ...actualMergeInfo };
+        if (rangeType === RANGE_TYPE.ROW) {
+            anchorRange.startRow = actualRow;
+            anchorRange.endRow = actualRow;
+        } else if (rangeType === RANGE_TYPE.COLUMN) {
+            anchorRange.startColumn = actualColumn;
+            anchorRange.endColumn = actualColumn;
+        }
+        this._startRangeWhenPointerDown = anchorRange;
 
         // Get the maximum range selected based on the two cells selected with Shift key.
-        const newStartRow = Math.min(actualRow, startSelectionRange.startRow, actualMergeInfo.startRow);
-        const newEndRow = Math.max(actualRow, startSelectionRange.endRow, actualMergeInfo.endRow);
-        const newStartColumn = Math.min(actualColumn, startSelectionRange.startColumn, actualMergeInfo.startColumn);
-        const newEndColumn = Math.max(actualColumn, startSelectionRange.endColumn, actualMergeInfo.endColumn);
+        const newStartRow = Math.min(startSelectionRange.startRow, anchorRange.startRow);
+        const newEndRow = Math.max(startSelectionRange.endRow, anchorRange.endRow);
+        const newStartColumn = Math.min(startSelectionRange.startColumn, anchorRange.startColumn);
+        const newEndColumn = Math.max(startSelectionRange.endColumn, anchorRange.endColumn);
 
-        /**
-         * Calculate whether there are merged cells within the range. If there are, recursively expand the selection again.
-         */
-        const range = skeleton.expandRangeByMerge({
+        const range = {
             startRow: newStartRow,
             startColumn: newStartColumn,
             endRow: newEndRow,
             endColumn: newEndColumn,
-        });
+        };
+        // Header selections keep exact row/column boundaries; normal selections include intersecting merged cells.
+        const rangeWithMergedCells = this._shouldDetectMergedCells ? skeleton.expandRangeByMerge(range) : range;
         const selectionWithStyle = {
-            range,
+            range: rangeWithMergedCells,
             primary: convertPrimaryWithCoordToPrimary(currentCell),
             style: null,
         };
@@ -932,12 +982,6 @@ export function getTopLeftSelectionOfCurrSheet(skeleton: SpreadsheetSkeleton): I
         endColumn: 0,
     });
 }
-
-/**
- * @deprecated use `getTopLeftSelectionOfCurrSheet` instead
- */
-const getTopLeftSelection = getTopLeftSelectionOfCurrSheet;
-export { getTopLeftSelection };
 
 export function genSelectionByRange(skeleton: SpreadsheetSkeleton, range: IRange): ISelectionWithStyle {
     const topLeftCell = skeleton.worksheet.getCellInfoInMergeData(range.startRow, range.startColumn);

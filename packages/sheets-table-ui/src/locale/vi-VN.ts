@@ -17,11 +17,25 @@
 import type enUS from './en-US';
 
 const locale: typeof enUS = {
-    'sheets-table': {
+    'sheets-table-ui': {
+        defaultStyleNumber: 'Kiểu mặc định {0}',
+        customStyleNumber: 'Kiểu tùy chỉnh {0}',
+        removeCustomStyle: 'Xóa kiểu tùy chỉnh {0}',
+        calculatedColumn: 'Cột tính toán',
+        columnFormula: 'Công thức',
+        columnFormulaHint: 'Thay ngay {0} ô dữ liệu, không gồm tiêu đề và tổng. Dừng điền tự động giữ nguyên các ô hiện có. Có thể hoàn tác.',
+        applyColumnFormula: 'Áp dụng cho toàn cột',
+        stopColumnFormula: 'Dừng điền tự động',
+        columnFormulaApplied: 'Đã áp dụng thiết lập',
+        settings: 'Cài đặt bảng',
+        showFilterButtons: 'Hiển thị nút lọc',
+        columnFilterButtons: 'Nút lọc theo cột',
+        filterButtonsHint: 'Ẩn nút vẫn giữ các điều kiện lọc hiện có.',
+        settingsError: 'Không thể lưu. Bảng có thể đã thay đổi. Hãy mở lại cài đặt và thử lại.',
         title: 'Bảng',
         selectRange: 'Chọn phạm vi bảng',
         rename: 'Đổi tên bảng',
-        renamePlaceholder: 'Enter table name',
+        renamePlaceholder: 'Nhập tên bảng',
         updateRange: 'Cập nhật phạm vi bảng',
         tableRangeWithMergeError: 'Phạm vi bảng không thể chồng lấp với các ô đã được hợp nhất',
         tableRangeWithOtherTableError: 'Phạm vi bảng không thể chồng lấp với các bảng khác',
@@ -39,13 +53,16 @@ const locale: typeof enUS = {
         footer: 'Chân trang',
         firstLine: 'Dòng đầu tiên',
         secondLine: 'Dòng thứ hai',
-        columnPrefix: 'Cột',
-        tablePrefix: 'Bảng',
         tableNameError: 'Tên bảng không thể chứa khoảng trắng, không được bắt đầu bằng số và không được trùng với tên bảng đã có',
         columnMenu: {
-            'insert-left': 'Insert 1 table column left',
-            'insert-right': 'Insert 1 table column right',
-            delete: 'Delete table column',
+            'insert-left': 'Chèn 1 cột bảng bên trái',
+            'insert-right': 'Chèn 1 cột bảng bên phải',
+            delete: 'Xóa cột bảng',
+        },
+
+        sort: {
+            'sort-asc': 'Tăng dần',
+            'sort-desc': 'Giảm dần',
         },
 
         insert: {
@@ -90,7 +107,7 @@ const locale: typeof enUS = {
                 notBetween: 'Không trong khoảng',
                 above: 'Lớn hơn',
                 below: 'Nhỏ hơn',
-                topN: 'Top {0}',
+                topN: 'Trên cùng {0}',
             },
         },
         date: {
@@ -139,12 +156,20 @@ const locale: typeof enUS = {
             },
         },
         filter: {
+            title: 'Bộ lọc',
             'by-values': 'Theo giá trị',
+            'by-colors': 'Theo màu',
             'by-conditions': 'Theo điều kiện',
+            back: 'Quay lại',
+            resize: 'Thay đổi kích thước',
+            'filter-by-cell-fill-color': 'Màu nền ô',
+            'filter-by-cell-text-color': 'Màu chữ ô',
+            'filter-by-color-none': 'Cột này chỉ chứa một màu',
             'clear-filter': 'Xóa lọc',
             cancel: 'Hủy bỏ',
             confirm: 'Xác nhận',
             'search-placeholder': 'Sử dụng khoảng trắng để tách các từ khóa',
+            'input-values-placeholder': 'Vui lòng nhập',
             'select-all': 'Chọn tất cả',
         },
     },

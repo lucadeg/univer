@@ -15,7 +15,7 @@
  */
 
 import type { Injector, Univer, Workbook } from '@univerjs/core';
-import { BooleanNumber, ICommandService, IUniverInstanceService, RedoCommand, UndoCommand, UniverInstanceType } from '@univerjs/core';
+import { BooleanNumber, ICommandService, IUniverInstanceService, RedoCommand, UndoCommand, UniverInstanceType, WorksheetHiddenState } from '@univerjs/core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { InsertSheetMutation } from '../../mutations/insert-sheet.mutation';
 import { SetWorksheetHideMutation } from '../../mutations/set-worksheet-hide.mutation';
@@ -50,7 +50,7 @@ describe('Test set worksheet hide commands', () => {
 
     describe('Set worksheet hide', () => {
         it('will set current active worksheet hidden', async () => {
-            const workbook = get(IUniverInstanceService).getCurrentUnitForType<Workbook>(UniverInstanceType.UNIVER_SHEET)!;
+            const workbook = get(IUniverInstanceService).getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET)!;
             if (!workbook) throw new Error('This is an error');
 
             const targetActiveSheet = workbook.getActiveSheet();
@@ -79,6 +79,19 @@ describe('Test set worksheet hide commands', () => {
             // redo
             expect(await commandService.executeCommand(RedoCommand.id)).toBeTruthy();
             expect(targetActiveSheet?.getConfig().hidden).toBe(BooleanNumber.TRUE);
+
+            expect(await commandService.executeCommand(SetWorksheetHideCommand.id, {
+                subUnitId: targetSheetId,
+                hidden: WorksheetHiddenState.VERY_HIDDEN,
+            })).toBeTruthy();
+            expect(targetActiveSheet?.getHiddenState()).toBe(WorksheetHiddenState.VERY_HIDDEN);
+
+            expect(await commandService.executeCommand(UndoCommand.id)).toBeTruthy();
+            expect(targetActiveSheet?.getHiddenState()).toBe(WorksheetHiddenState.HIDDEN);
+            expect(await commandService.executeCommand(RedoCommand.id)).toBeTruthy();
+            expect(targetActiveSheet?.getConfig().hidden).toBe(2);
+            expect(targetActiveSheet?.isSheetHidden()).toBe(BooleanNumber.TRUE);
+            expect(workbook.getHiddenWorksheets(false)).not.toContain(targetSheetId);
         });
     });
 });

@@ -14,365 +14,1638 @@
  * limitations under the License.
  */
 
-/* eslint-disable ts/no-explicit-any */
-
-import { ICommandService, IPermissionService, LocaleService } from '@univerjs/core';
-import { SortRangeCommand, SortType } from '@univerjs/sheets-sort';
-import { SheetsTableSortStateEnum, SheetTableInsertColumnAtCommand, SheetTableRemoveColumnAtCommand, TableColumnFilterTypeEnum, TableConditionTypeEnum, TableDateCompareTypeEnum, TableManager } from '@univerjs/sheets-table';
-import { createElement } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Dependency, IDisposable, IDocumentData, IWorkbookData, Workbook } from '@univerjs/core';
+import type { Root } from 'react-dom/client';
+import {
+    createIdentifier,
+    ICommandService,
+    Inject,
+    Injector,
+    IPermissionService,
+    IUniverInstanceService,
+    LocaleService,
+    LocaleType,
+    Plugin,
+    toDisposable,
+    UndoCommand,
+    Univer,
+    UniverInstanceType,
+} from '@univerjs/core';
+import { DefinedNamesService, FormulaDataModel, IDefinedNamesService, LexerTreeBuilder } from '@univerjs/engine-formula';
+import { CanvasColorService, ICanvasColorService, IRenderManagerService } from '@univerjs/engine-render';
+import {
+    AddRangeThemeMutation,
+    RemoveRangeThemeMutation,
+    ReorderRangeCommand,
+    ReorderRangeMutation,
+    SetRangeThemeMutation,
+    SheetInterceptorService,
+    SheetRangeThemeModel,
+    SheetSkeletonService,
+    SheetsSelectionsService,
+    WorkbookEditablePermission,
+} from '@univerjs/sheets';
+import { SheetsSortController, SheetsSortService } from '@univerjs/sheets-sort';
+import {
+    AddTableThemeCommand,
+    RemoveTableThemeCommand,
+    SetSheetTableCommand,
+    SetSheetTableFilterCommand,
+    SetSheetTableFilterMutation,
+    SetSheetTableMutation,
+    SetSheetTableSortStateCommand,
+    SheetsTableSortStateEnum,
+    SheetTableInsertColumnAtCommand,
+    SheetTableRemoveColumnAtCommand,
+    SheetTableService,
+    TABLE_FILTER_EMPTY_VALUE,
+    TableColumnFilterTypeEnum,
+    TableConditionTypeEnum,
+    TableManager,
+    TableNumberCompareTypeEnum,
+    TableStringCompareTypeEnum,
+} from '@univerjs/sheets-table';
+import { IMarkSelectionService, SheetCanvasPopManagerService } from '@univerjs/sheets-ui';
+import { IDialogService, IShortcutService, IUIPartsService, RediContext, UIPartsService } from '@univerjs/ui';
+import { act, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { Subject } from 'rxjs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { IConditionInfo } from '../type';
+import { SheetsTableMobileComponentController } from '../../../controllers/mobile/sheet-table-component.controller';
 import { SheetsTableComponentController } from '../../../controllers/sheet-table-component.controller';
-import { SheetsTableUiService } from '../../../services/sheets-table-ui-service';
-import { FilterByEnum } from '../../../types';
+import { SheetTableThemeUIController } from '../../../controllers/sheet-table-theme-ui.controller';
+import { SheetsTableUiService } from '../../../services/sheets-table-ui.service';
+import { MobileSheetTableFilterPanel } from '../MobileSheetTableFilterPanel';
+import { SheetTableConditionPanel } from '../SheetTableConditionPanel';
 import { SheetTableFilterPanel } from '../SheetTableFilterPanel';
+import { SheetTableRenameDialog } from '../SheetTableRenameDialog';
+import { SheetTableSelector } from '../SheetTableSelector';
+import { SheetTableThemePanel } from '../SheetTableThemePanel';
 
-const mocks = vi.hoisted(() => ({
-    useDependency: vi.fn(),
-    stateValues: [] as any[],
-    stateCursor: 0,
-}));
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const design = vi.hoisted(() => ({
-    Button: (_props: any) => null,
-    ButtonGroup: (_props: any) => null,
-    Segmented: (_props: any) => null,
-}));
+const IEditorService = createIdentifier<TestEditorService>('univer.editor.service');
+const IDescriptionService = createIdentifier<TestDescriptionService>('formula.description-service');
 
-vi.mock('react', async () => {
-    const actual = await vi.importActual<typeof import('react')>('react');
-    return {
-        ...actual,
-        useMemo: (fn: any) => fn(),
-        useState: (initialValue: unknown) => {
-            const index = mocks.stateCursor++;
-            if (!(index in mocks.stateValues)) {
-                mocks.stateValues[index] = typeof initialValue === 'function'
-                    ? (initialValue as () => unknown)()
-                    : initialValue;
-            }
-            return [
-                mocks.stateValues[index],
-                (value: unknown) => {
-                    mocks.stateValues[index] = typeof value === 'function'
-                        ? (value as (prev: unknown) => unknown)(mocks.stateValues[index])
-                        : value;
-                },
-            ];
+class TestComponentController extends SheetsTableComponentController {
+    closeCount = 0;
+
+    override closeFilterPanel(): void {
+        this.closeCount += 1;
+        super.closeFilterPanel();
+    }
+}
+
+class TestMobileComponentController extends SheetsTableMobileComponentController {
+    closeCount = 0;
+
+    override closeFilterPanel(): void {
+        this.closeCount += 1;
+        super.closeFilterPanel();
+    }
+}
+
+class TestSheetCanvasPopManagerService {
+    attachPopupToCell(): IDisposable {
+        return toDisposable(() => {});
+    }
+}
+
+class TestDialogService {
+    open(): IDisposable {
+        return toDisposable(() => {});
+    }
+
+    close(): void {
+        // no-op
+    }
+
+    closeAll(): void {
+        // no-op
+    }
+
+    getDialogs$() {
+        throw new Error('Dialogs are not observed in this component test.');
+    }
+}
+
+class TestRenderManagerService {
+    getRenderUnitById(): undefined {
+        return undefined;
+    }
+}
+
+class TestMarkSelectionService {
+    addShape(): string | null {
+        return 'selection-shape';
+    }
+
+    removeShape(): void {
+        // no-op
+    }
+}
+
+class TestEditorModel {
+    private _data: IDocumentData;
+    readonly change$ = new Subject<void>();
+
+    constructor(data: IDocumentData) {
+        this._data = data;
+    }
+
+    getPlainText(): string {
+        return this._data.body?.dataStream?.replace(/\r?\n$/, '') ?? '';
+    }
+
+    getDocumentData(): IDocumentData {
+        return this._data;
+    }
+
+    setDocumentData(data: IDocumentData): void {
+        this._data = data;
+        this.change$.next();
+    }
+}
+
+class TestDocSkeletonDataModel {
+    updateDocumentDataPageSize(): void {
+        // no-op
+    }
+}
+
+class TestDocSkeletonViewModel {
+    private readonly _dataModel = new TestDocSkeletonDataModel();
+
+    getDataModel(): TestDocSkeletonDataModel {
+        return this._dataModel;
+    }
+}
+
+class TestDocSkeletonManagerService {
+    private readonly _viewModel = new TestDocSkeletonViewModel();
+
+    getViewModel(): TestDocSkeletonViewModel {
+        return this._viewModel;
+    }
+
+    getSkeleton() {
+        return {
+            getActualSize: () => ({
+                actualWidth: 160,
+                actualHeight: 32,
+            }),
+        };
+    }
+}
+
+class TestEditorRender {
+    private _disposed = false;
+    private readonly _docSkeletonManagerService = new TestDocSkeletonManagerService();
+    readonly components = new Map<string, { translate: (x: number, y: number) => void }>();
+    readonly scene = {
+        transformByState: () => {
+            // no-op
+        },
+        getViewport: () => undefined,
+    };
+
+    readonly mainComponent = {
+        resize: () => {
+            // no-op
+        },
+        translate: () => {
+            // no-op
         },
     };
-});
 
-vi.mock('@univerjs/ui', async () => {
-    const actual = await vi.importActual<typeof import('@univerjs/ui')>('@univerjs/ui');
-    return {
-        ...actual,
-        useDependency: mocks.useDependency,
-    };
-});
+    with(): TestDocSkeletonManagerService {
+        return this._docSkeletonManagerService;
+    }
 
-vi.mock('@univerjs/design', () => ({
-    Button: design.Button,
-    ButtonGroup: design.ButtonGroup,
-    Segmented: design.Segmented,
-    borderClassName: 'border',
-    clsx: (...args: any[]) => args.filter(Boolean).join(' '),
-}));
+    isDisposed(): boolean {
+        return this._disposed;
+    }
 
-vi.mock('@univerjs/icons', async () => {
-    const actual = await vi.importActual<typeof import('@univerjs/icons')>('@univerjs/icons');
-    return {
-        ...actual,
-        AscendingIcon: () => null,
-        DeleteColumnDoubleIcon: () => null,
-        DescendingIcon: () => null,
-        LeftInsertColumnDoubleIcon: () => null,
-        RightInsertColumnDoubleIcon: () => null,
-    };
-});
-
-vi.mock('../SheetTableItemsFilterPanel', () => ({
-    SheetTableItemsFilterPanel: (props: any) => createElement('items-filter-panel', props),
-}));
-
-vi.mock('../SheetTableConditionPanel', () => ({
-    SheetTableConditionPanel: (props: any) => createElement('condition-panel', props),
-}));
-
-function renderPanel() {
-    mocks.stateCursor = 0;
-    return SheetTableFilterPanel() as any;
+    dispose(): void {
+        this._disposed = true;
+    }
 }
 
-function findAll(root: any, predicate: (node: any) => boolean): any[] {
-    const found: any[] = [];
-    const visit = (node: any) => {
-        if (!node) return;
-        if (Array.isArray(node)) {
-            node.forEach(visit);
-            return;
+class TestEditor {
+    readonly change$ = new Subject<void>();
+    readonly input$ = new Subject<void>();
+    readonly paste$ = new Subject<void>();
+    readonly blur$ = new Subject<void>();
+    readonly focus$ = new Subject<void>();
+    readonly selectionChange$ = new Subject<void>();
+    readonly render = new TestEditorRender();
+    readonly docSelectionRenderService = {
+        isFocusing: false,
+        getAllTextRanges: () => [],
+        getAllRectRanges: () => [],
+    };
+
+    private readonly _model: TestEditorModel;
+
+    constructor(
+        private readonly _editorId: string,
+        data: IDocumentData
+    ) {
+        this._model = new TestEditorModel(data);
+    }
+
+    getEditorId(): string {
+        return this._editorId;
+    }
+
+    getDocumentData(): IDocumentData {
+        return this._model.getDocumentData();
+    }
+
+    setDocumentData(data: IDocumentData): void {
+        this._model.setDocumentData(data);
+    }
+
+    getDocumentDataModel(): TestEditorModel {
+        return this._model;
+    }
+
+    replaceText(text: string): void {
+        this._model.setDocumentData({
+            ...this.getDocumentData(),
+            body: {
+                ...this.getDocumentData().body,
+                dataStream: text,
+            },
+        });
+    }
+
+    setSelectionRanges(): void {
+        // no-op
+    }
+
+    getSelectionRanges(): [] {
+        return [];
+    }
+
+    getBoundingClientRect() {
+        return {
+            width: 160,
+            height: 32,
+        };
+    }
+
+    blur(): void {
+        this.blur$.next();
+    }
+
+    focus(): void {
+        this.focus$.next();
+    }
+
+    dispose(): void {
+        this.render.dispose();
+        this.change$.complete();
+        this.input$.complete();
+        this.paste$.complete();
+        this.blur$.complete();
+        this.focus$.complete();
+        this.selectionChange$.complete();
+    }
+}
+
+class TestEditorService {
+    private readonly _editors = new Map<string, TestEditor>();
+    private _focusId: string | undefined;
+    readonly blur$ = new Subject<void>();
+    readonly focus$ = new Subject<void>();
+
+    register(config: { editorUnitId?: string; initialSnapshot: IDocumentData }): IDisposable {
+        const editorId = config.editorUnitId ?? config.initialSnapshot.id!;
+        const editor = new TestEditor(editorId, config.initialSnapshot);
+        this._editors.set(editorId, editor);
+
+        return toDisposable(() => {
+            editor.dispose();
+            this._editors.delete(editorId);
+        });
+    }
+
+    getEditor(id?: string): TestEditor | undefined {
+        return id ? this._editors.get(id) : undefined;
+    }
+
+    getAllEditor(): Map<string, TestEditor> {
+        return this._editors;
+    }
+
+    isEditor(editorUnitId: string): boolean {
+        return this._editors.has(editorUnitId);
+    }
+
+    getEditorRenderConfig(): undefined {
+        return undefined;
+    }
+
+    isSheetEditor(): boolean {
+        return false;
+    }
+
+    blur(): void {
+        this._focusId = undefined;
+        this.blur$.next();
+    }
+
+    focus(editorUnitId: string): void {
+        this._focusId = editorUnitId;
+        this.focus$.next();
+    }
+
+    getFocusId(): string | undefined {
+        return this._focusId;
+    }
+
+    getFocusEditor(): TestEditor | undefined {
+        return this._focusId ? this._editors.get(this._focusId) : undefined;
+    }
+}
+
+class TestShortcutService {
+    registerShortcut(): IDisposable {
+        return toDisposable(() => {});
+    }
+}
+
+class TestDescriptionService {
+    getDescriptions(): Map<string, unknown> {
+        return new Map();
+    }
+
+    hasFunction(): boolean {
+        return false;
+    }
+
+    getFunctionInfo(): undefined {
+        return undefined;
+    }
+
+    getSearchListByName(): unknown[] {
+        return [];
+    }
+
+    getSearchListByNameFirstLetter(): unknown[] {
+        return [];
+    }
+
+    getSearchListByType(): unknown[] {
+        return [];
+    }
+
+    registerDescriptions(): IDisposable {
+        return toDisposable(() => {});
+    }
+
+    unregisterDescriptions(): void {
+        // no-op
+    }
+
+    hasDescription(): boolean {
+        return false;
+    }
+
+    hasDefinedNameDescription(): boolean {
+        return false;
+    }
+
+    isFormulaDefinedName(): boolean {
+        return false;
+    }
+}
+
+interface ITestBed {
+    univer: Univer;
+    injector: Injector;
+    workbook: Workbook;
+}
+
+function createWorkbookData(): IWorkbookData {
+    return {
+        id: 'test',
+        appVersion: '3.0.0-alpha',
+        locale: LocaleType.EN_US,
+        name: 'test',
+        sheetOrder: ['sheet1'],
+        sheets: {
+            sheet1: {
+                id: 'sheet1',
+                name: 'Sheet1',
+                rowCount: 20,
+                columnCount: 20,
+                cellData: {
+                    0: {
+                        0: { v: 'product' },
+                        1: { v: 'amount' },
+                    },
+                    1: {
+                        0: { v: 'book' },
+                        1: { v: 12, s: { bg: { rgb: '#ff0000' } } },
+                    },
+                    2: {
+                        0: { v: 'pen' },
+                        1: { v: 3, s: { bg: { rgb: '#0000ff' } } },
+                    },
+                    3: {
+                        1: { v: 8 },
+                    },
+                },
+            },
+        },
+        styles: {},
+    };
+}
+
+function createTestBed(): ITestBed {
+    const univer = new Univer();
+    const injector = univer.__getInjector();
+
+    class TestPlugin extends Plugin {
+        static override pluginName = 'test-plugin';
+        static override type = UniverInstanceType.UNIVER_SHEET;
+
+        constructor(
+            _config: undefined,
+            @Inject(Injector) override readonly _injector: Injector
+        ) {
+            super();
         }
-        if (typeof node !== 'object') return;
-        if (predicate(node)) found.push(node);
-        const children = node.props?.children;
-        if (Array.isArray(children)) children.forEach(visit);
-        else visit(children);
+
+        override onStarting(): void {
+            const dependencies: Dependency[] = [
+                [TableManager],
+                [IUIPartsService, { useClass: UIPartsService }],
+                [SheetTableService],
+                [SheetsTableUiService],
+                [SheetsSortService, { useClass: SheetsSortService }],
+                [SheetsSortController, { useClass: SheetsSortController }],
+                [FormulaDataModel, { useClass: FormulaDataModel }],
+                [SheetRangeThemeModel],
+                [SheetTableThemeUIController],
+                [SheetInterceptorService],
+                [SheetSkeletonService, { useClass: SheetSkeletonService }],
+                [SheetsSelectionsService],
+                [ICanvasColorService, { useClass: CanvasColorService }],
+                [IRenderManagerService, { useClass: TestRenderManagerService }],
+                [IEditorService, { useClass: TestEditorService as never }],
+                [IMarkSelectionService, { useClass: TestMarkSelectionService as never }],
+                [IShortcutService, { useClass: TestShortcutService as never }],
+                [IDescriptionService, { useClass: TestDescriptionService }],
+                [LexerTreeBuilder],
+                [IDefinedNamesService, { useClass: DefinedNamesService }],
+                [SheetCanvasPopManagerService, { useClass: TestSheetCanvasPopManagerService }],
+                [IDialogService, { useClass: TestDialogService }],
+                [SheetsTableComponentController, { useClass: TestComponentController }],
+                [SheetsTableMobileComponentController, { useClass: TestMobileComponentController }],
+            ];
+            dependencies.forEach((dependency) => this._injector.add(dependency));
+        }
+    }
+
+    univer.registerPlugin(TestPlugin);
+
+    const localeService = injector.get(LocaleService);
+    localeService.load({
+        [LocaleType.EN_US]: {
+            'sheets-table': {
+                tableNameError: 'Invalid table name',
+            },
+            'sheets-table-ui': {
+                cancel: 'Cancel',
+                confirm: 'Confirm',
+                customStyle: 'Custom style',
+                defaultStyle: 'Default style',
+                customTooMore: 'Custom styles limit reached',
+                header: 'Header',
+                firstLine: 'First line',
+                secondLine: 'Second line',
+                footer: 'Footer',
+                renamePlaceholder: 'Enter table name',
+                tableNameError: 'Invalid table name',
+                columnMenu: {
+                    'insert-left': 'Insert 1 table column left',
+                    'insert-right': 'Insert 1 table column right',
+                    delete: 'Delete table column',
+                },
+                sort: {
+                    'sort-asc': 'Ascending',
+                    'sort-desc': 'Descending',
+                },
+                tableRangeWithOtherTableError: 'Table range cannot overlap with other tables',
+                tableRangeSingleRowError: 'Table range cannot be a single row',
+                updateError: 'Cannot set table range to an area that does not overlap with the original and is not in the same row',
+                condition: {
+                    empty: '(Empty)',
+                    string: 'Text',
+                },
+                string: {
+                    compare: {
+                        equal: 'Is equal to',
+                    },
+                },
+                filter: {
+                    title: 'Filter',
+                    'by-values': 'Filter by values',
+                    'by-colors': 'Filter by colors',
+                    'by-conditions': 'Filter by conditions',
+                    back: 'Back',
+                    resize: 'Resize',
+                    cancel: 'Cancel',
+                    'clear-filter': 'Clear filter',
+                    confirm: 'Confirm',
+                    'filter-by-cell-fill-color': 'Cell fill color',
+                    'filter-by-cell-text-color': 'Cell text color',
+                    'filter-by-color-none': 'This column contains only one color',
+                    'search-placeholder': 'Search',
+                    'select-all': 'Select all',
+                },
+            },
+            'sheets-formula-ui': {
+                rangeSelector: {
+                    title: 'Select a data range',
+                    addAnotherRange: 'Add range',
+                    buttonTooltip: 'Select data range',
+                    cancel: 'Cancel',
+                    confirm: 'Confirm',
+                    placeHolder: 'Select range or enter.',
+                },
+            },
+        },
+    });
+    localeService.setLocale(LocaleType.EN_US);
+
+    const commandService = injector.get(ICommandService);
+    [
+        SetSheetTableCommand,
+        SetSheetTableMutation,
+        SetSheetTableFilterCommand,
+        SetSheetTableFilterMutation,
+        SetSheetTableSortStateCommand,
+        ReorderRangeCommand,
+        ReorderRangeMutation,
+        AddRangeThemeMutation,
+        RemoveRangeThemeMutation,
+        SetRangeThemeMutation,
+        AddTableThemeCommand,
+        RemoveTableThemeCommand,
+        SheetTableInsertColumnAtCommand,
+        SheetTableRemoveColumnAtCommand,
+    ].forEach((command) => {
+        commandService.registerCommand(command);
+    });
+
+    const workbook = univer.createUnit<IWorkbookData, Workbook>(UniverInstanceType.UNIVER_SHEET, createWorkbookData());
+    const permissionService = injector.get(IPermissionService);
+    permissionService.addPermissionPoint(new WorkbookEditablePermission(workbook.getUnitId()));
+    const sheetTableService = injector.get(SheetTableService);
+    sheetTableService.addTable(
+        workbook.getUnitId(),
+        'sheet1',
+        'Orders',
+        { startRow: 0, endRow: 3, startColumn: 0, endColumn: 1 },
+        ['Product', 'Amount'],
+        'table-orders'
+    );
+    sheetTableService.addTable(
+        workbook.getUnitId(),
+        'sheet1',
+        'Archive',
+        { startRow: 5, endRow: 7, startColumn: 0, endColumn: 1 },
+        ['Product', 'Amount'],
+        'table-archive'
+    );
+    injector.get(SheetsSortController);
+
+    return {
+        univer,
+        injector,
+        workbook,
     };
-    visit(root);
-    return found;
 }
 
-describe('SheetTableFilterPanel', () => {
-    const localeService = {
-        t: (key: string) => key,
-        getCurrentLocale: () => 'en',
-    };
+function renderWithRediContext(testBed: ITestBed, element: React.ReactElement) {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
 
-    beforeEach(() => {
-        mocks.stateValues = [];
-        mocks.stateCursor = 0;
-        vi.clearAllMocks();
+    act(() => {
+        root.render(
+            <RediContext.Provider value={{ injector: testBed.injector }}>
+                {element}
+            </RediContext.Provider>
+        );
     });
 
-    it('should apply a manual filter and close panel', () => {
-        const closeFilterPanel = vi.fn();
-        const setTableFilter = vi.fn();
+    return { container, root };
+}
 
-        mocks.useDependency.mockImplementation((token: unknown) => {
-            if (token === LocaleService) return localeService;
-            if (token === SheetsTableUiService) {
-                return {
-                    getTableFilterPanelInitProps: () => ({
-                        unitId: 'u1',
-                        subUnitId: 's1',
-                        tableId: 't1',
-                        columnIndex: 0,
-                        tableFilter: undefined,
-                        currentFilterBy: FilterByEnum.Items,
-                    }),
-                    getTableFilterItems: () => ({
-                        data: [{ title: 'A' }, { title: 'B' }],
-                    }),
-                    getTableFilterCheckedItems: () => ['A'],
-                    setTableFilter,
-                };
-            }
-            if (token === TableManager) {
-                return {
-                    getTable: () => ({
-                        getTableFilters: () => ({
-                            getSortState: () => ({ columnIndex: -1, sortState: SheetsTableSortStateEnum.None }),
-                            setSortState: vi.fn(),
-                        }),
-                        getRange: () => ({ startRow: 0, endRow: 5, startColumn: 0, endColumn: 2 }),
-                        getTableFilterColumn: () => undefined,
-                    }),
-                };
-            }
-            if (token === ICommandService) return { executeCommand: vi.fn() };
-            if (token === IPermissionService) return { getPermissionPoint: () => ({ value: false }) };
-            if (token === SheetsTableComponentController) {
-                return {
-                    getCurrentTableFilterInfo: () => ({ unitId: 'u1', subUnitId: 's1', tableId: 't1', column: 0 }),
-                    closeFilterPanel,
-                };
-            }
-            return null;
+function changeInput(input: HTMLInputElement, value: string): void {
+    act(() => {
+        if (!input.getAttribute('type')) {
+            input.setAttribute('type', 'text');
+        }
+        const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+        valueSetter?.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+}
+
+function clickElement(element: Element): void {
+    act(() => {
+        element.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }));
+        element.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true }));
+        element.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+}
+
+function clickButtonByText(container: HTMLElement, text: string): void {
+    const button = Array.from(container.querySelectorAll('button')).find((item) => item.textContent === text);
+    if (!button) {
+        throw new Error(`Button with text "${text}" was not found.`);
+    }
+
+    clickElement(button);
+}
+
+function getButtonByText(scope: ParentNode, text: string): HTMLButtonElement {
+    const button = Array.from(scope.querySelectorAll('button')).reverse().find((item) => item.textContent === text);
+    if (!button) {
+        throw new Error(`Button with text "${text}" was not found.`);
+    }
+
+    return button;
+}
+
+async function selectRangeThroughDialog(container: HTMLElement, rangeText: string): Promise<void> {
+    const selectorIcon = container.querySelector('svg');
+    if (!selectorIcon) {
+        throw new Error('Range selector icon was not found.');
+    }
+
+    clickElement(selectorIcon);
+    await flushCommands();
+
+    const dialogInput = Array.from(document.body.querySelectorAll('input')).at(-1) as HTMLInputElement | undefined;
+    if (!dialogInput) {
+        throw new Error('Range selector dialog input was not found.');
+    }
+
+    changeInput(dialogInput, rangeText);
+    clickElement(getButtonByText(document.body, 'Confirm'));
+    await flushCommands();
+}
+
+function clickCheckboxByText(container: HTMLElement, text: string): void {
+    const label = Array.from(container.querySelectorAll('label')).find((item) => item.textContent?.includes(text));
+    const input = label?.querySelector('input');
+    if (!input) {
+        throw new Error(`Checkbox with text "${text}" was not found.`);
+    }
+
+    act(() => {
+        input.click();
+    });
+}
+
+function clickCustomThemeAddControl(container: HTMLElement): void {
+    const addControl = container.querySelector('[data-u-comp="sheet-table-theme-add"]');
+    if (!addControl) {
+        throw new Error('Custom theme add control was not found.');
+    }
+
+    clickElement(addControl);
+}
+
+function clickCustomThemeRemoveControl(container: HTMLElement): void {
+    const removeControl = container.querySelector('[data-u-comp="sheet-table-theme-remove"]');
+    if (!removeControl) {
+        throw new Error('Custom theme remove control was not found.');
+    }
+
+    clickElement(removeControl);
+}
+
+async function flushCommands(): Promise<void> {
+    await act(async () => {
+        await Promise.resolve();
+    });
+}
+
+describe('sheet table view components', () => {
+    let testBed: ITestBed | undefined;
+    let root: Root | undefined;
+    let container: HTMLElement | undefined;
+    let closeDisposable: IDisposable | undefined;
+
+    afterEach(() => {
+        act(() => {
+            root?.unmount();
         });
-
-        const tree = renderPanel();
-        const [confirm] = findAll(tree, (n) => n.type === design.Button && n.props?.children === 'sheets-table.filter.confirm');
-
-        confirm.props.onClick();
-
-        expect(setTableFilter).toHaveBeenCalledWith('u1', 't1', 0, {
-            filterType: TableColumnFilterTypeEnum.manual,
-            values: ['A'],
-        });
-        expect(closeFilterPanel).toHaveBeenCalledTimes(1);
+        vi.useRealTimers();
+        closeDisposable?.dispose();
+        container?.remove();
+        testBed?.univer.dispose();
+        root = undefined;
+        container = undefined;
+        closeDisposable = undefined;
+        testBed = undefined;
     });
 
-    it('should apply sort and update table sort state', () => {
-        const closeFilterPanel = vi.fn();
-        const setSortState = vi.fn();
-        const executeCommand = vi.fn();
+    it('renames a table through the table command when the user confirms a new name', async () => {
+        testBed = createTestBed();
+        let closeCount = 0;
+        const rendered = renderWithRediContext(
+            testBed,
+            <SheetTableRenameDialog
+                unitId={testBed.workbook.getUnitId()}
+                tableId="table-orders"
+                onClose={() => {
+                    closeCount += 1;
+                }}
+            />
+        );
+        root = rendered.root;
+        container = rendered.container;
 
-        mocks.useDependency.mockImplementation((token: unknown) => {
-            if (token === LocaleService) return localeService;
-            if (token === SheetsTableUiService) {
-                return {
-                    getTableFilterPanelInitProps: () => ({
-                        unitId: 'u1',
-                        subUnitId: 's1',
-                        tableId: 't1',
-                        columnIndex: 2,
-                        tableFilter: undefined,
-                        currentFilterBy: FilterByEnum.Items,
-                    }),
-                    getTableFilterItems: () => ({ data: [] }),
-                    getTableFilterCheckedItems: () => [],
-                    setTableFilter: vi.fn(),
-                };
-            }
-            if (token === TableManager) {
-                return {
-                    getTable: () => ({
-                        getTableFilters: () => ({
-                            getSortState: () => ({ columnIndex: 2, sortState: SheetsTableSortStateEnum.Desc }),
-                            setSortState,
-                        }),
-                        getRange: () => ({ startRow: 0, endRow: 5, startColumn: 5, endColumn: 6 }),
-                        getTableFilterRange: () => ({ startRow: 0, endRow: 5, startColumn: 5, endColumn: 6 }),
-                        getTableFilterColumn: () => undefined,
-                    }),
-                };
-            }
-            if (token === ICommandService) return { executeCommand };
-            if (token === IPermissionService) return { getPermissionPoint: () => ({ value: true }) };
-            if (token === SheetsTableComponentController) {
-                return {
-                    getCurrentTableFilterInfo: () => ({ unitId: 'u1', subUnitId: 's1', tableId: 't1', column: 0 }),
-                    closeFilterPanel,
-                };
-            }
-            return null;
-        });
+        changeInput(container.querySelector('input')!, '  Revenue2026  ');
+        clickButtonByText(container, 'Confirm');
+        await flushCommands();
 
-        const tree = renderPanel();
-        const [sortAsc] = findAll(tree, (n) => n.type === design.Button && n.props?.children?.includes?.('sheets-sort.general.sort-asc'));
-
-        sortAsc.props.onClick();
-
-        expect(executeCommand).toHaveBeenCalledWith(SortRangeCommand.id, expect.objectContaining({
-            unitId: 'u1',
-            subUnitId: 's1',
-            range: expect.objectContaining({ startColumn: 5 }),
-            orderRules: [{ colIndex: 7, type: SortType.ASC }],
-            hasTitle: false,
-        }));
-        expect(setSortState).toHaveBeenCalledWith(2, SheetsTableSortStateEnum.Asc);
-        expect(closeFilterPanel).toHaveBeenCalledTimes(1);
+        const table = testBed.injector.get(TableManager).getTable(testBed.workbook.getUnitId(), 'table-orders')!;
+        expect(table.getDisplayName()).toBe('Revenue2026');
+        expect(closeCount).toBe(1);
     });
 
-    it('should apply condition filter for quarter compare', () => {
-        const closeFilterPanel = vi.fn();
-        const setTableFilter = vi.fn();
+    it('keeps an existing table name when the submitted name conflicts with another table', async () => {
+        testBed = createTestBed();
+        let closeCount = 0;
+        const rendered = renderWithRediContext(
+            testBed,
+            <SheetTableRenameDialog
+                unitId={testBed.workbook.getUnitId()}
+                tableId="table-orders"
+                onClose={() => {
+                    closeCount += 1;
+                }}
+            />
+        );
+        root = rendered.root;
+        container = rendered.container;
 
-        mocks.useDependency.mockImplementation((token: unknown) => {
-            if (token === LocaleService) return localeService;
-            if (token === SheetsTableUiService) {
-                return {
-                    getTableFilterPanelInitProps: () => ({
-                        unitId: 'u1',
-                        subUnitId: 's1',
-                        tableId: 't1',
-                        columnIndex: 0,
-                        tableFilter: {
-                            filterType: 'condition',
-                            filterInfo: {
-                                conditionType: TableConditionTypeEnum.Date,
-                                compareType: TableDateCompareTypeEnum.Q2,
-                            },
-                        },
-                        currentFilterBy: FilterByEnum.Condition,
-                    }),
-                    getTableFilterItems: () => ({ data: [] }),
-                    getTableFilterCheckedItems: () => [],
-                    setTableFilter,
-                };
-            }
-            if (token === TableManager) {
-                return {
-                    getTable: () => ({
-                        getTableFilters: () => ({
-                            getSortState: () => ({ columnIndex: -1, sortState: SheetsTableSortStateEnum.None }),
-                            setSortState: vi.fn(),
-                        }),
-                        getRange: () => ({ startRow: 0, endRow: 5, startColumn: 0, endColumn: 2 }),
-                        getTableFilterColumn: () => undefined,
-                    }),
-                };
-            }
-            if (token === ICommandService) return { executeCommand: vi.fn() };
-            if (token === IPermissionService) return { getPermissionPoint: () => ({ value: false }) };
-            if (token === SheetsTableComponentController) {
-                return {
-                    getCurrentTableFilterInfo: () => ({ unitId: 'u1', subUnitId: 's1', tableId: 't1', column: 0 }),
-                    closeFilterPanel,
-                };
-            }
-            return null;
+        changeInput(container.querySelector('input')!, 'Archive');
+        clickButtonByText(container, 'Confirm');
+        await flushCommands();
+
+        const table = testBed.injector.get(TableManager).getTable(testBed.workbook.getUnitId(), 'table-orders')!;
+        expect(table.getDisplayName()).toBe('Orders');
+        expect(container.textContent).toContain('Invalid table name');
+        expect(closeCount).toBe(0);
+    });
+
+    it('rejects an empty table name without closing the rename dialog', async () => {
+        testBed = createTestBed();
+        let closeCount = 0;
+        const rendered = renderWithRediContext(
+            testBed,
+            <SheetTableRenameDialog
+                unitId={testBed.workbook.getUnitId()}
+                tableId="table-orders"
+                onClose={() => {
+                    closeCount += 1;
+                }}
+            />
+        );
+        root = rendered.root;
+        container = rendered.container;
+
+        changeInput(container.querySelector('input')!, '   ');
+        clickButtonByText(container, 'Confirm');
+        await flushCommands();
+
+        const table = testBed.injector.get(TableManager).getTable(testBed.workbook.getUnitId(), 'table-orders')!;
+        expect(table.getDisplayName()).toBe('Orders');
+        expect(container.textContent).toContain('Invalid table name');
+        expect(closeCount).toBe(0);
+    });
+
+    it('does not confirm a selected range that overlaps another table', async () => {
+        testBed = createTestBed();
+        const unitId = testBed.workbook.getUnitId();
+        const confirmed: unknown[] = [];
+        const rendered = renderWithRediContext(
+            testBed,
+            <SheetTableSelector
+                unitId={unitId}
+                subUnitId="sheet1"
+                range={{ startRow: 0, endRow: 3, startColumn: 0, endColumn: 1 }}
+                onConfirm={(info) => {
+                    confirmed.push(info);
+                }}
+                onCancel={() => {}}
+            />
+        );
+        root = rendered.root;
+        container = rendered.container;
+
+        await selectRangeThroughDialog(container, 'A6:B8');
+        clickButtonByText(container, 'Confirm');
+        await flushCommands();
+
+        expect(container.textContent).toContain('Table range cannot overlap with other tables');
+        expect(confirmed).toHaveLength(0);
+    });
+
+    it('does not confirm a table range that only contains the header row', async () => {
+        testBed = createTestBed();
+        const unitId = testBed.workbook.getUnitId();
+        const confirmed: unknown[] = [];
+        const rendered = renderWithRediContext(
+            testBed,
+            <SheetTableSelector
+                unitId={unitId}
+                subUnitId="sheet1"
+                range={{ startRow: 0, endRow: 3, startColumn: 0, endColumn: 1 }}
+                onConfirm={(info) => {
+                    confirmed.push(info);
+                }}
+                onCancel={() => {}}
+            />
+        );
+        root = rendered.root;
+        container = rendered.container;
+
+        await selectRangeThroughDialog(container, 'A10:B10');
+        clickButtonByText(container, 'Confirm');
+        await flushCommands();
+
+        expect(container.textContent).toContain('Table range cannot be a single row');
+        expect(confirmed).toHaveLength(0);
+    });
+
+    it('confirms the selected table range after the editor delayed resize runs', async () => {
+        vi.useFakeTimers();
+        testBed = createTestBed();
+        const unitId = testBed.workbook.getUnitId();
+        const confirmed: unknown[] = [];
+        const rendered = renderWithRediContext(
+            testBed,
+            <SheetTableSelector
+                unitId={unitId}
+                subUnitId="sheet1"
+                range={{ startRow: 0, endRow: 3, startColumn: 0, endColumn: 1 }}
+                onConfirm={(info) => {
+                    confirmed.push(info);
+                }}
+                onCancel={() => {}}
+            />
+        );
+        root = rendered.root;
+        container = rendered.container;
+
+        await selectRangeThroughDialog(container, 'A10:B12');
+        await act(async () => {
+            vi.advanceTimersByTime(500);
+            await Promise.resolve();
         });
 
-        const tree = renderPanel();
-        const [confirm] = findAll(tree, (n) => n.type === design.Button && n.props?.children === 'sheets-table.filter.confirm');
+        clickButtonByText(container, 'Confirm');
+        expect(confirmed).toEqual([{
+            unitId,
+            subUnitId: 'sheet1',
+            range: expect.objectContaining({ startRow: 9, endRow: 11, startColumn: 0, endColumn: 1 }),
+        }]);
+    });
 
-        confirm.props.onClick();
+    it('cancels table range selection without submitting a range update', async () => {
+        testBed = createTestBed();
+        const unitId = testBed.workbook.getUnitId();
+        const confirmed: unknown[] = [];
+        let cancelCount = 0;
+        const rendered = renderWithRediContext(
+            testBed,
+            <SheetTableSelector
+                unitId={unitId}
+                subUnitId="sheet1"
+                tableId="table-orders"
+                range={{ startRow: 0, endRow: 3, startColumn: 0, endColumn: 1 }}
+                onConfirm={(info) => {
+                    confirmed.push(info);
+                }}
+                onCancel={() => {
+                    cancelCount += 1;
+                }}
+            />
+        );
+        root = rendered.root;
+        container = rendered.container;
 
-        expect(setTableFilter).toHaveBeenCalledWith('u1', 't1', 0, expect.objectContaining({
-            filterType: TableColumnFilterTypeEnum.condition,
-            filterInfo: expect.objectContaining({
-                conditionType: TableConditionTypeEnum.Date,
-                compareType: TableDateCompareTypeEnum.Q2,
+        clickButtonByText(container, 'Cancel');
+        await flushCommands();
+
+        const table = testBed.injector.get(TableManager).getTable(unitId, 'table-orders')!;
+        expect(confirmed).toEqual([]);
+        expect(cancelCount).toBe(1);
+        expect(table.getRange()).toEqual({
+            startRow: 0,
+            endRow: 3,
+            startColumn: 0,
+            endColumn: 1,
+        });
+    });
+
+    it('confirms a same-header-row range update for the existing table', async () => {
+        testBed = createTestBed();
+        const unitId = testBed.workbook.getUnitId();
+        const confirmed: unknown[] = [];
+        const rendered = renderWithRediContext(
+            testBed,
+            <SheetTableSelector
+                unitId={unitId}
+                subUnitId="sheet1"
+                tableId="table-orders"
+                range={{ startRow: 0, endRow: 3, startColumn: 0, endColumn: 1 }}
+                onConfirm={(info) => {
+                    confirmed.push(info);
+                }}
+                onCancel={() => {}}
+            />
+        );
+        root = rendered.root;
+        container = rendered.container;
+
+        await selectRangeThroughDialog(container, 'A1:B5');
+
+        expect(confirmed).toEqual([{
+            unitId,
+            subUnitId: 'sheet1',
+            range: expect.objectContaining({
+                startRow: 0,
+                endRow: 4,
+                startColumn: 0,
+                endColumn: 1,
             }),
-        }));
-        expect(closeFilterPanel).toHaveBeenCalledTimes(1);
+        }]);
     });
 
-    it('should run table column operations from column menu', () => {
-        const closeFilterPanel = vi.fn();
-        const executeCommand = vi.fn();
+    it('applies a value filter from item checkbox changes', async () => {
+        testBed = createTestBed();
+        const componentController = testBed.injector.get(SheetsTableComponentController) as TestComponentController;
+        componentController.setCurrentTableFilterInfo({
+            unitId: testBed.workbook.getUnitId(),
+            subUnitId: 'sheet1',
+            tableId: 'table-orders',
+            row: 0,
+            column: 0,
+        });
+        const rendered = renderWithRediContext(testBed, <SheetTableFilterPanel />);
+        root = rendered.root;
+        container = rendered.container;
 
-        mocks.useDependency.mockImplementation((token: unknown) => {
-            if (token === LocaleService) return localeService;
-            if (token === SheetsTableUiService) {
-                return {
-                    getTableFilterPanelInitProps: () => ({
-                        unitId: 'u1',
-                        subUnitId: 's1',
-                        tableId: 't1',
-                        columnIndex: 1,
-                        tableFilter: undefined,
-                        currentFilterBy: FilterByEnum.Items,
-                    }),
-                    getTableFilterItems: () => ({ data: [] }),
-                    getTableFilterCheckedItems: () => [],
-                    setTableFilter: vi.fn(),
-                };
-            }
-            if (token === TableManager) {
-                return {
-                    getTable: () => ({
-                        getTableFilters: () => ({
-                            getSortState: () => ({ columnIndex: -1, sortState: SheetsTableSortStateEnum.None }),
-                            setSortState: vi.fn(),
-                        }),
-                        getRange: () => ({ startRow: 0, endRow: 5, startColumn: 3, endColumn: 5 }),
-                        getTableFilterColumn: () => undefined,
-                    }),
-                };
-            }
-            if (token === ICommandService) return { executeCommand };
-            if (token === IPermissionService) return { getPermissionPoint: () => ({ value: true }) };
-            if (token === SheetsTableComponentController) {
-                return {
-                    getCurrentTableFilterInfo: () => ({ unitId: 'u1', subUnitId: 's1', tableId: 't1', column: 4 }),
-                    closeFilterPanel,
-                };
-            }
-            return null;
+        clickCheckboxByText(container, 'book');
+        clickButtonByText(container, 'Confirm');
+        await flushCommands();
+
+        const table = testBed.injector.get(TableManager).getTable(testBed.workbook.getUnitId(), 'table-orders')!;
+        expect(table.getTableFilterColumn(0)).toEqual({
+            filterType: TableColumnFilterTypeEnum.manual,
+            values: ['pen', TABLE_FILTER_EMPTY_VALUE],
+        });
+        expect(componentController.closeCount).toBe(1);
+    });
+
+    it('shows table actions before opening a mobile filter detail drawer', () => {
+        testBed = createTestBed();
+        const componentController = testBed.injector.get(SheetsTableMobileComponentController) as TestMobileComponentController;
+        componentController.setCurrentTableFilterInfo({
+            unitId: testBed.workbook.getUnitId(),
+            subUnitId: 'sheet1',
+            tableId: 'table-orders',
+            row: 0,
+            column: 0,
+        });
+        const rendered = renderWithRediContext(testBed, <MobileSheetTableFilterPanel />);
+        root = rendered.root;
+        container = rendered.container;
+
+        expect(container.textContent).toContain('Insert 1 table column left');
+        expect(container.textContent).toContain('Insert 1 table column right');
+        expect(container.textContent).toContain('Delete table column');
+        expect(container.textContent).toContain('Ascending');
+        expect(container.textContent).toContain('Descending');
+        expect(container.textContent).toContain('Filter by values');
+        expect(container.textContent).toContain('Filter by colors');
+        expect(container.textContent).toContain('Filter by conditions');
+        expect(container.querySelector('input')).toBeNull();
+        expect(getButtonByText(container, 'Insert 1 table column left').className).toContain('univer-bg-gray-100');
+        expect(getButtonByText(container, 'Insert 1 table column left').className).toContain('univer-rounded-xl');
+        expect(getButtonByText(container, 'Filter by values').className).toContain('univer-bg-gray-100');
+        expect(getButtonByText(container, 'Clear filter').className).toContain('univer-bg-gray-100');
+
+        clickButtonByText(container, 'Filter by values');
+
+        expect(document.querySelector('[data-u-comp="mobile-sheet-table-filter-detail"]')).toBeTruthy();
+        expect(document.querySelector('input')).toBeTruthy();
+        expect(document.body.textContent).toContain('Confirm');
+        expect(document.body.textContent).toContain('Cancel');
+    });
+
+    it('edits an existing color filter in the desktop table filter panel', () => {
+        testBed = createTestBed();
+        const table = testBed.injector.get(TableManager).getTable(testBed.workbook.getUnitId(), 'table-orders')!;
+        table.setTableFilterColumn(1, {
+            filterType: TableColumnFilterTypeEnum.color,
+            cellFillColors: ['rgb(255,0,0)'],
+        });
+        const componentController = testBed.injector.get(SheetsTableComponentController) as TestComponentController;
+        componentController.setCurrentTableFilterInfo({
+            unitId: testBed.workbook.getUnitId(),
+            subUnitId: 'sheet1',
+            tableId: 'table-orders',
+            row: 0,
+            column: 1,
+        });
+        const rendered = renderWithRediContext(testBed, <SheetTableFilterPanel />);
+        root = rendered.root;
+        container = rendered.container;
+
+        expect(container.textContent).toContain('Filter by colors');
+        expect(container.textContent).toContain('Cell fill color');
+        expect(container.querySelector('[aria-label="rgb(255,0,0)"]')?.getAttribute('aria-pressed')).toBe('true');
+    });
+
+    it('applies a table color filter from the mobile detail drawer', async () => {
+        testBed = createTestBed();
+        const componentController = testBed.injector.get(SheetsTableMobileComponentController) as TestMobileComponentController;
+        componentController.setCurrentTableFilterInfo({
+            unitId: testBed.workbook.getUnitId(),
+            subUnitId: 'sheet1',
+            tableId: 'table-orders',
+            row: 0,
+            column: 1,
+        });
+        const rendered = renderWithRediContext(testBed, <MobileSheetTableFilterPanel />);
+        root = rendered.root;
+        container = rendered.container;
+
+        clickButtonByText(container, 'Filter by colors');
+        const blueOption = document.body.querySelector('[aria-label="rgb(0,0,255)"]');
+        if (!blueOption) {
+            throw new Error('Blue color option was not found.');
+        }
+        clickElement(blueOption);
+        clickElement(getButtonByText(document.body, 'Confirm'));
+        await flushCommands();
+
+        const table = testBed.injector.get(TableManager).getTable(testBed.workbook.getUnitId(), 'table-orders')!;
+        expect(table.getTableFilterColumn(1)).toEqual({
+            filterType: TableColumnFilterTypeEnum.color,
+            cellFillColors: ['rgb(0,0,255)'],
+        });
+        expect(componentController.closeCount).toBe(1);
+    });
+
+    it('discards mobile value filter edits when the detail drawer is cancelled', async () => {
+        testBed = createTestBed();
+        const table = testBed.injector.get(TableManager).getTable(testBed.workbook.getUnitId(), 'table-orders')!;
+        table.setTableFilterColumn(0, {
+            filterType: TableColumnFilterTypeEnum.manual,
+            values: ['book'],
+        });
+        const componentController = testBed.injector.get(SheetsTableMobileComponentController) as TestMobileComponentController;
+        componentController.setCurrentTableFilterInfo({
+            unitId: testBed.workbook.getUnitId(),
+            subUnitId: 'sheet1',
+            tableId: 'table-orders',
+            row: 0,
+            column: 0,
+        });
+        const rendered = renderWithRediContext(testBed, <MobileSheetTableFilterPanel />);
+        root = rendered.root;
+        container = rendered.container;
+
+        clickButtonByText(container, 'Filter by values');
+        clickCheckboxByText(document.body, 'pen');
+        clickElement(getButtonByText(document.body, 'Cancel'));
+        clickButtonByText(container, 'Filter by values');
+        clickElement(getButtonByText(document.body, 'Confirm'));
+        await flushCommands();
+
+        expect(table.getTableFilterColumn(0)).toEqual({
+            filterType: TableColumnFilterTypeEnum.manual,
+            values: ['book'],
+        });
+    });
+
+    it('undoes the mobile table sort state together with the reordered rows', async () => {
+        testBed = createTestBed();
+        const componentController = testBed.injector.get(SheetsTableMobileComponentController) as TestMobileComponentController;
+        const unitId = testBed.workbook.getUnitId();
+        const worksheet = testBed.workbook.getSheetBySheetId('sheet1')!;
+        testBed.injector.get(IUniverInstanceService).focusUnit(unitId);
+        componentController.setCurrentTableFilterInfo({
+            unitId,
+            subUnitId: 'sheet1',
+            tableId: 'table-orders',
+            row: 0,
+            column: 0,
+        });
+        const rendered = renderWithRediContext(testBed, <MobileSheetTableFilterPanel />);
+        root = rendered.root;
+        container = rendered.container;
+
+        clickButtonByText(container, 'Descending');
+        await flushCommands();
+        await testBed.injector.get(ICommandService).executeCommand(UndoCommand.id);
+
+        const table = testBed.injector.get(TableManager).getTable(unitId, 'table-orders')!;
+        expect(worksheet.getCellRaw(1, 0)?.v).toBe('book');
+        expect(worksheet.getCellRaw(2, 0)?.v).toBe('pen');
+        expect(worksheet.getCellRaw(3, 0)?.v).toBe(undefined);
+        expect(table.getTableFilters().getSortState()).toEqual({});
+    });
+
+    it('leaves an unfiltered column unchanged when all values remain selected', async () => {
+        testBed = createTestBed();
+        const componentController = testBed.injector.get(SheetsTableComponentController) as TestComponentController;
+        componentController.setCurrentTableFilterInfo({
+            unitId: testBed.workbook.getUnitId(),
+            subUnitId: 'sheet1',
+            tableId: 'table-orders',
+            row: 0,
+            column: 0,
+        });
+        const rendered = renderWithRediContext(testBed, <SheetTableFilterPanel />);
+        root = rendered.root;
+        container = rendered.container;
+
+        clickButtonByText(container, 'Confirm');
+        await flushCommands();
+
+        const table = testBed.injector.get(TableManager).getTable(testBed.workbook.getUnitId(), 'table-orders')!;
+        expect(table.getTableFilterColumn(0)).toBeUndefined();
+        expect(componentController.closeCount).toBe(1);
+    });
+
+    it('keeps the existing value filter when item changes are cancelled', async () => {
+        testBed = createTestBed();
+        const componentController = testBed.injector.get(SheetsTableComponentController) as TestComponentController;
+        const table = testBed.injector.get(TableManager).getTable(testBed.workbook.getUnitId(), 'table-orders')!;
+        table.setTableFilterColumn(0, {
+            filterType: TableColumnFilterTypeEnum.manual,
+            values: ['book'],
+        });
+        componentController.setCurrentTableFilterInfo({
+            unitId: testBed.workbook.getUnitId(),
+            subUnitId: 'sheet1',
+            tableId: 'table-orders',
+            row: 0,
+            column: 0,
+        });
+        const rendered = renderWithRediContext(testBed, <SheetTableFilterPanel />);
+        root = rendered.root;
+        container = rendered.container;
+
+        clickCheckboxByText(container, 'pen');
+        clickButtonByText(container, 'Cancel');
+        await flushCommands();
+
+        expect(table.getTableFilterColumn(0)).toEqual({
+            filterType: TableColumnFilterTypeEnum.manual,
+            values: ['book'],
+        });
+        expect(componentController.closeCount).toBe(1);
+    });
+
+    it('applies a value filter from the currently searched items only', async () => {
+        testBed = createTestBed();
+        const componentController = testBed.injector.get(SheetsTableComponentController) as TestComponentController;
+        componentController.setCurrentTableFilterInfo({
+            unitId: testBed.workbook.getUnitId(),
+            subUnitId: 'sheet1',
+            tableId: 'table-orders',
+            row: 0,
+            column: 0,
+        });
+        const rendered = renderWithRediContext(testBed, <SheetTableFilterPanel />);
+        root = rendered.root;
+        container = rendered.container;
+
+        const searchInput = container.querySelector('input') as HTMLInputElement | null;
+        if (!searchInput) {
+            throw new Error('Filter search input was not found.');
+        }
+        changeInput(searchInput, 'bo');
+        clickCheckboxByText(container, 'Select all');
+        clickButtonByText(container, 'Confirm');
+        await flushCommands();
+
+        const table = testBed.injector.get(TableManager).getTable(testBed.workbook.getUnitId(), 'table-orders')!;
+        expect(table.getTableFilterColumn(0)).toEqual({
+            filterType: TableColumnFilterTypeEnum.manual,
+            values: ['book'],
+        });
+        expect(componentController.closeCount).toBe(1);
+    });
+
+    it('shows the checked item count from an existing manual filter', async () => {
+        testBed = createTestBed();
+        const componentController = testBed.injector.get(SheetsTableComponentController) as TestComponentController;
+        const table = testBed.injector.get(TableManager).getTable(testBed.workbook.getUnitId(), 'table-orders')!;
+        table.setTableFilterColumn(0, {
+            filterType: TableColumnFilterTypeEnum.manual,
+            values: ['book'],
+        });
+        componentController.setCurrentTableFilterInfo({
+            unitId: testBed.workbook.getUnitId(),
+            subUnitId: 'sheet1',
+            tableId: 'table-orders',
+            row: 0,
+            column: 0,
+        });
+        const rendered = renderWithRediContext(testBed, <SheetTableFilterPanel />);
+        root = rendered.root;
+        container = rendered.container;
+
+        const selectAllLabel = Array.from(container.querySelectorAll('label'))
+            .find((item) => item.textContent?.includes('Select all'));
+
+        expect(selectAllLabel?.textContent).toContain('(1/3)');
+    });
+
+    it('closes without changing the filter when confirmed value selections are unchanged', async () => {
+        testBed = createTestBed();
+        const componentController = testBed.injector.get(SheetsTableComponentController) as TestComponentController;
+        const table = testBed.injector.get(TableManager).getTable(testBed.workbook.getUnitId(), 'table-orders')!;
+        table.setTableFilterColumn(0, {
+            filterType: TableColumnFilterTypeEnum.manual,
+            values: ['book'],
+        });
+        componentController.setCurrentTableFilterInfo({
+            unitId: testBed.workbook.getUnitId(),
+            subUnitId: 'sheet1',
+            tableId: 'table-orders',
+            row: 0,
+            column: 0,
+        });
+        const rendered = renderWithRediContext(testBed, <SheetTableFilterPanel />);
+        root = rendered.root;
+        container = rendered.container;
+
+        clickButtonByText(container, 'Confirm');
+        await flushCommands();
+
+        expect(table.getTableFilterColumn(0)).toEqual({
+            filterType: TableColumnFilterTypeEnum.manual,
+            values: ['book'],
+        });
+        expect(componentController.closeCount).toBe(1);
+    });
+
+    it('clears an existing table filter through the filter panel clear action', async () => {
+        testBed = createTestBed();
+        const componentController = testBed.injector.get(SheetsTableComponentController) as TestComponentController;
+        const table = testBed.injector.get(TableManager).getTable(testBed.workbook.getUnitId(), 'table-orders')!;
+        table.setTableFilterColumn(0, {
+            filterType: TableColumnFilterTypeEnum.manual,
+            values: ['book'],
+        });
+        componentController.setCurrentTableFilterInfo({
+            unitId: testBed.workbook.getUnitId(),
+            subUnitId: 'sheet1',
+            tableId: 'table-orders',
+            row: 0,
+            column: 0,
+        });
+        const rendered = renderWithRediContext(testBed, <SheetTableFilterPanel />);
+        root = rendered.root;
+        container = rendered.container;
+
+        clickButtonByText(container, 'Clear filter');
+        await flushCommands();
+
+        expect(table.getTableFilterColumn(0)).toBeUndefined();
+        expect(componentController.closeCount).toBe(1);
+    });
+
+    it('does not delete or close from the filter panel when the table has only one column', async () => {
+        testBed = createTestBed();
+        const unitId = testBed.workbook.getUnitId();
+        const componentController = testBed.injector.get(SheetsTableComponentController) as TestComponentController;
+        const sheetTableService = testBed.injector.get(SheetTableService);
+        sheetTableService.addTable(
+            unitId,
+            'sheet1',
+            'SingleColumnTable',
+            { startRow: 0, endRow: 3, startColumn: 3, endColumn: 3 },
+            ['Only'],
+            'table-single-column'
+        );
+        componentController.setCurrentTableFilterInfo({
+            unitId,
+            subUnitId: 'sheet1',
+            tableId: 'table-single-column',
+            row: 0,
+            column: 3,
+        });
+        const rendered = renderWithRediContext(testBed, <SheetTableFilterPanel />);
+        root = rendered.root;
+        container = rendered.container;
+
+        const deleteButton = getButtonByText(container, 'Delete table column');
+        clickElement(deleteButton);
+        await flushCommands();
+
+        const table = testBed.injector.get(TableManager).getTable(unitId, 'table-single-column')!;
+        expect(deleteButton.disabled).toBe(true);
+        expect(table.getRange()).toEqual({
+            startRow: 0,
+            endRow: 3,
+            startColumn: 3,
+            endColumn: 3,
+        });
+        expect(componentController.closeCount).toBe(0);
+    });
+
+    it('inserts a table column to the right from the filter panel column menu', async () => {
+        testBed = createTestBed();
+        const unitId = testBed.workbook.getUnitId();
+        const componentController = testBed.injector.get(SheetsTableComponentController) as TestComponentController;
+        componentController.setCurrentTableFilterInfo({
+            unitId,
+            subUnitId: 'sheet1',
+            tableId: 'table-orders',
+            row: 0,
+            column: 1,
+        });
+        const rendered = renderWithRediContext(testBed, <SheetTableFilterPanel />);
+        root = rendered.root;
+        container = rendered.container;
+
+        clickButtonByText(container, 'Insert 1 table column right');
+        await flushCommands();
+
+        const table = testBed.injector.get(TableManager).getTable(unitId, 'table-orders')!;
+        expect(table.getRange()).toEqual({
+            startRow: 0,
+            endRow: 3,
+            startColumn: 0,
+            endColumn: 2,
+        });
+        expect(componentController.closeCount).toBe(1);
+    });
+
+    it('deletes the current table column from the filter panel column menu', async () => {
+        testBed = createTestBed();
+        const unitId = testBed.workbook.getUnitId();
+        const componentController = testBed.injector.get(SheetsTableComponentController) as TestComponentController;
+        componentController.setCurrentTableFilterInfo({
+            unitId,
+            subUnitId: 'sheet1',
+            tableId: 'table-orders',
+            row: 0,
+            column: 1,
+        });
+        const rendered = renderWithRediContext(testBed, <SheetTableFilterPanel />);
+        root = rendered.root;
+        container = rendered.container;
+
+        clickButtonByText(container, 'Delete table column');
+        await flushCommands();
+
+        const table = testBed.injector.get(TableManager).getTable(unitId, 'table-orders')!;
+        expect(table.getRange()).toEqual({
+            startRow: 0,
+            endRow: 3,
+            startColumn: 0,
+            endColumn: 0,
+        });
+        expect(table.getTableInfo().columns.map((column) => column.displayName)).toEqual(['Product']);
+        expect(componentController.closeCount).toBe(1);
+    });
+
+    it('sorts the table body descending from the filter panel sort action', async () => {
+        testBed = createTestBed();
+        const componentController = testBed.injector.get(SheetsTableComponentController) as TestComponentController;
+        const unitId = testBed.workbook.getUnitId();
+        const worksheet = testBed.workbook.getSheetBySheetId('sheet1')!;
+        componentController.setCurrentTableFilterInfo({
+            unitId,
+            subUnitId: 'sheet1',
+            tableId: 'table-orders',
+            row: 0,
+            column: 0,
+        });
+        const rendered = renderWithRediContext(testBed, <SheetTableFilterPanel />);
+        root = rendered.root;
+        container = rendered.container;
+
+        clickButtonByText(container, 'Descending');
+        await flushCommands();
+
+        const table = testBed.injector.get(TableManager).getTable(unitId, 'table-orders')!;
+        expect(worksheet.getCellRaw(1, 0)?.v).toBe('pen');
+        expect(worksheet.getCellRaw(2, 0)?.v).toBe('book');
+        expect(worksheet.getCellRaw(3, 0)?.v).toBe(undefined);
+        expect(table.getTableFilters().getSortState()).toEqual({
+            columnIndex: 0,
+            sortState: SheetsTableSortStateEnum.Desc,
+        });
+        expect(componentController.closeCount).toBe(1);
+    });
+
+    it('applies a condition filter from the condition tab input', async () => {
+        testBed = createTestBed();
+        const componentController = testBed.injector.get(SheetsTableComponentController) as TestComponentController;
+        const table = testBed.injector.get(TableManager).getTable(testBed.workbook.getUnitId(), 'table-orders')!;
+        table.setTableFilterColumn(0, {
+            filterType: TableColumnFilterTypeEnum.condition,
+            filterInfo: {
+                conditionType: TableConditionTypeEnum.String,
+                compareType: TableStringCompareTypeEnum.Equal,
+                expectedValue: 'pen',
+            },
+        });
+        componentController.setCurrentTableFilterInfo({
+            unitId: testBed.workbook.getUnitId(),
+            subUnitId: 'sheet1',
+            tableId: 'table-orders',
+            row: 0,
+            column: 0,
+        });
+        const rendered = renderWithRediContext(testBed, <SheetTableFilterPanel />);
+        root = rendered.root;
+        container = rendered.container;
+
+        const conditionInput = container.querySelector('input') as HTMLInputElement | null;
+        if (!conditionInput) {
+            throw new Error('Condition input was not found.');
+        }
+        changeInput(conditionInput, 'book');
+        clickButtonByText(container, 'Confirm');
+        await flushCommands();
+
+        expect(table.getTableFilterColumn(0)).toEqual({
+            filterType: TableColumnFilterTypeEnum.condition,
+            filterInfo: {
+                conditionType: TableConditionTypeEnum.String,
+                compareType: TableStringCompareTypeEnum.Equal,
+                expectedValue: 'book',
+            },
+        });
+        expect(componentController.closeCount).toBe(1);
+    });
+
+    it('keeps the opposite numeric bound when editing a between condition endpoint', () => {
+        testBed = createTestBed();
+        let currentConditionInfo: IConditionInfo | undefined;
+
+        function ConditionPanelHarness() {
+            const [conditionInfo, setConditionInfo] = useState<IConditionInfo>({
+                type: TableConditionTypeEnum.Number,
+                compare: TableNumberCompareTypeEnum.Between,
+                info: { numberRange: [10, 20] },
+            });
+            currentConditionInfo = conditionInfo;
+
+            return (
+                <SheetTableConditionPanel
+                    unitId={testBed!.workbook.getUnitId()}
+                    subUnitId="sheet1"
+                    tableFilter={undefined}
+                    tableId="table-orders"
+                    columnIndex={1}
+                    conditionInfo={conditionInfo}
+                    onChange={setConditionInfo}
+                />
+            );
+        }
+
+        const rendered = renderWithRediContext(testBed, <ConditionPanelHarness />);
+        root = rendered.root;
+        container = rendered.container;
+        const inputs = Array.from(container.querySelectorAll('input')) as HTMLInputElement[];
+        if (inputs.length !== 2) {
+            throw new Error('The numeric range condition should render two endpoint inputs.');
+        }
+
+        changeInput(inputs[0], '12');
+        expect(currentConditionInfo).toEqual({
+            type: TableConditionTypeEnum.Number,
+            compare: TableNumberCompareTypeEnum.Between,
+            info: { numberRange: [12, 20] },
         });
 
-        const tree = renderPanel();
-        const menuButtons = findAll(tree, (n) => n.type === 'button');
+        changeInput(inputs[1], '24');
+        expect(currentConditionInfo).toEqual({
+            type: TableConditionTypeEnum.Number,
+            compare: TableNumberCompareTypeEnum.Between,
+            info: { numberRange: [12, 24] },
+        });
+    });
 
-        menuButtons[0].props.onClick();
-        expect(executeCommand).toHaveBeenLastCalledWith(SheetTableInsertColumnAtCommand.id, expect.objectContaining({ index: 4 }));
+    it('adds a custom theme and selects it for the table', async () => {
+        testBed = createTestBed();
+        const unitId = testBed.workbook.getUnitId();
+        const table = testBed.injector.get(TableManager).getTable(unitId, 'table-orders')!;
+        const rangeThemeModel = testBed.injector.get(SheetRangeThemeModel);
+        const rendered = renderWithRediContext(
+            testBed,
+            <SheetTableThemePanel
+                unitId={unitId}
+                subUnitId="sheet1"
+                tableId="table-orders"
+                oldConfig={{}}
+            />
+        );
+        root = rendered.root;
+        container = rendered.container;
 
-        menuButtons[1].props.onClick();
-        expect(executeCommand).toHaveBeenLastCalledWith(SheetTableInsertColumnAtCommand.id, expect.objectContaining({ index: 5 }));
+        clickCustomThemeAddControl(container);
+        await flushCommands();
 
-        menuButtons[2].props.onClick();
-        expect(executeCommand).toHaveBeenLastCalledWith(SheetTableRemoveColumnAtCommand.id, expect.objectContaining({ index: 4 }));
-        expect(closeFilterPanel).toHaveBeenCalledTimes(3);
+        expect(rangeThemeModel.getCustomRangeThemeStyle(unitId, 'table-custom-1')).toBeDefined();
+        expect(table.getTableStyleId()).toBe('table-custom-1');
+    });
+
+    it('opens a custom table theme color without NaN channel values', async () => {
+        testBed = createTestBed();
+        const unitId = testBed.workbook.getUnitId();
+        const rendered = renderWithRediContext(
+            testBed,
+            <SheetTableThemePanel
+                unitId={unitId}
+                subUnitId="sheet1"
+                tableId="table-orders"
+                oldConfig={{}}
+            />
+        );
+        root = rendered.root;
+        container = rendered.container;
+
+        clickCustomThemeAddControl(container);
+        await flushCommands();
+
+        const headerColorButton = Array.from(container.querySelectorAll('button'))
+            .find((button) => button.getAttribute('aria-label')?.startsWith('Header '));
+        if (!headerColorButton) {
+            throw new Error('Header color control was not found.');
+        }
+        clickElement(headerColorButton);
+
+        const colorPicker = document.querySelector('[data-u-comp="color-picker"]');
+        const moreColorControl = Array.from(colorPicker?.querySelectorAll('button') ?? []).at(-1);
+        if (!moreColorControl) {
+            throw new Error('More color control was not found.');
+        }
+        clickElement(moreColorControl);
+
+        const channelValues = Array.from(document.querySelectorAll('input[maxlength="6"], input[maxlength="3"]'))
+            .map((input) => (input as HTMLInputElement).value);
+
+        expect(channelValues).toHaveLength(4);
+        expect(channelValues.every((value) => !value.toLowerCase().includes('nan'))).toBe(true);
+    });
+
+    it('removes an unused custom theme without changing the table style', async () => {
+        testBed = createTestBed();
+        const unitId = testBed.workbook.getUnitId();
+        const table = testBed.injector.get(TableManager).getTable(unitId, 'table-orders')!;
+        const rangeThemeModel = testBed.injector.get(SheetRangeThemeModel);
+        const rendered = renderWithRediContext(
+            testBed,
+            <SheetTableThemePanel
+                unitId={unitId}
+                subUnitId="sheet1"
+                tableId="table-orders"
+                oldConfig={{}}
+            />
+        );
+        root = rendered.root;
+        container = rendered.container;
+
+        clickCustomThemeAddControl(container);
+        await flushCommands();
+        clickCustomThemeAddControl(container);
+        await flushCommands();
+
+        expect(rangeThemeModel.getCustomRangeThemeStyle(unitId, 'table-custom-1')).toBeDefined();
+        expect(rangeThemeModel.getCustomRangeThemeStyle(unitId, 'table-custom-2')).toBeDefined();
+        expect(table.getTableStyleId()).toBe('table-custom-2');
+
+        clickCustomThemeRemoveControl(container);
+        await flushCommands();
+
+        expect(rangeThemeModel.getCustomRangeThemeStyle(unitId, 'table-custom-1')).toBeUndefined();
+        expect(rangeThemeModel.getCustomRangeThemeStyle(unitId, 'table-custom-2')).toBeDefined();
+        expect(table.getTableStyleId()).toBe('table-custom-2');
     });
 });

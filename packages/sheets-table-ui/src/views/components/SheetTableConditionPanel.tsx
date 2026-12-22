@@ -15,13 +15,14 @@
  */
 
 import type { ITableFilterItem } from '@univerjs/sheets-table';
-import type { IConditionCompareTypeEnum, IConditionExpect, IConditionInfo, ITableConditionTypeEnumWithoutLogic } from './type';
 import { Injector, LocaleService } from '@univerjs/core';
-import { borderClassName, CascaderList, clsx, DatePicker, DateRangePicker, Dropdown, Input, InputNumber, Select } from '@univerjs/design';
+import { borderClassName, CascaderList, clsx, DatePicker, DateRangePicker, Dropdown, Input, Select } from '@univerjs/design';
 import { MoreDownIcon } from '@univerjs/icons';
 import { TableConditionTypeEnum, TableDateCompareTypeEnum, TableStringCompareTypeEnum } from '@univerjs/sheets-table';
 import { useDependency } from '@univerjs/ui';
 import { useState } from 'react';
+import type { LocaleKey } from '../../locale/types';
+import type { IConditionCompareTypeEnum, IConditionExpect, IConditionInfo, ITableConditionTypeEnumWithoutLogic } from './type';
 import { ConditionSubComponentEnum } from './type';
 import { datePickerSet, getCascaderListOptions, getConditionDateSelect, getSubComponentType } from './util';
 
@@ -38,6 +39,25 @@ interface IConditionFilterProps {
 export const SheetTableConditionPanel = (props: IConditionFilterProps) => {
     const { conditionInfo, onChange } = props;
     const localeService = useDependency(LocaleService);
+
+    const [numberDraftState, setNumberDraftState] = useState({ value: conditionInfo.info.number, type: conditionInfo.type, compare: conditionInfo.compare, text: String(conditionInfo.info.number ?? '') });
+    if (!Object.is(numberDraftState.value, conditionInfo.info.number) || numberDraftState.type !== conditionInfo.type || numberDraftState.compare !== conditionInfo.compare) {
+        setNumberDraftState({ value: conditionInfo.info.number, type: conditionInfo.type, compare: conditionInfo.compare, text: String(conditionInfo.info.number ?? '') });
+    }
+    const numberDraft = numberDraftState.text;
+    const setNumberDraft = (text: string) => setNumberDraftState({ value: conditionInfo.info.number, type: conditionInfo.type, compare: conditionInfo.compare, text });
+    const [minDraftState, setMinDraftState] = useState({ value: conditionInfo.info.numberRange?.[0], type: conditionInfo.type, compare: conditionInfo.compare, text: String(conditionInfo.info.numberRange?.[0] ?? '') });
+    if (!Object.is(minDraftState.value, conditionInfo.info.numberRange?.[0]) || minDraftState.type !== conditionInfo.type || minDraftState.compare !== conditionInfo.compare) {
+        setMinDraftState({ value: conditionInfo.info.numberRange?.[0], type: conditionInfo.type, compare: conditionInfo.compare, text: String(conditionInfo.info.numberRange?.[0] ?? '') });
+    }
+    const minDraft = minDraftState.text;
+    const setMinDraft = (text: string) => setMinDraftState({ value: conditionInfo.info.numberRange?.[0], type: conditionInfo.type, compare: conditionInfo.compare, text });
+    const [maxDraftState, setMaxDraftState] = useState({ value: conditionInfo.info.numberRange?.[1], type: conditionInfo.type, compare: conditionInfo.compare, text: String(conditionInfo.info.numberRange?.[1] ?? '') });
+    if (!Object.is(maxDraftState.value, conditionInfo.info.numberRange?.[1]) || maxDraftState.type !== conditionInfo.type || maxDraftState.compare !== conditionInfo.compare) {
+        setMaxDraftState({ value: conditionInfo.info.numberRange?.[1], type: conditionInfo.type, compare: conditionInfo.compare, text: String(conditionInfo.info.numberRange?.[1] ?? '') });
+    }
+    const maxDraft = maxDraftState.text;
+    const setMaxDraft = (text: string) => setMaxDraftState({ value: conditionInfo.info.numberRange?.[1], type: conditionInfo.type, compare: conditionInfo.compare, text });
 
     const [conditionVisible, setConditionVisible] = useState(false);
 
@@ -82,9 +102,9 @@ export const SheetTableConditionPanel = (props: IConditionFilterProps) => {
 
     let selectType = '';
     if (conditionInfo.compare) {
-        selectType = `${localeService.t(`sheets-table.condition.${conditionInfo.type}`)} - ${localeService.t(`sheets-table.${conditionInfo.type}.compare.${conditionInfo.compare}`)}`;
+        selectType = `${localeService.t(`sheets-table-ui.condition.${conditionInfo.type}`)} - ${localeService.t(`sheets-table-ui.${conditionInfo.type}.compare.${conditionInfo.compare}`)}`;
     } else {
-        selectType = localeService.t(`sheets-table.condition.${conditionInfo.type}`);
+        selectType = localeService.t(`sheets-table-ui.condition.${conditionInfo.type}`);
     }
 
     const conditionDateOptions = getConditionDateSelect(injector, conditionInfo.compare as TableDateCompareTypeEnum);
@@ -108,11 +128,11 @@ export const SheetTableConditionPanel = (props: IConditionFilterProps) => {
                 <div
                     className={clsx(`
                       univer-box-border univer-flex univer-h-8 univer-w-full univer-items-center univer-justify-between
-                      univer-rounded-md univer-bg-white univer-px-2 univer-text-sm univer-transition-colors
-                      univer-duration-200
+                      univer-rounded-md univer-bg-gray-0 univer-px-2 univer-text-sm univer-outline-none
+                      univer-transition-colors univer-duration-200
                       hover:univer-border-primary-600
-                      focus:univer-border-primary-600 focus:univer-outline-none focus:univer-ring-2
-                      dark:!univer-bg-gray-700 dark:!univer-text-white
+                      focus-visible:univer-border-primary-600 focus-visible:univer-ring-2
+                      dark:!univer-bg-gray-700 dark:!univer-text-gray-0
                     `, borderClassName)}
                 >
                     <span>
@@ -130,19 +150,22 @@ export const SheetTableConditionPanel = (props: IConditionFilterProps) => {
                             ? (
                                 <Input
                                     className="univer-w-full"
-                                    placeholder="请输入"
+                                    placeholder={localeService.t<LocaleKey>('sheets-table-ui.filter.input-values-placeholder')}
                                     value={conditionInfo.info.string}
                                     onChange={(v) => handleConditionInfo({ string: v })}
                                 />
                             )
                             : (
-                                <InputNumber
+                                <Input
                                     className="univer-h-7 univer-w-full"
-                                    value={conditionInfo.info.number}
-                                    controls={false}
+                                    inputMode="decimal"
+                                    value={numberDraft}
+                                    aria-invalid={numberDraft !== '' && !Number.isFinite(Number(numberDraft))}
+                                    onBlur={() => setNumberDraft(String(conditionInfo.info.number ?? ''))}
                                     onChange={(v) => {
-                                        if (v !== null) {
-                                            handleConditionInfo({ number: v });
+                                        setNumberDraft(v);
+                                        if (v.trim() !== '' && Number.isFinite(Number(v))) {
+                                            handleConditionInfo({ number: Number(v) });
                                         }
                                     }}
                                 />
@@ -175,24 +198,30 @@ export const SheetTableConditionPanel = (props: IConditionFilterProps) => {
                 )}
                 {subComponentType === ConditionSubComponentEnum.Inputs && (
                     <div className="univer-flex univer-items-center univer-gap-2">
-                        <InputNumber
+                        <Input
                             className="univer-w-full"
-                            value={conditionInfo.info.numberRange?.[0]}
+                            inputMode="decimal"
+                            value={minDraft}
+                            aria-invalid={minDraft !== '' && !Number.isFinite(Number(minDraft))}
+                            onBlur={() => setMinDraft(String(conditionInfo.info.numberRange?.[0] ?? ''))}
                             onChange={(v) => {
-                                if (v !== null) {
-                                    handleConditionInfo({ numberRange: [v, conditionInfo.info.numberRange?.[1]] });
+                                setMinDraft(v);
+                                if (v.trim() !== '' && Number.isFinite(Number(v))) {
+                                    handleConditionInfo({ numberRange: [Number(v), conditionInfo.info.numberRange?.[1]] });
                                 }
                             }}
-                            controls={false}
                         />
                         <span> - </span>
-                        <InputNumber
+                        <Input
                             className="univer-w-full"
-                            value={conditionInfo.info.numberRange?.[1]}
-                            controls={false}
+                            inputMode="decimal"
+                            value={maxDraft}
+                            aria-invalid={maxDraft !== '' && !Number.isFinite(Number(maxDraft))}
+                            onBlur={() => setMaxDraft(String(conditionInfo.info.numberRange?.[1] ?? ''))}
                             onChange={(v) => {
-                                if (v !== null) {
-                                    handleConditionInfo({ numberRange: [conditionInfo.info.numberRange?.[0], v] });
+                                setMaxDraft(v);
+                                if (v.trim() !== '' && Number.isFinite(Number(v))) {
+                                    handleConditionInfo({ numberRange: [conditionInfo.info.numberRange?.[0], Number(v)] });
                                 }
                             }}
                         />

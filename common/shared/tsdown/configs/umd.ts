@@ -1,31 +1,13 @@
-/**
- * Copyright 2023-present DreamNum Co., Ltd.
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- *     http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
- */
-
 import type { UserConfig } from 'tsdown';
-import type { IEntryConfig } from '../types';
 import { defineConfig } from 'tsdown';
-import { peerDepsMap } from '../data/peer-deps';
-import { createOutputAliasPlugin } from '../plugins/output-alias';
-import { createOutputObfuscatorPlugin } from '../plugins/output-obfuscator';
+import type { IEntryConfig } from '../types.ts';
+import { peerDepsMap } from '../data/peer-deps.ts';
+import { createCssNoopInputOptions } from '../plugins/css-noop.ts';
+import { createOutputAliasPlugin } from '../plugins/output-alias.ts';
 
 export interface ICreateUmdConfigOptions {
     baseConfig: Partial<UserConfig>;
-    enableObfuscation: boolean;
     entry: IEntryConfig;
-    obfuscatorIgnorePatterns?: RegExp[];
     outDir: string;
     packageDir: string;
     packageName: string;
@@ -35,6 +17,7 @@ export interface ICreateUmdConfigOptions {
 const UMD_GLOBALS: Record<string, string> = Object.fromEntries(
     Object.entries(peerDepsMap).map(([source, value]) => [source, value.global])
 );
+const CSS_UMD_GLOBAL = 'UniverCssNoop';
 
 function convertLibNameFromPackageName(name: string) {
     return name
@@ -51,6 +34,10 @@ function convertLibNameFromPackageName(name: string) {
  * Maps externals to their browser globals in UMD builds.
  */
 function resolveUmdGlobal(source: string) {
+    if (source.endsWith('.css')) {
+        return null;
+    }
+
     if (source in UMD_GLOBALS) {
         return UMD_GLOBALS[source];
     }
@@ -60,10 +47,31 @@ function resolveUmdGlobal(source: string) {
             return null;
         }
 
-        return convertLibNameFromPackageName(source);
+        const localeMatch = source.match(/^(@univerjs(?:-pro)?\/[^/]+)\/(?:locale|locales)\/([^/]+)$/);
+
+        if (localeMatch) {
+            return `${convertLibNameFromPackageName(localeMatch[1])}${convertLibNameFromPackageName(localeMatch[2])}`;
+        }
+
+        // Main-thread UMD consumers use the shared APIs exposed by the package's root global.
+        return convertLibNameFromPackageName(source.replace(/\/worker$/, ''));
     }
 
     return null;
+}
+
+function resolveOutputGlobal(source: string) {
+    const global = resolveUmdGlobal(source);
+
+    if (global !== null) {
+        return global;
+    }
+
+    if (source.endsWith('.css')) {
+        return CSS_UMD_GLOBAL;
+    }
+
+    return convertLibNameFromPackageName(source);
 }
 
 /**
@@ -76,7 +84,7 @@ function getGlobalName(packageName: string, entryKey: string) {
         return `${name}Facade`;
     }
 
-    if (entryKey.startsWith('locale/')) {
+    if (entryKey.startsWith('locale/') || entryKey.startsWith('locales/')) {
         const localeKey = entryKey.split('/')[1];
         return `${name}${convertLibNameFromPackageName(localeKey)}`;
     }
@@ -88,7 +96,7 @@ function getGlobalName(packageName: string, entryKey: string) {
  * Creates the browser-oriented UMD bundle config for a single package entry.
  */
 export function createUmdConfig(options: ICreateUmdConfigOptions): UserConfig {
-    const { baseConfig, enableObfuscation, entry, obfuscatorIgnorePatterns, outDir, packageDir, packageName, plugins } = options;
+    const { baseConfig, entry, outDir, packageDir, packageName, plugins } = options;
 
     return defineConfig({
         ...baseConfig,
@@ -101,16 +109,16 @@ export function createUmdConfig(options: ICreateUmdConfigOptions): UserConfig {
         entry: { [entry.key]: entry.path },
         format: 'umd',
         globalName: getGlobalName(packageName, entry.key),
+        inputOptions: createCssNoopInputOptions(baseConfig.inputOptions),
         outDir,
         outputOptions: {
             entryFileNames: '[name].js',
-            globals: (source: string) => resolveUmdGlobal(source) ?? convertLibNameFromPackageName(source),
+            globals: (source: string) => resolveOutputGlobal(source),
             minify: true,
         },
         platform: 'browser',
         plugins: [
             ...plugins,
-            ...(enableObfuscation ? [createOutputObfuscatorPlugin(obfuscatorIgnorePatterns)] : []),
             createOutputAliasPlugin({
                 copyToRoot: false,
                 keepRootIndexCss: false,

@@ -14,23 +14,29 @@
  * limitations under the License.
  */
 
-import type { IBullet, ILists, INestingLevel, ITextStyle, LocaleService, Nullable } from '@univerjs/core';
-
+import type { IBullet, IDocumentStyle, ILists, INestingLevel, ITextStyle, LocaleService, Nullable } from '@univerjs/core';
+import { ListGlyphType } from '@univerjs/core';
 import type { IDocumentSkeletonBullet } from '../../../../../basics/i-document-skeleton-cached';
-import { getFontStyleString } from '../../../../../basics/tools';
+import type { IDocumentCompatibilityPolicy } from '../../../document-compatibility';
+import { getDocumentFontStyle } from '../../../document-compatibility';
 import { getBulletOrderedSymbol } from './bullet-ruler';
 
 export function dealWithBullet(
     bullet?: IBullet,
     lists?: ILists,
     listLevelAncestors?: Array<Nullable<IDocumentSkeletonBullet>>,
-    localeService?: LocaleService
+    localeService?: LocaleService,
+    compactSpacing = false,
+    paragraphTextStyle?: ITextStyle,
+    fontPolicy?: Pick<IDocumentStyle, 'fontFamilyClasses' | 'fontFamilyFallbacks'>,
+    documentCompatibilityPolicy?: IDocumentCompatibilityPolicy
 ): IDocumentSkeletonBullet | undefined {
     if (!bullet || !lists) {
         return;
     }
 
-    const { listId, listType, nestingLevel = 0, textStyle } = bullet;
+    const { listId, listType, nestingLevel = 0, startNumber, image, textStyle } = bullet;
+    const preserveTextLineHeight = compactSpacing;
 
     const list = lists[listType];
 
@@ -49,8 +55,14 @@ export function dealWithBullet(
         nestingLevel,
         list.nestingLevel,
         listLevelAncestors,
-        textStyle,
-        localeService
+        startNumber,
+        { ...paragraphTextStyle, ...textStyle },
+        localeService,
+        compactSpacing,
+        preserveTextLineHeight,
+        image?.source,
+        fontPolicy,
+        documentCompatibilityPolicy
     );
     return bulletSke;
 }
@@ -59,11 +71,7 @@ export function getDefaultBulletSke(listId: string, startIndex: number = 1): IDo
     return {
         listId,
         symbol: '\u25CF', // symbol list content
-        ts: {
-            // TODO: @jikkai @DR-Univer should read default font from configuration, not from locale service
-            ff: 'Arial',
-            fs: 9,
-        }, // text style
+        ts: {},
         startIndexItem: startIndex,
         // bBox: {
         //     width: 8.4560546875,
@@ -80,7 +88,7 @@ export function getDefaultBulletSke(listId: string, startIndex: number = 1): IDo
         paragraphProperties: {
             indentFirstLine: { v: 0 },
             hanging: { v: 21 },
-            indentStart: { v: 0 },
+            indentStart: { v: 21 },
         },
     };
 }
@@ -90,8 +98,14 @@ function _getBulletSke(
     nestingLevel: number,
     nestings: INestingLevel[],
     listLevelAncestors?: Array<Nullable<IDocumentSkeletonBullet>>,
+    paragraphStartNumber?: number,
     textStyleConfig?: ITextStyle,
-    _localeService?: LocaleService
+    _localeService?: LocaleService,
+    compactSpacing = false,
+    preserveTextLineHeight = false,
+    imageSource?: string,
+    fontPolicy?: Pick<IDocumentStyle, 'fontFamilyClasses' | 'fontFamilyFallbacks'>,
+    documentCompatibilityPolicy?: IDocumentCompatibilityPolicy
 ): IDocumentSkeletonBullet {
     const nesting = nestings[nestingLevel];
     const {
@@ -104,20 +118,33 @@ function _getBulletSke(
     } = nesting;
 
     const textStyle = { ...textStyleConfig, ...textStyleFirst };
+    const fontStyle = getDocumentFontStyle(textStyle, fontPolicy?.fontFamilyFallbacks, fontPolicy?.fontFamilyClasses, documentCompatibilityPolicy);
 
-    const fontStyle = getFontStyleString(textStyle); // Get font style in canvas.font format
+    const previousAtLevel = listLevelAncestors?.[nestingLevel];
+    const startIndex = paragraphStartNumber === undefined
+        ? previousAtLevel?.startIndexItem ?? 1
+        : 1;
+    const effectiveStartNumber = paragraphStartNumber ?? previousAtLevel?.startNumber ?? nesting.startNumber;
 
     let symbolContent: string;
-    if (glyphSymbol) {
+    if (glyphType === ListGlyphType.NONE && !glyphSymbol) {
+        symbolContent = '';
+    } else if (glyphSymbol) {
         // Unordered list uses directly
-        symbolContent = glyphSymbol;
+        symbolContent = normalizeLegacySymbolFontGlyph(glyphSymbol, textStyle.ff);
     } else {
         // Ordered list
-        symbolContent = __generateOrderedListSymbol(glyphFormat, nestingLevel, nestings, listLevelAncestors); // Ordered list processing
+        symbolContent = generateOrderedListSymbol(
+            glyphFormat,
+            nestingLevel,
+            nestings,
+            listLevelAncestors,
+            startIndex,
+            effectiveStartNumber
+        ); // Ordered list processing
     }
 
     // const bBox = FontCache.getTextSize(symbolContent, fontStyle);
-    const startIndex = listLevelAncestors?.[nestingLevel]?.startIndexItem ?? 1;
 
     return {
         listId,
@@ -125,20 +152,52 @@ function _getBulletSke(
         ts: textStyle, // text style
         fontStyle, //
         startIndexItem: startIndex + 1,
+        startNumber: effectiveStartNumber,
         // bBox,
         nestingLevel: nesting,
         bulletAlign: bulletAlignment,
         bulletType: glyphSymbol ? false : !!glyphType, // Default is unordered list, only ordered if glyphSymbol is empty and glyphType is not empty
+        compactSpacing,
+        preserveTextLineHeight,
+        imageSource,
         paragraphProperties: nesting.paragraphProperties,
     };
 }
 
-function __generateOrderedListSymbol(
+const LEGACY_SYMBOL_GLYPH_EQUIVALENTS: Record<string, Record<number, string>> = {
+    wingdings: {
+        0xA7: '\u25AA',
+        0xD8: '\u27A2',
+    },
+};
+
+function normalizeLegacySymbolFontGlyph(symbol: string, fontFamily?: Nullable<string>): string {
+    const primaryFontFamily = fontFamily
+        ?.split(',')[0]
+        ?.trim()
+        .replace(/^['"]|['"]$/g, '')
+        .toLowerCase();
+    const equivalents = primaryFontFamily
+        ? LEGACY_SYMBOL_GLYPH_EQUIVALENTS[primaryFontFamily]
+        : undefined;
+    if (!equivalents) {
+        return symbol;
+    }
+
+    return Array.from(symbol, (character) => {
+        const codePoint = character.codePointAt(0);
+        return codePoint === undefined ? character : equivalents[codePoint] ?? character;
+    }).join('');
+}
+
+export function generateOrderedListSymbol(
     glyphFormat: string,
     nestingLevel: number,
     nestings: INestingLevel[],
-    listLevelAncestors?: Array<Nullable<IDocumentSkeletonBullet>>
-) {
+    listLevelAncestors: Array<Nullable<IDocumentSkeletonBullet>> | undefined,
+    currentStartIndex: number,
+    currentStartNumber: number
+): string {
     // const indexNumber = startNumber + startIndex;
     // parse  <prefix>%[nestingLevelMinusOne]<suffix>, return symbolContent
     // <w:lvl w:ilvl="0">
@@ -148,39 +207,37 @@ function __generateOrderedListSymbol(
     //     <w:lvlJc w:val="left"/>
     // </w:lvl>
 
-    const glyphFormatSplit = glyphFormat.split('%');
-    const prefix = glyphFormatSplit[0];
-    const resultSymbol = [prefix];
+    return glyphFormat.replace(/%([1-9])/g, (_placeholder, digit: string) => {
+        const level = Number(digit) - 1;
+        const placeholderNesting = nestings[level];
+        if (!placeholderNesting || level > nestingLevel) {
+            return '';
+        }
+        const ancestor = listLevelAncestors?.[level];
+        let startIndexItem = level === nestingLevel ? currentStartIndex : ancestor?.startIndexItem || 1;
 
-    for (let i = 1; i < glyphFormatSplit.length; i++) {
-        const levelAndSuffixPre = glyphFormatSplit[i];
-        const { level, suffix } = ___getLevelAndSuffix(levelAndSuffixPre);
-
-        let startIndexItem = listLevelAncestors?.[level]?.startIndexItem || 1;
-
-        if (level !== nestingLevel && listLevelAncestors?.[level] !== null) {
+        if (level !== nestingLevel && ancestor !== null) {
             startIndexItem -= 1;
         }
 
-        const singleSymbol = ___getSymbolByBesting(startIndexItem, nestings[level]);
-        // console.log(
-        //     '___getSymbolByBesting',
-        //     singleSymbol,
-        //     level,
-        //     suffix,
-        //     listLevelAncestors?.length,
-        //     listLevelAncestors?.[level]?.startIndexItem,
-        //     listLevelAncestors?.[level]?.symbol,
-        //     nestings
-        // );
-        resultSymbol.push(singleSymbol, suffix);
-    }
-
-    return resultSymbol.join('');
+        const startNumber = level === nestingLevel
+            ? currentStartNumber
+            : ancestor?.startNumber ?? placeholderNesting.startNumber;
+        const glyphType = nestings[nestingLevel]?.isLegal
+            && placeholderNesting.glyphType !== ListGlyphType.DECIMAL_ZERO
+            ? ListGlyphType.DECIMAL
+            : placeholderNesting.glyphType;
+        return ___getSymbolByBesting(startIndexItem, placeholderNesting, startNumber, glyphType);
+    });
 }
 
-function ___getSymbolByBesting(startIndex: number = 1, nesting: INestingLevel) {
-    const { startNumber, glyphType, glyphSymbol } = nesting;
+function ___getSymbolByBesting(
+    startIndex: number = 1,
+    nesting: INestingLevel,
+    startNumber = nesting.startNumber,
+    glyphType = nesting.glyphType
+) {
+    const { glyphSymbol } = nesting;
 
     if (glyphSymbol) {
         // Unordered list uses directly
@@ -192,32 +249,4 @@ function ___getSymbolByBesting(startIndex: number = 1, nesting: INestingLevel) {
     }
 
     return getBulletOrderedSymbol(startIndex, startNumber, glyphType);
-}
-
-function ___getLevelAndSuffix(levelAndSuffixPre: string) {
-    if (levelAndSuffixPre === '') {
-        return {
-            level: 0,
-            suffix: '',
-        };
-    }
-
-    const levelAndSuffixPreSpit = levelAndSuffixPre.split('');
-    let level = '';
-    let suffix = '';
-    let isSuffixState = false;
-    const digitReg = /[0-9]/g;
-    levelAndSuffixPreSpit.forEach((w: string) => {
-        if (!isSuffixState && digitReg.test(`${level}${w}`)) {
-            level += w;
-        } else {
-            isSuffixState = true;
-            suffix += w;
-        }
-    });
-
-    return {
-        level: Number.parseInt(level) - 1,
-        suffix,
-    };
 }

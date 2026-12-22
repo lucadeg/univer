@@ -19,6 +19,7 @@ import { IRenderManagerService } from '@univerjs/engine-render';
 import { CellAlertManagerService, CellAlertType, IMarkSelectionService, ISheetCellDropdownManagerService, ISheetClipboardService, SheetCanvasPopManagerService } from '@univerjs/sheets-ui';
 import { FRange } from '@univerjs/sheets/facade';
 import { ComponentManager } from '@univerjs/ui';
+import { BehaviorSubject } from 'rxjs';
 import { describe, expect, it, vi } from 'vitest';
 import { transformComponentKey } from '../f-range';
 
@@ -68,17 +69,30 @@ describe('FRange UI mixin', () => {
         stringResult.disposableCollection.dispose();
         expect(componentManager.register).not.toHaveBeenCalled();
 
-        const componentResult = transformComponentKey(
-            { componentKey: () => null, isVue3: true },
+        const vueComponentResult = transformComponentKey(
+            { componentKey: () => null, framework: 'vue3' },
             componentManager as any
         );
-        expect(componentResult.key.startsWith('External_')).toBe(true);
+        expect(vueComponentResult.key.startsWith('External_')).toBe(true);
         expect(componentManager.register).toHaveBeenCalledWith(
-            componentResult.key,
+            vueComponentResult.key,
             expect.any(Function),
             { framework: 'vue3' }
         );
-        componentResult.disposableCollection.dispose();
+        vueComponentResult.disposableCollection.dispose();
+        expect(registerDisposable.dispose).toHaveBeenCalled();
+
+        const frameworkComponentResult = transformComponentKey(
+            { componentKey: () => null, framework: 'web-component' },
+            componentManager as any
+        );
+        expect(frameworkComponentResult.key.startsWith('external-')).toBe(true);
+        expect(componentManager.register).toHaveBeenCalledWith(
+            frameworkComponentResult.key,
+            expect.any(Function),
+            { framework: 'web-component' }
+        );
+        frameworkComponentResult.disposableCollection.dispose();
         expect(registerDisposable.dispose).toHaveBeenCalled();
     });
 
@@ -107,7 +121,7 @@ describe('FRange UI mixin', () => {
             })),
         };
         const renderManager: any = {
-            getRenderById: vi.fn(() => render),
+            getRenderUnitById: vi.fn(() => render),
         };
 
         tokens.set(IRenderManagerService, renderManager);
@@ -130,7 +144,7 @@ describe('FRange UI mixin', () => {
         });
         expect(typeof rect.toJSON).toBe('function');
 
-        renderManager.getRenderById = vi.fn(() => ({
+        renderManager.getRenderUnitById = vi.fn(() => ({
             with: vi.fn(() => ({
                 getSkeletonParam: vi.fn(() => null),
             })),
@@ -164,6 +178,7 @@ describe('FRange UI mixin', () => {
         };
         tokens.set(ComponentManager, componentManager);
         tokens.set(SheetCanvasPopManagerService, canvasPopupService);
+        tokens.set(IRenderManagerService, { getRenderUnitById: () => null });
 
         const cellAlertService = {
             showAlert: vi.fn(),
@@ -281,5 +296,51 @@ describe('FRange UI mixin', () => {
         expect(dropdownService.showDropdown).toHaveBeenCalledWith({ type: 'list', props: { options: [] } });
         dd.dispose();
         expect(dropdownDisposable.dispose).toHaveBeenCalled();
+    });
+
+    it('detaches a popup while another sheet is active and attaches it again on return', () => {
+        const { range, tokens } = createFakeRange();
+        const currentSkeleton$ = new BehaviorSubject<{ sheetId: string } | null>({ sheetId: 'sheet-1' });
+        const popups: Array<{ dispose: ReturnType<typeof vi.fn> }> = [];
+        const canvasPopupService = {
+            attachPopupToCell: vi.fn(() => {
+                const popup = { dispose: vi.fn() };
+                popups.push(popup);
+                return popup;
+            }),
+        };
+
+        tokens.set(ComponentManager, { register: vi.fn() });
+        tokens.set(SheetCanvasPopManagerService, canvasPopupService);
+        tokens.set(IRenderManagerService, {
+            getRenderUnitById: () => ({ with: () => ({ currentSkeleton$ }) }),
+        });
+
+        const attachPopup = (FRange.prototype as any).attachPopup;
+        const collection = attachPopup.call(range, { componentKey: 'popup-key' });
+
+        expect(canvasPopupService.attachPopupToCell).toHaveBeenCalledTimes(1);
+        expect(popups[0].dispose).not.toHaveBeenCalled();
+
+        currentSkeleton$.next({ sheetId: 'sheet-2' });
+        expect(popups[0].dispose).toHaveBeenCalledTimes(1);
+
+        currentSkeleton$.next({ sheetId: 'sheet-1' });
+        expect(canvasPopupService.attachPopupToCell).toHaveBeenCalledTimes(2);
+        expect(popups[1].dispose).not.toHaveBeenCalled();
+
+        // Skeleton updates of its own sheet must not rebuild the popup.
+        currentSkeleton$.next({ sheetId: 'sheet-1' });
+        expect(canvasPopupService.attachPopupToCell).toHaveBeenCalledTimes(2);
+
+        // A chart sheet has no skeleton either; it is another sheet as well.
+        currentSkeleton$.next(null);
+        expect(popups[1].dispose).toHaveBeenCalledTimes(1);
+
+        currentSkeleton$.next({ sheetId: 'sheet-1' });
+        expect(canvasPopupService.attachPopupToCell).toHaveBeenCalledTimes(3);
+
+        collection.dispose();
+        expect(popups[2].dispose).toHaveBeenCalledTimes(1);
     });
 });

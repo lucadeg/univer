@@ -14,13 +14,14 @@
  * limitations under the License.
  */
 
-import type { ComponentProps, ReactNode } from 'react';
+import type { ComponentProps, ReactNode, RefObject } from 'react';
 import { useState } from 'react';
-import { PopoverContent, PopoverPrimitive, PopoverTrigger } from './PopoverPrimitive';
+import { PopoverAnchor, PopoverContent, PopoverPrimitive, PopoverTrigger } from './PopoverPrimitive';
 
 export interface IDropdownProps extends ComponentProps<typeof PopoverContent> {
     children: ReactNode;
     overlay: ReactNode;
+    anchorRef?: RefObject<HTMLElement | null>;
     disabled?: boolean;
     open?: boolean;
     onOpenChange?: (open: boolean) => void;
@@ -30,9 +31,11 @@ export function Dropdown(props: IDropdownProps) {
     const {
         children,
         overlay,
+        anchorRef,
         disabled,
         open: controlledOpen,
         onOpenChange: controlledOnOpenChange,
+        forceMount,
         ...restProps
     } = props;
 
@@ -42,7 +45,9 @@ export function Dropdown(props: IDropdownProps) {
     const open = isControlled ? controlledOpen : uncontrolledOpen;
 
     function handleChangeOpen(newOpen: boolean) {
-        if (disabled) return;
+        if (disabled) {
+            return;
+        }
 
         if (!isControlled) {
             setUncontrolledOpen(newOpen);
@@ -53,12 +58,15 @@ export function Dropdown(props: IDropdownProps) {
 
     return (
         <PopoverPrimitive open={open} onOpenChange={handleChangeOpen}>
+            {anchorRef && <PopoverAnchor virtualRef={anchorRef} />}
             <PopoverTrigger asChild>
                 {children}
             </PopoverTrigger>
-            <PopoverContent {...restProps}>
-                {overlay}
-            </PopoverContent>
+            {(open || forceMount) && (
+                <PopoverContent forceMount={forceMount} {...restProps}>
+                    {overlay}
+                </PopoverContent>
+            )}
         </PopoverPrimitive>
     );
 }

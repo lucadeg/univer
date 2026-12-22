@@ -17,13 +17,16 @@
 /* eslint-disable max-lines-per-function */
 
 import type { IAccessor, ICommand, IMutationInfo } from '@univerjs/core';
+import type { ISetRangeValuesMutationParams } from '@univerjs/sheets';
 import type { ITableColumnJson } from '../../types/type';
 import { CommandType, ICommandService, IUndoRedoService, IUniverInstanceService, sequenceExecute } from '@univerjs/core';
-import { getMoveRangeUndoRedoMutations, getSheetCommandTarget, InsertColMutation, InsertRowMutation, RemoveColMutation, RemoveRowMutation, SheetsSelectionsService } from '@univerjs/sheets';
+import { LexerTreeBuilder } from '@univerjs/engine-formula';
+import { getMoveRangeCommandMutations, getMoveRangeUndoRedoMutations, getSheetCommandTarget, InsertColMutation, InsertRowMutation, RemoveColMutation, RemoveRowMutation, SetRangeValuesMutation, SetRangeValuesUndoMutationFactory, SheetInterceptorService, SheetsSelectionsService } from '@univerjs/sheets';
 import { SheetsTableController } from '../../controllers/sheets-table.controller';
-import { TableManager } from '../../model/table-manager';
+import { TableManager } from '../../models/table-manager';
 import { IRangeOperationTypeEnum, IRowColTypeEnum } from '../../types/type';
 import { SetSheetTableMutation } from '../mutations/set-sheet-table.mutation';
+import { getCalculatedColumnFillMutation } from '../utils/calculated-column';
 
 interface ISheetTableRowColOperationCommandParams {
     tableId: string;
@@ -70,15 +73,13 @@ export const SheetTableInsertRowCommand: ICommand<ISheetTableRowColOperationComm
             return false;
         }
 
-        const { workbook, worksheet, unitId, subUnitId } = target;
+        const { worksheet, unitId, subUnitId } = target;
 
         const sheetsSelectionsService = accessor.get(SheetsSelectionsService);
         const selections = sheetsSelectionsService.getCurrentSelections();
         if (!selections.length || selections.length > 1) {
             return false;
         }
-
-        const tableManager = accessor.get(TableManager);
 
         const selection = selections[0];
         const range = selection.range;
@@ -176,33 +177,47 @@ export const SheetTableInsertRowCommand: ICommand<ISheetTableRowColOperationComm
                 },
             });
 
-            const moveRangeMutations = getMoveRangeUndoRedoMutations(
+            const moveRangeMutations = getMoveRangeCommandMutations(
                 accessor,
                 {
-                    unitId,
-                    subUnitId,
-                    range: {
+                    fromUnitId: unitId,
+                    fromSubUnitId: subUnitId,
+                    toSubUnitId: subUnitId,
+                    fromRange: {
                         startRow: range.startRow,
                         endRow: rowContentIndex,
                         startColumn: oldRange.startColumn,
                         endColumn: oldRange.endColumn,
                     },
-                },
-                {
-                    unitId,
-                    subUnitId,
-                    range: {
+                    toRange: {
                         startRow: range.startRow + insertRowCount,
                         endRow: rowContentIndex + insertRowCount,
                         startColumn: oldRange.startColumn,
                         endColumn: oldRange.endColumn,
                     },
-                }
+                },
+                { includeSelection: false, includeAutoHeight: false }
             );
             if (moveRangeMutations) {
                 redos.push(...moveRangeMutations.redos);
                 undos.push(...moveRangeMutations.undos);
             }
+        }
+
+        const formulaMutation = getCalculatedColumnFillMutation(
+            table,
+            unitId,
+            subUnitId,
+            range.startRow,
+            range.endRow,
+            () => accessor.get(LexerTreeBuilder)
+        );
+        if (formulaMutation) {
+            redos.push(formulaMutation);
+            undos.push({
+                id: SetRangeValuesMutation.id,
+                params: SetRangeValuesUndoMutationFactory(accessor, formulaMutation.params as ISetRangeValuesMutationParams),
+            });
         }
 
         const commandService = accessor.get(ICommandService);
@@ -283,33 +298,49 @@ export const SheetTableInsertRowAtCommand: ICommand<ISheetTableInsertAtCommandPa
         }];
 
         const rowContentIndex = target.worksheet.getCellMatrix().getDataRange().endRow;
-        const moveRangeMutations = getMoveRangeUndoRedoMutations(
-            accessor,
-            {
-                unitId,
-                subUnitId,
-                range: {
-                    startRow: index,
-                    endRow: rowContentIndex,
-                    startColumn: oldRange.startColumn,
-                    endColumn: oldRange.endColumn,
+        const moveRangeMutations = index <= rowContentIndex
+            ? getMoveRangeCommandMutations(
+                accessor,
+                {
+                    fromUnitId: unitId,
+                    fromSubUnitId: subUnitId,
+                    toSubUnitId: subUnitId,
+                    fromRange: {
+                        startRow: index,
+                        endRow: rowContentIndex,
+                        startColumn: oldRange.startColumn,
+                        endColumn: oldRange.endColumn,
+                    },
+                    toRange: {
+                        startRow: index + count,
+                        endRow: rowContentIndex + count,
+                        startColumn: oldRange.startColumn,
+                        endColumn: oldRange.endColumn,
+                    },
                 },
-            },
-            {
-                unitId,
-                subUnitId,
-                range: {
-                    startRow: index + count,
-                    endRow: rowContentIndex + count,
-                    startColumn: oldRange.startColumn,
-                    endColumn: oldRange.endColumn,
-                },
-            }
-        );
+                { includeSelection: false, includeAutoHeight: false }
+            )
+            : null;
 
         if (moveRangeMutations) {
             redos.push(...moveRangeMutations.redos);
             undos.push(...moveRangeMutations.undos);
+        }
+
+        const formulaMutation = getCalculatedColumnFillMutation(
+            table,
+            unitId,
+            subUnitId,
+            index,
+            index + count - 1,
+            () => accessor.get(LexerTreeBuilder)
+        );
+        if (formulaMutation) {
+            redos.push(formulaMutation);
+            undos.push({
+                id: SetRangeValuesMutation.id,
+                params: SetRangeValuesUndoMutationFactory(accessor, formulaMutation.params as ISetRangeValuesMutationParams),
+            });
         }
 
         return executeTableMutationSequence(accessor, unitId, redos, undos);
@@ -364,6 +395,7 @@ export const SheetTableInsertColCommand: ICommand<ISheetTableRowColOperationComm
                             rowColType: IRowColTypeEnum.Col,
                             index: range.startColumn,
                             count: insertColCount,
+                            columnsJson: accessor.get(TableManager).createInsertedColumns(table, insertColCount),
                         },
                     },
                 },
@@ -406,6 +438,7 @@ export const SheetTableInsertColCommand: ICommand<ISheetTableRowColOperationComm
                             rowColType: IRowColTypeEnum.Col,
                             index: range.startColumn,
                             count: insertColCount,
+                            columnsJson: accessor.get(TableManager).createInsertedColumns(table, insertColCount),
                         },
                     },
                 },
@@ -513,6 +546,7 @@ export const SheetTableInsertColumnAtCommand: ICommand<ISheetTableInsertAtComman
                         rowColType: IRowColTypeEnum.Col,
                         index,
                         count,
+                        columnsJson: accessor.get(TableManager).createInsertedColumns(table, count),
                     },
                 },
             },
@@ -599,48 +633,67 @@ export const SheetTableRemoveColumnAtCommand: ICommand<ISheetTableInsertAtComman
             return false;
         }
 
+        const tableInfo = table.getTableInfo();
         const columns: ITableColumnJson[] = [];
         const gap = index - oldRange.startColumn;
         for (let i = 0; i < count; i++) {
-            const column = table.getTableInfo().columns[gap + i];
+            const column = tableInfo.columns[gap + i];
             if (column) {
                 columns.push(column);
             }
         }
 
-        const redos: IMutationInfo[] = [{
-            id: SetSheetTableMutation.id,
+        const sheetInterceptorService = accessor.get(SheetInterceptorService);
+        const interceptorCommands = sheetInterceptorService.onCommandExecute({
+            id: SheetTableRemoveColumnAtCommand.id,
             params: {
-                unitId,
-                subUnitId,
-                tableId,
-                config: {
-                    rowColOperation: {
-                        operationType: IRangeOperationTypeEnum.Delete,
-                        rowColType: IRowColTypeEnum.Col,
-                        index,
-                        count,
+                ...params,
+                tableName: tableInfo.name,
+                removedColumnNames: columns.map((column) => column.displayName),
+            },
+        });
+
+        const redos: IMutationInfo[] = [
+            ...(interceptorCommands.preRedos ?? []),
+            {
+                id: SetSheetTableMutation.id,
+                params: {
+                    unitId,
+                    subUnitId,
+                    tableId,
+                    config: {
+                        rowColOperation: {
+                            operationType: IRangeOperationTypeEnum.Delete,
+                            rowColType: IRowColTypeEnum.Col,
+                            index,
+                            count,
+                        },
                     },
                 },
             },
-        }];
-        const undos: IMutationInfo[] = [{
-            id: SetSheetTableMutation.id,
-            params: {
-                unitId,
-                subUnitId,
-                tableId,
-                config: {
-                    rowColOperation: {
-                        operationType: IRangeOperationTypeEnum.Insert,
-                        rowColType: IRowColTypeEnum.Col,
-                        index,
-                        count,
-                        columnsJson: columns,
+            ...interceptorCommands.redos,
+        ];
+        const undos: IMutationInfo[] = [
+            ...(interceptorCommands.preUndos ?? []),
+            {
+                id: SetSheetTableMutation.id,
+                params: {
+                    unitId,
+                    subUnitId,
+                    tableId,
+                    config: {
+                        rowColOperation: {
+                            operationType: IRangeOperationTypeEnum.Insert,
+                            rowColType: IRowColTypeEnum.Col,
+                            index,
+                            count,
+                            columnsJson: columns,
+                        },
                     },
                 },
             },
-        }];
+            ...interceptorCommands.undos,
+        ];
 
         const colContentIndex = target.worksheet.getCellMatrix().getDataRange().endColumn;
         if (index + count <= colContentIndex) {
@@ -831,14 +884,27 @@ export const SheetTableRemoveColCommand: ICommand<ISheetTableRowColOperationComm
             },
         });
 
+        const tableInfo = table.getTableInfo();
         const columns: ITableColumnJson[] = [];
         const gap = range.startColumn - oldRange.startColumn;
         for (let i = 0; i < removeColCount; i++) {
-            const column = table.getTableInfo().columns[gap + i];
+            const column = tableInfo.columns[gap + i];
             if (column) {
                 columns.push(column);
             }
         }
+        const sheetInterceptorService = accessor.get(SheetInterceptorService);
+        const interceptorCommands = sheetInterceptorService.onCommandExecute({
+            id: SheetTableRemoveColCommand.id,
+            params: {
+                ...params,
+                tableName: tableInfo.name,
+                removedColumnNames: columns.map((column) => column.displayName),
+            },
+        });
+        redos.unshift(...(interceptorCommands.preRedos ?? []));
+        redos.push(...interceptorCommands.redos);
+        undos.unshift(...(interceptorCommands.preUndos ?? []));
         undos.push({
             id: SetSheetTableMutation.id,
             params: {
@@ -856,6 +922,7 @@ export const SheetTableRemoveColCommand: ICommand<ISheetTableRowColOperationComm
                 },
             },
         });
+        undos.push(...interceptorCommands.undos);
 
         const worksheet = target.worksheet;
         const colContentIndex = worksheet.getCellMatrix().getDataRange().endColumn;

@@ -18,24 +18,38 @@ import type { CellValue, IDataValidationRule, IDataValidationRuleBase, ISheetDat
 import type { IFormulaResult, IFormulaValidResult, IValidatorCellInfo } from '@univerjs/data-validation';
 import type { ISheetLocationBase } from '@univerjs/sheets';
 import { DataValidationOperator, DataValidationType, isFormulaString, Tools } from '@univerjs/core';
-import { BaseDataValidator } from '@univerjs/data-validation';
 import { LexerTreeBuilder } from '@univerjs/engine-formula';
+import type { LocaleKey } from '../locale/types';
 import { DataValidationCustomFormulaService } from '../services/dv-custom-formula.service';
 import { OperatorErrorTitleMap } from '../types';
 import { TWO_FORMULA_OPERATOR_COUNT } from '../types/const/two-formula-operators';
 import { isLegalFormulaResult } from '../utils/formula';
-import { FORMULA1, FORMULA2 } from './const';
+import { BaseSheetValidator } from './base-sheet-validator';
 import { getTransformedFormula } from './util';
 
+// Numeric text as a sheet reads it: an optional sign, digits with an optional decimal
+// point, and an optional exponent. Unary plus also read blank text as 0, the 0x, 0b and
+// 0o literals as numbers, and booleans as 1 and 0.
+const NUMERIC_TEXT = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
+
 export function getCellValueNumber(cellValue: CellValue) {
-    return +cellValue;
+    if (typeof cellValue === 'number') {
+        return cellValue;
+    }
+
+    if (typeof cellValue === 'string') {
+        const text = cellValue.trim();
+        return NUMERIC_TEXT.test(text) ? Number(text) : Number.NaN;
+    }
+
+    return Number.NaN;
 }
 
-export class DecimalValidator extends BaseDataValidator {
+export class DecimalValidator extends BaseSheetValidator {
     private readonly _customFormulaService = this.injector.get(DataValidationCustomFormulaService);
     id: string = DataValidationType.DECIMAL;
     private readonly _lexerTreeBuilder = this.injector.get(LexerTreeBuilder);
-    title: string = 'dataValidation.decimal.title';
+    title: string = 'sheets-data-validation.decimal.title';
     order = 20;
 
     operators: DataValidationOperator[] = [
@@ -103,7 +117,7 @@ export class DecimalValidator extends BaseDataValidator {
         const formula1Success = Tools.isDefine(rule.formula1) && this._isFormulaOrNumber(rule.formula1);
         const formula2Success = Tools.isDefine(rule.formula2) && this._isFormulaOrNumber(rule.formula2);
         const isTwoFormula = TWO_FORMULA_OPERATOR_COUNT.includes(operator);
-        const errorMsg = this.localeService.t('dataValidation.validFail.number');
+        const errorMsg = this.localeService.t<LocaleKey>('sheets-data-validation.validFail.number');
         if (isTwoFormula) {
             return {
                 success: formula1Success && formula2Success,
@@ -120,11 +134,10 @@ export class DecimalValidator extends BaseDataValidator {
 
     override generateRuleErrorMessage(rule: IDataValidationRuleBase, position: ISheetLocationBase) {
         if (!rule.operator) {
-            return this.localeService.t(OperatorErrorTitleMap.NONE).replace('{TYPE}', this.titleStr);
+            return this.localeService.t<LocaleKey>(OperatorErrorTitleMap.NONE, this.titleStr);
         }
 
         const { transformedFormula1, transformedFormula2 } = getTransformedFormula(this._lexerTreeBuilder, rule as ISheetDataValidationRule, position);
-        const errorMsg = this.localeService.t(OperatorErrorTitleMap[rule.operator]).replace(FORMULA1, transformedFormula1 ?? '').replace(FORMULA2, transformedFormula2 ?? '');
-        return `${errorMsg}`;
+        return this.localeService.t<LocaleKey>(OperatorErrorTitleMap[rule.operator], transformedFormula1 ?? '', transformedFormula2 ?? '');
     }
 }

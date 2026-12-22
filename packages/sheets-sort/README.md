@@ -8,9 +8,9 @@
 
 ## Package Overview
 
-| Package | UMD global | CSS | Locales | Facade entry |
-| --- | --- | :---: | :---: | :---: |
-| `@univerjs/sheets-sort` | `UniverSheetsSort` | No | Yes | Yes |
+| Package | UMD global | CSS | Locales | Facade entry | Worker entry |
+| --- | --- | :---: | :---: | :---: | :---: |
+| `@univerjs/sheets-sort` | `UniverSheetsSort` | No | No | Yes | No |
 
 ## Installation
 
@@ -20,26 +20,23 @@ pnpm add @univerjs/sheets-sort
 npm install @univerjs/sheets-sort
 ```
 
-Keep all `@univerjs/*` packages on the same version.
-
 ## Usage
 
+Start with the [integration setup](https://docs.univer.ai/) for your document type, including its required plugins, styles, and locale resources. The snippet below assumes that setup is complete.
+
 ```ts
-import EnUS from '@univerjs/sheets-sort/locale/en-US';
 import { UniverSheetsSortPlugin } from '@univerjs/sheets-sort';
 
 univer.registerPlugin(UniverSheetsSortPlugin);
-
-// Merge EnUS into your Univer locale map when this package contributes UI text.
 ```
 
 ## Integration Notes
 
 Use this package with `@univerjs/sheets-sort-ui` when users need sorting menus and panels.
+- Import `@univerjs/sheets-sort/facade` when using this package through Univer Facade APIs.
 
 ## Resources
 
 - [Documentation](https://docs.univer.ai)
 - [NPM package](https://npmjs.com/package/@univerjs/sheets-sort)
 - [GitHub repository](https://github.com/dream-num/univer)
-

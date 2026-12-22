@@ -14,136 +14,59 @@
  * limitations under the License.
  */
 
-import type { DocumentDataModel, ICommandInfo, Nullable } from '@univerjs/core';
-import type { Documents, DocumentViewModel, IMouseEvent, IPageRenderConfig, IPathProps, IPointerEvent, IRenderContext, IRenderModule, RenderComponentType } from '@univerjs/engine-render';
+import type { DocumentDataModel, ICommandInfo } from '@univerjs/core';
+import type {
+    Documents,
+    IMouseEvent,
+    IPageRenderConfig,
+    IPathProps,
+    IPointerEvent,
+    IRenderContext,
+    IRenderModule,
+    RenderComponentType,
+} from '@univerjs/engine-render';
 import {
-    BooleanNumber,
+    ColorKit,
     Disposable,
     DocumentFlavor,
     generateRandomId,
     ICommandService,
     Inject,
-    IUniverInstanceService,
     LocaleService,
+    ThemeService,
     toDisposable,
-    UniverInstanceType,
 } from '@univerjs/core';
 import { DocSkeletonManagerService, RichTextEditingMutation } from '@univerjs/docs';
-import { DocumentEditArea, IRenderManagerService, PageLayoutType, Path, Rect, Vector2 } from '@univerjs/engine-render';
-import { ComponentManager } from '@univerjs/ui';
+import { DocumentEditArea, DRAWING_OBJECT_UPPER_LAYER_INDEX, Path, Vector2 } from '@univerjs/engine-render';
+import type { LocaleKey } from '../locale/types';
 import { neoGetDocObject } from '../basics/component-tools';
 import { CloseHeaderFooterCommand, CoreHeaderFooterCommand } from '../commands/commands/doc-header-footer.command';
 import { IEditorService } from '../services/editor/editor-manager.service';
 import { DocSelectionRenderService } from '../services/selection/doc-selection-render.service';
-import { COMPONENT_DOC_HEADER_FOOTER_PANEL } from '../views/header-footer/panel/component-name';
-import { DocHeaderFooterPanel } from '../views/header-footer/panel/DocHeaderFooterPanel';
+import { getHeaderFooterTarget } from '../utils/section-header-footer';
+import { HeaderFooterContentCover } from '../views/header-footer/content-cover';
 import { TextBubbleShape } from '../views/header-footer/text-bubble';
 
-const HEADER_FOOTER_STROKE_COLOR = 'rgba(58, 96, 247, 1)';
-const HEADER_FOOTER_FILL_COLOR = 'rgba(58, 96, 247, 0.08)';
-
-export enum HeaderFooterType {
-    FIRST_PAGE_HEADER,
-    FIRST_PAGE_FOOTER,
-    DEFAULT_HEADER,
-    DEFAULT_FOOTER,
-    EVEN_PAGE_HEADER,
-    EVEN_PAGE_FOOTER,
-}
-
-interface IHeaderFooterCreate {
-    createType: Nullable<HeaderFooterType>;
-    headerFooterId: Nullable<string>;
-}
-
-// TODO: @JOCS also need to check sectionBreak config in the future.
-function checkCreateHeaderFooterType(viewModel: DocumentViewModel, editArea: DocumentEditArea, segmentPage: number): IHeaderFooterCreate {
-    const { documentStyle } = viewModel.getDataModel().getSnapshot();
-    const {
-        defaultHeaderId,
-        defaultFooterId,
-        evenPageHeaderId,
-        evenPageFooterId,
-        firstPageHeaderId,
-        firstPageFooterId,
-        evenAndOddHeaders,
-        useFirstPageHeaderFooter,
-    } = documentStyle;
-
-    switch (editArea) {
-        case DocumentEditArea.BODY:
-            return {
-                createType: null,
-                headerFooterId: null,
-            };
-        case DocumentEditArea.HEADER: {
-            if (useFirstPageHeaderFooter === BooleanNumber.TRUE && !firstPageHeaderId) {
-                return {
-                    createType: HeaderFooterType.FIRST_PAGE_HEADER,
-                    headerFooterId: null,
-                };
-            }
-
-            if (evenAndOddHeaders === BooleanNumber.TRUE && segmentPage % 2 === 0 && !evenPageHeaderId) {
-                return {
-                    createType: HeaderFooterType.EVEN_PAGE_HEADER,
-                    headerFooterId: null,
-                };
-            }
-
-            return defaultHeaderId
-                ? {
-                    createType: null,
-                    headerFooterId: defaultHeaderId,
-                }
-                : {
-                    createType: HeaderFooterType.DEFAULT_HEADER,
-                    headerFooterId: null,
-                };
-        }
-        case DocumentEditArea.FOOTER: {
-            if (useFirstPageHeaderFooter === BooleanNumber.TRUE && !firstPageFooterId) {
-                return {
-                    createType: HeaderFooterType.FIRST_PAGE_FOOTER,
-                    headerFooterId: null,
-                };
-            }
-
-            if (evenAndOddHeaders === BooleanNumber.TRUE && segmentPage % 2 === 0 && !evenPageFooterId) {
-                return {
-                    createType: HeaderFooterType.EVEN_PAGE_FOOTER,
-                    headerFooterId: null,
-                };
-            }
-
-            return defaultFooterId
-                ? {
-                    createType: null,
-                    headerFooterId: defaultFooterId,
-                }
-                : {
-                    createType: HeaderFooterType.DEFAULT_FOOTER,
-                    headerFooterId: null,
-                };
-        }
-        default:
-            throw new Error(`Invalid editArea: ${editArea}`);
-    }
-}
+const INACTIVE_AREA_OPACITY = 0.5;
+const HEADER_FOOTER_LABEL_ALPHA = 0.08;
 
 export class DocHeaderFooterController extends Disposable implements IRenderModule {
     private _loadedMap = new WeakSet<RenderComponentType>();
+    private _contentCover?: HeaderFooterContentCover;
+    private _headerFooterColors = {
+        primary: '',
+        cover: '',
+        label: '',
+    };
 
     constructor(
         private readonly _context: IRenderContext<DocumentDataModel>,
         @ICommandService private readonly _commandService: ICommandService,
         @IEditorService private readonly _editorService: IEditorService,
-        @IUniverInstanceService private readonly _instanceSrv: IUniverInstanceService,
-        @IRenderManagerService private readonly _renderManagerService: IRenderManagerService,
         @Inject(DocSkeletonManagerService) private readonly _docSkeletonManagerService: DocSkeletonManagerService,
         @Inject(DocSelectionRenderService) private readonly _docSelectionRenderService: DocSelectionRenderService,
         @Inject(LocaleService) private readonly _localeService: LocaleService,
-        @Inject(ComponentManager) private readonly _componentManager: ComponentManager
+        @Inject(ThemeService) private readonly _themeService: ThemeService
     ) {
         super();
 
@@ -151,10 +74,30 @@ export class DocHeaderFooterController extends Disposable implements IRenderModu
     }
 
     private _initialize() {
+        this._initThemeColors();
         this._init();
         this._drawHeaderFooterLabel();
-        this._initCustomComponents();
         this._listenSwitchMode();
+    }
+
+    private _initThemeColors(): void {
+        this.disposeWithMe(this._themeService.currentTheme$.subscribe(() => {
+            const primary = this._themeService.getColorFromTheme('primary.600');
+
+            this._headerFooterColors = {
+                primary,
+                cover: new ColorKit(this._themeService.getColorFromTheme('gray.0'))
+                    .setAlpha(INACTIVE_AREA_OPACITY)
+                    .toRgbString(),
+                label: new ColorKit(primary)
+                    .setAlpha(HEADER_FOOTER_LABEL_ALPHA)
+                    .toRgbString(),
+            };
+            if (this._contentCover) {
+                this._contentCover.color = this._headerFooterColors.cover;
+                this._contentCover.makeDirty(true);
+            }
+        }));
     }
 
     override dispose(): void {
@@ -199,12 +142,6 @@ export class DocHeaderFooterController extends Disposable implements IRenderModu
         );
     }
 
-    private _initCustomComponents(): void {
-        if (!this._componentManager.get(COMPONENT_DOC_HEADER_FOOTER_PANEL)) {
-            this.disposeWithMe(this._componentManager.register(COMPONENT_DOC_HEADER_FOOTER_PANEL, DocHeaderFooterPanel));
-        }
-    }
-
     private _init() {
         const { unitId } = this._context;
         const docObject = neoGetDocObject(this._context);
@@ -233,12 +170,6 @@ export class DocHeaderFooterController extends Disposable implements IRenderModu
 
             const { offsetX, offsetY } = evt;
 
-            const {
-                pageLayoutType = PageLayoutType.VERTICAL,
-                pageMarginLeft,
-                pageMarginTop,
-            } = document.getOffsetConfig();
-
             const coord = this._getTransformCoordForDocumentOffset(offsetX, offsetY);
 
             if (coord == null) {
@@ -248,20 +179,19 @@ export class DocHeaderFooterController extends Disposable implements IRenderModu
             const viewModel = this._docSkeletonManagerService.getViewModel();
             const skeleton = this._docSkeletonManagerService.getSkeleton();
             const preEditArea = viewModel.getEditArea();
-            const { editArea, pageNumber } = skeleton.findEditAreaByCoord(
-                coord,
-                pageLayoutType,
-                pageMarginLeft,
-                pageMarginTop
-            );
+            const { editArea, pageNumber } = skeleton.findEditAreaByCoord(coord, document.getOffsetConfig());
 
-            if (preEditArea === editArea) {
+            if (
+                preEditArea === editArea &&
+                (editArea === DocumentEditArea.BODY || this._docSelectionRenderService.getSegmentPage() === pageNumber)
+            ) {
                 return;
             }
 
             viewModel.setEditArea(editArea);
 
-            const { createType, headerFooterId } = checkCreateHeaderFooterType(viewModel, editArea, pageNumber);
+            const page = skeleton.getSkeletonData()?.pages[pageNumber];
+            const { createType, headerFooterId, sectionId } = getHeaderFooterTarget(viewModel, editArea, pageNumber, page);
 
             if (editArea === DocumentEditArea.BODY) {
                 this._docSelectionRenderService.setSegment('');
@@ -278,6 +208,7 @@ export class DocHeaderFooterController extends Disposable implements IRenderModu
                         unitId,
                         createType,
                         segmentId,
+                        sectionId,
                     });
                 } else if (headerFooterId != null) {
                     this._docSelectionRenderService.setSegment(headerFooterId);
@@ -303,129 +234,87 @@ export class DocHeaderFooterController extends Disposable implements IRenderModu
         return documentTransform.clone().invert().applyPoint(originCoord);
     }
 
-    // eslint-disable-next-line max-lines-per-function
     private _drawHeaderFooterLabel() {
-        const localeService = this._localeService;
+        const { unitId, mainComponent } = this._context;
+        if (this._editorService.isEditor(unitId) || mainComponent == null) {
+            return;
+        }
 
-        // eslint-disable-next-line max-lines-per-function
-        this.disposeWithMe(this._instanceSrv.getCurrentTypeOfUnit$(UniverInstanceType.UNIVER_DOC).subscribe((unit) => {
-            if (unit == null) {
-                return;
-            }
-
-            const unitId = unit.getUnitId();
-            const currentRender = this._renderManagerService.getRenderById(unitId);
-            if (this._editorService.isEditor(unitId) || this._instanceSrv.getUniverDocInstance(unitId) == null) {
-                return;
-            }
-
-            if (currentRender == null) {
-                return;
-            }
-
-            const { mainComponent } = currentRender;
-
-            const docsComponent = mainComponent as Documents;
-
-            this.disposeWithMe(
-                toDisposable(
-                    // eslint-disable-next-line max-lines-per-function
-                    docsComponent.pageRender$.subscribe((config: IPageRenderConfig) => {
-                        if (this._editorService.isEditor(unitId)) {
-                            return;
-                        }
-
-                        if (!this._isTraditionalMode()) {
-                            return;
-                        }
-
-                        const viewModel = this._docSkeletonManagerService.getViewModel();
-                        const editArea = viewModel.getEditArea();
-                        const isEditBody = editArea === DocumentEditArea.BODY;
-                        const { page, pageLeft, pageTop, ctx } = config;
-                        const { pageWidth, pageHeight, marginTop, marginBottom } = page;
-
-                        // Draw header footer label.
-                        ctx.save();
-                        ctx.translate(pageLeft - 0.5, pageTop - 0.5);
-
-                        // Cover header and footer.
-                        if (isEditBody) {
-                            Rect.drawWith(ctx, {
-                                left: 0,
-                                top: 0,
-                                width: pageWidth,
-                                height: marginTop,
-                                fill: 'rgba(255, 255, 255, 0.5)',
-                            });
-                            ctx.save();
-                            ctx.translate(0, pageHeight - marginBottom);
-                            Rect.drawWith(ctx, {
-                                left: 0,
-                                top: 0,
-                                width: pageWidth,
-                                height: marginBottom,
-                                fill: 'rgba(255, 255, 255, 0.5)',
-                            });
-                            ctx.restore();
-                        } else { // Cover body.
-                            ctx.save();
-                            ctx.translate(0, marginTop);
-                            Rect.drawWith(ctx, {
-                                left: 0,
-                                top: marginTop,
-                                width: pageWidth,
-                                height: pageHeight - marginTop - marginBottom,
-                                fill: 'rgba(255, 255, 255, 0.5)',
-                            });
-                            ctx.restore();
-                        }
-
-                        if (!isEditBody) {
-                            const headerPathConfigIPathProps = {
-                                dataArray: [{
-                                    command: 'M',
-                                    points: [0, marginTop],
-                                }, {
-                                    command: 'L',
-                                    points: [pageWidth, marginTop],
-                                }] as unknown as IPathProps['dataArray'],
-                                strokeWidth: 1,
-                                stroke: HEADER_FOOTER_STROKE_COLOR,
-                            };
-
-                            const footerPathConfigIPathProps = {
-                                dataArray: [{
-                                    command: 'M',
-                                    points: [0, pageHeight - marginBottom],
-                                }, {
-                                    command: 'L',
-                                    points: [pageWidth, pageHeight - marginBottom],
-                                }] as unknown as IPathProps['dataArray'],
-                                strokeWidth: 1,
-                                stroke: HEADER_FOOTER_STROKE_COLOR,
-                            };
-
-                            Path.drawWith(ctx, headerPathConfigIPathProps);
-                            Path.drawWith(ctx, footerPathConfigIPathProps);
-
-                            ctx.translate(0, marginTop + 1);
-                            TextBubbleShape.drawWith(ctx, {
-                                text: localeService.t('headerFooter.header'),
-                                color: HEADER_FOOTER_FILL_COLOR,
-                            });
-                            ctx.translate(0, pageHeight - marginTop - marginBottom);
-                            TextBubbleShape.drawWith(ctx, {
-                                text: localeService.t('headerFooter.footer'),
-                                color: HEADER_FOOTER_FILL_COLOR,
-                            });
-                        }
-                        ctx.restore();
-                    })
-                )
-            );
-        })
+        const docsComponent = mainComponent as Documents;
+        const cover = new HeaderFooterContentCover(`${unitId}-header-footer-cover`, docsComponent, this._context.scene);
+        cover.color = this._headerFooterColors.cover;
+        this._contentCover = cover;
+        this._context.scene.addObject(cover, DRAWING_OBJECT_UPPER_LAYER_INDEX);
+        this.disposeWithMe(cover);
+        this.disposeWithMe(toDisposable(() => {
+            this._contentCover = undefined;
+        }));
+        docsComponent.setInactiveAreaOpacity(INACTIVE_AREA_OPACITY);
+        this.disposeWithMe(toDisposable(() => docsComponent.setInactiveAreaOpacity(1)));
+        this.disposeWithMe(this._docSkeletonManagerService.getViewModel().editAreaChange$.subscribe(() => {
+            docsComponent.makeDirty(true);
+        }));
+        this.disposeWithMe(
+            docsComponent.pageRender$.subscribe((config: IPageRenderConfig) => this._drawHeaderFooterPage(config, unitId))
         );
+    }
+
+    private _drawHeaderFooterPage(config: IPageRenderConfig, unitId: string): void {
+        if (this._editorService.isEditor(unitId) || !this._isTraditionalMode()) {
+            return;
+        }
+
+        const editArea = this._docSkeletonManagerService.getViewModel().getEditArea();
+        if (editArea === DocumentEditArea.BODY) {
+            return;
+        }
+        const { pageLeft, pageTop, ctx } = config;
+
+        ctx.save();
+        ctx.translate(pageLeft - 0.5, pageTop - 0.5);
+        this._drawHeaderFooterGuides(config);
+
+        ctx.restore();
+    }
+
+    private _drawHeaderFooterGuides({ page, ctx }: IPageRenderConfig): void {
+        const { pageWidth, pageHeight, marginTop, marginBottom } = page;
+        const headerPathConfig = {
+            dataArray: [{
+                command: 'M',
+                points: [0, marginTop],
+            }, {
+                command: 'L',
+                points: [pageWidth, marginTop],
+            }] as unknown as IPathProps['dataArray'],
+            strokeWidth: 1,
+            stroke: this._headerFooterColors.primary,
+        };
+        const footerPathConfig = {
+            dataArray: [{
+                command: 'M',
+                points: [0, pageHeight - marginBottom],
+            }, {
+                command: 'L',
+                points: [pageWidth, pageHeight - marginBottom],
+            }] as unknown as IPathProps['dataArray'],
+            strokeWidth: 1,
+            stroke: this._headerFooterColors.primary,
+        };
+
+        Path.drawWith(ctx, headerPathConfig);
+        Path.drawWith(ctx, footerPathConfig);
+
+        ctx.translate(0, marginTop + 1);
+        TextBubbleShape.drawWith(ctx, {
+            text: this._localeService.t<LocaleKey>('docs-ui.headerFooter.header'),
+            color: this._headerFooterColors.label,
+        });
+        ctx.translate(0, pageHeight - marginTop - marginBottom);
+        TextBubbleShape.drawWith(ctx, {
+            text: this._localeService.t<LocaleKey>('docs-ui.headerFooter.footer'),
+            color: this._headerFooterColors.label,
+        });
     }
 
     private _isEditorReadOnly(unitId: string) {

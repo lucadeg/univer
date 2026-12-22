@@ -17,15 +17,13 @@
 import type { Nullable, Workbook } from '@univerjs/core';
 import type { IRenderContext, IRenderModule } from '@univerjs/engine-render';
 import type { ISheetSkeletonManagerParam } from '@univerjs/sheets';
-import { Disposable, Inject } from '@univerjs/core';
-import { IRenderManagerService, SHEET_VIEWPORT_KEY } from '@univerjs/engine-render';
+import { Disposable, Inject, SheetTypes } from '@univerjs/core';
 import { SheetSkeletonManagerService } from '../../services/sheet-skeleton-manager.service';
 
 export class SheetSkeletonRenderController extends Disposable implements IRenderModule {
     constructor(
         private readonly _context: IRenderContext<Workbook>,
-        @Inject(SheetSkeletonManagerService) private readonly _sheetSkeletonManagerService: SheetSkeletonManagerService,
-        @IRenderManagerService private readonly _renderManagerService: IRenderManagerService
+        @Inject(SheetSkeletonManagerService) private readonly _sheetSkeletonManagerService: SheetSkeletonManagerService
     ) {
         super();
 
@@ -41,9 +39,8 @@ export class SheetSkeletonRenderController extends Disposable implements IRender
             return;
         }
 
-        const { unitId } = this._context;
+        const { scene, unitId } = this._context;
         const { skeleton } = param;
-        const scene = this._renderManagerService.getRenderById(unitId)?.scene;
 
         if (skeleton == null || scene == null) {
             return;
@@ -53,36 +50,15 @@ export class SheetSkeletonRenderController extends Disposable implements IRender
             skeleton;
         const workbook = this._context.unit;
         const worksheet = workbook.getActiveSheet();
-        if (!worksheet) return;
+        if (!worksheet || worksheet.getConfig().type === SheetTypes.CHART ||
+            param.unitId !== unitId || param.sheetId !== worksheet.getSheetId()) {
+            return;
+        }
 
         scene?.transformByState({
             width: rowHeaderWidthAndMarginLeft + columnTotalWidth,
             height: columnHeaderHeightAndMarginTop + rowTotalHeight,
         });
         scene.getMainViewport().setMargin(rowHeaderWidthAndMarginLeft, columnHeaderHeightAndMarginTop);
-        scene.getMainViewport().resizeWhenFreezeChange({
-            left: rowHeaderWidthAndMarginLeft,
-            top: columnHeaderHeightAndMarginTop,
-        });
-        scene.getViewport(SHEET_VIEWPORT_KEY.VIEW_COLUMN_LEFT)?.resizeWhenFreezeChange({
-            left: rowHeaderWidthAndMarginLeft,
-            height: columnHeaderHeightAndMarginTop,
-        });
-        scene.getViewport(SHEET_VIEWPORT_KEY.VIEW_COLUMN_RIGHT)?.resizeWhenFreezeChange({
-            left: rowHeaderWidthAndMarginLeft,
-            height: columnHeaderHeightAndMarginTop,
-        });
-        scene.getViewport(SHEET_VIEWPORT_KEY.VIEW_ROW_BOTTOM)?.resizeWhenFreezeChange({
-            width: rowHeaderWidthAndMarginLeft,
-            top: columnHeaderHeightAndMarginTop,
-        });
-        scene.getViewport(SHEET_VIEWPORT_KEY.VIEW_ROW_TOP)?.resizeWhenFreezeChange({
-            width: rowHeaderWidthAndMarginLeft,
-            top: columnHeaderHeightAndMarginTop,
-        });
-        scene.getViewport(SHEET_VIEWPORT_KEY.VIEW_LEFT_TOP)?.resizeWhenFreezeChange({
-            width: rowHeaderWidthAndMarginLeft,
-            height: columnHeaderHeightAndMarginTop,
-        });
     }
 }

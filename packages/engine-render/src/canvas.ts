@@ -84,6 +84,9 @@ export class Canvas {
         this._canvasEle.tabIndex = 1;
         this._canvasEle.style.touchAction = 'none';
         this._canvasEle.style.outline = '0';
+        // Safari can select the entire canvas when opening a context menu.
+        this._canvasEle.style.userSelect = 'none';
+        this._canvasEle.style.webkitUserSelect = 'none';
 
         const context = this._canvasEle.getContext('2d');
         if (context == null) {
@@ -91,7 +94,9 @@ export class Canvas {
         }
 
         if (props.mode === CanvasRenderMode.Printing) {
-            this._context = new UniverPrintingContext(context);
+            this._context = new UniverPrintingContext(context, {
+                canvasColorService: props.colorService,
+            });
         } else {
             this._context = new UniverRenderingContext(context, {
                 canvasColorService: props.colorService,

@@ -15,49 +15,31 @@
  */
 
 import type enUS from './en-US';
-import array from './function-list/array/ca-ES';
-import compatibility from './function-list/compatibility/ca-ES';
-import cube from './function-list/cube/ca-ES';
-import database from './function-list/database/ca-ES';
-import date from './function-list/date/ca-ES';
-import engineering from './function-list/engineering/ca-ES';
-import financial from './function-list/financial/ca-ES';
-import information from './function-list/information/ca-ES';
-import logical from './function-list/logical/ca-ES';
-import lookup from './function-list/lookup/ca-ES';
-import math from './function-list/math/ca-ES';
-import statistical from './function-list/statistical/ca-ES';
-import text from './function-list/text/ca-ES';
-import univer from './function-list/univer/ca-ES';
-import web from './function-list/web/ca-ES';
 
 const locale: typeof enUS = {
-    shortcut: {
-        'sheets-formula-ui': {
+    'sheets-formula-ui': {
+        calculation: {
+            circularTitle: 'Referència circular',
+            title: 'Opcions de càlcul',
+            enable: 'Activa el càlcul iteratiu',
+            iterations: 'Iteracions màximes (1–{0})',
+            change: 'Canvi màxim',
+            workbook: 'Aquesta configuració s’aplica al llibre actual.',
+            invalidIterations: 'El nombre màxim d’iteracions ha de ser un enter d’1 a {0}.',
+            invalidChange: 'El canvi màxim ha de ser un nombre positiu i finit.',
+            cancel: 'Cancel·la',
+            confirm: 'D’acord',
+            circular: 'Aquesta fórmula conté una referència circular. Obriu les opcions de càlcul per activar el càlcul iteratiu.',
+            action: 'Càlcul iteratiu',
+        },
+
+        shortcut: {
             'quick-sum': 'Suma ràpida',
         },
-    },
-    formula: {
+
         insert: {
             tooltip: 'Funcions',
             common: 'Funcions habituals',
-        },
-        functionList: {
-            ...financial,
-            ...date,
-            ...math,
-            ...statistical,
-            ...lookup,
-            ...database,
-            ...text,
-            ...logical,
-            ...information,
-            ...engineering,
-            ...cube,
-            ...compatibility,
-            ...web,
-            ...array,
-            ...univer,
         },
         prompt: {
             helpExample: 'EXEMPLE',
@@ -108,9 +90,28 @@ const locale: typeof enUS = {
             allFunctions: 'Totes les funcions',
             syntax: 'SINTAXI',
         },
+        mobileFunction: {
+            title: 'Insereix una funció',
+            recommended: 'Recomanades',
+            recent: 'Recents',
+            details: 'Detalls',
+            insert: 'Insereix la funció',
+            empty: 'No hi ha funcions',
+            close: 'Tanca',
+        },
         operation: {
             copyFormulaOnly: 'Copia només la fórmula',
             pasteFormula: 'Enganxa la fórmula',
+        },
+
+        rangeSelector: {
+            title: 'Selecciona un interval de dades',
+            removeRange: 'Elimina l’interval {0}',
+            addAnotherRange: 'Afegeix interval',
+            buttonTooltip: 'Selecciona interval de dades',
+            placeHolder: 'Selecciona un interval o escriu.',
+            confirm: 'Confirma',
+            cancel: 'Cancel·la',
         },
     },
 };

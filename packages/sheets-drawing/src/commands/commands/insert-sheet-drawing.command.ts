@@ -16,7 +16,6 @@
 
 import type { IAccessor, ICommand } from '@univerjs/core';
 import type { IDrawingJsonUndo1 } from '@univerjs/drawing';
-import type { ISheetDrawing } from '../../services/sheet-drawing.service';
 import {
     CommandType,
     ICommandService,
@@ -24,11 +23,13 @@ import {
     sequenceExecute,
 } from '@univerjs/core';
 import { SheetInterceptorService } from '@univerjs/sheets';
+import type { ISheetDrawing } from '../../services/sheet-drawing.service';
+import { getSheetDrawingTransformWithOrientation } from '../../services/sheet-drawing-placement';
 import { ISheetDrawingService } from '../../services/sheet-drawing.service';
 import { DrawingApplyType, SetDrawingApplyMutation } from '../mutations/set-drawing-apply.mutation';
 import { ClearSheetDrawingTransformerOperation } from '../operations/clear-drawing-transformer.operation';
 
-export interface IInsertDrawingCommandParams {
+export interface IInsertSheetDrawingCommandParams {
     unitId: string;
     drawings: ISheetDrawing[];
 }
@@ -36,7 +37,7 @@ export interface IInsertDrawingCommandParams {
 export const InsertSheetDrawingCommand: ICommand = {
     id: 'sheet.command.insert-sheet-image',
     type: CommandType.COMMAND,
-    handler: (accessor: IAccessor, params?: IInsertDrawingCommandParams) => {
+    handler: (accessor: IAccessor, params?: IInsertSheetDrawingCommandParams) => {
         if (!params) return false;
 
         const commandService = accessor.get(ICommandService);
@@ -44,11 +45,17 @@ export const InsertSheetDrawingCommand: ICommand = {
         const sheetDrawingService = accessor.get(ISheetDrawingService);
         const sheetInterceptorService = accessor.get(SheetInterceptorService);
 
-        const drawings = params.drawings;
+        const drawings = params.drawings.map((drawing) => {
+            const transform = getSheetDrawingTransformWithOrientation(drawing);
+            return (['angle', 'flipX', 'flipY', 'skewX', 'skewY'] as const)
+                .some((key) => transform[key] !== drawing.transform?.[key])
+                ? { ...drawing, transform }
+                : drawing;
+        });
         const jsonOp = sheetDrawingService.getBatchAddOp(drawings) as IDrawingJsonUndo1;
         const { unitId, subUnitId, undo, redo, objects } = jsonOp;
 
-        const intercepted = sheetInterceptorService.onCommandExecute({ id: InsertSheetDrawingCommand.id, params });
+        const intercepted = sheetInterceptorService.onCommandExecute({ id: InsertSheetDrawingCommand.id, params: { ...params, drawings } });
         const redoMutations = [
             ...(intercepted.preRedos ?? []),
             {

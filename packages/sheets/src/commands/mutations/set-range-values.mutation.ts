@@ -17,16 +17,23 @@
 import type {
     IAccessor,
     ICellData,
-    ICopyToOptionsData,
     IMutation,
     IMutationCommonParams,
     IObjectMatrixPrimitiveType,
     IRange,
+    IStyleData,
     Nullable,
-    Styles,
     Workbook,
 } from '@univerjs/core';
-import { CommandType, IUniverInstanceService, ObjectMatrix, Tools } from '@univerjs/core';
+import {
+    CommandType,
+    isFormulaId,
+    IUniverInstanceService,
+    ObjectMatrix,
+    Styles,
+    Tools,
+    UniverInstanceType,
+} from '@univerjs/core';
 import { handleStyle, transformStyle } from '../../basics/cell-style';
 import { getCellType } from '../../basics/cell-type';
 import { getCellValue, setNull } from '../../basics/cell-value';
@@ -42,13 +49,59 @@ export interface ISetRangeValuesMutationParams extends IMutationCommonParams {
     cellValue?: IObjectMatrixPrimitiveType<Nullable<ICellData>>;
 
     /**
-     * @deprecated not a good design
+     * Whether to override the style of the cell, used for paste related operations.
+     * @default false
      */
-    options?: ICopyToOptionsData;
+    isOverrideStyle?: boolean;
+
+    /** Formula identities retained for conditional result application across Worker replay. */
+    sourceFormulaData?: IObjectMatrixPrimitiveType<Pick<ICellData, 'f' | 'si'>>;
 }
 
 export interface ISetRangeValuesRangeMutationParams extends ISetRangeValuesMutationParams {
     range: IRange[];
+}
+
+/**
+ * Read-only native value preparation for caller-owned atomic model staging. The resulting style IDs
+ * must travel with the prepared cells; replay installs them and must not allocate replacement IDs.
+ * This does not execute handlers, publish notifications, or own style garbage collection.
+ */
+export function prepareSetRangeValuesMutation(
+    cells: ObjectMatrix<Nullable<ICellData>>,
+    styles: Styles,
+    params: Pick<ISetRangeValuesMutationParams, 'cellValue' | 'isOverrideStyle' | 'sourceFormulaData'>
+): {
+    before: IObjectMatrixPrimitiveType<Nullable<ICellData>>;
+    after: IObjectMatrixPrimitiveType<Nullable<ICellData>>;
+    styles: Record<string, IStyleData>;
+} {
+    const detachedStyles = new Styles(Tools.deepClone(styles.toJSON()));
+    const before = new ObjectMatrix<Nullable<ICellData>>();
+    const after = new ObjectMatrix<Nullable<ICellData>>();
+    new ObjectMatrix(Tools.deepClone(params.cellValue)).forValue((row, column, value) => {
+        const original = Tools.deepClone(cells.getValue(row, column) ?? null);
+        if (isStaleFormulaResult(original, params.sourceFormulaData?.[row]?.[column])) {
+            return;
+        }
+        before.setValue(row, column, original);
+        const next = value ? mergeCellData(value, Tools.deepClone(original ?? {}), detachedStyles, !!params.isOverrideStyle) : null;
+        after.setValue(row, column, next && !Tools.isEmptyObject(next) ? next : null);
+    });
+    const addedStyles: Record<string, IStyleData> = {};
+    for (const [id, style] of Object.entries(detachedStyles.toJSON())) {
+        if (!style) {
+            continue;
+        }
+        const current = styles.get(id);
+        if (current && !Tools.diffValue(current, style)) {
+            throw new TypeError('Prepared style ID collides with an existing style.');
+        }
+        if (!current) {
+            addedStyles[id] = Tools.deepClone(style);
+        }
+    }
+    return { before: before.getMatrix(), after: after.getMatrix(), styles: addedStyles };
 }
 
 /**
@@ -62,9 +115,9 @@ export const SetRangeValuesUndoMutationFactory = (
     accessor: IAccessor,
     params: ISetRangeValuesMutationParams
 ): ISetRangeValuesMutationParams => {
-    const { unitId, subUnitId, cellValue } = params;
+    const { unitId, subUnitId, cellValue, isOverrideStyle } = params;
     const univerInstanceService = accessor.get(IUniverInstanceService);
-    const workbook = univerInstanceService.getUniverSheetInstance(unitId);
+    const workbook = univerInstanceService.getUnit<Workbook>(unitId, UniverInstanceType.UNIVER_SHEET);
 
     if (workbook == null) {
         throw new Error('workbook is null error!');
@@ -87,14 +140,15 @@ export const SetRangeValuesUndoMutationFactory = (
         // transformStyle does not accept style id
         const newStyle = styles.getStyleByCell(newVal);
 
-        cell.s = transformStyle(oldStyle, newStyle);
+        cell.s = isOverrideStyle && Object.prototype.hasOwnProperty.call(newVal ?? {}, 's')
+            ? oldStyle ?? null
+            : transformStyle(oldStyle, newStyle);
 
         undoData.setValue(row, col, setNull(cell));
     });
 
     return {
         ...params,
-        options: {},
         cellValue: undoData.getMatrix(),
     } as ISetRangeValuesMutationParams;
 };
@@ -105,7 +159,7 @@ export const SetRangeValuesMutation: IMutation<ISetRangeValuesMutationParams, bo
     type: CommandType.MUTATION,
 
     handler: (accessor, params) => {
-        const { cellValue, subUnitId, unitId } = params;
+        const { cellValue, subUnitId, unitId, isOverrideStyle, sourceFormulaData } = params;
         const univerInstanceService = accessor.get(IUniverInstanceService);
         const workbook = univerInstanceService.getUnit<Workbook>(unitId);
         if (!workbook) {
@@ -122,12 +176,15 @@ export const SetRangeValuesMutation: IMutation<ISetRangeValuesMutationParams, bo
         const newValues = new ObjectMatrix(cellValue);
 
         newValues.forValue((row, col, newVal) => {
+            if (isStaleFormulaResult(cellMatrix.getValue(row, col), sourceFormulaData?.[row]?.[col])) {
+                return;
+            }
             // clear all
             if (!newVal) {
                 cellMatrix.realDeleteValue(row, col);
             } else {
                 let oldVal = cellMatrix.getValue(row, col) || {};
-                oldVal = mergeCellData(newVal, oldVal, styles);
+                oldVal = mergeCellData(newVal, oldVal, styles, !!isOverrideStyle);
 
                 if (Tools.isEmptyObject(oldVal)) {
                     cellMatrix.realDeleteValue(row, col);
@@ -141,9 +198,25 @@ export const SetRangeValuesMutation: IMutation<ISetRangeValuesMutationParams, bo
     },
 };
 
-const overwriteCellPropertiesSet = new Set(['f', 'p', 'si', 'custom', 'ref', 'xf']);
-function mergeCellData(newValue: ICellData, oldValue: ICellData, styles: Styles) {
-    const type = getCellType(styles, newValue, oldValue);
+function isStaleFormulaResult(cell: Nullable<ICellData>, source: Nullable<Pick<ICellData, 'f' | 'si'>>): boolean {
+    return source != null && (source.f !== (cell?.f ?? '') || source.si !== (cell?.si ?? undefined));
+}
+
+function releaseSpillCache(cell: ICellData, patch: ICellData) {
+    // Replacing a cached result directly also releases it, even before the
+    // first calculation. Preserve explicit cache writes and formula metadata.
+    if (cell.ref && !cell.f && !isFormulaId(cell.si) && patch.ref === undefined &&
+        (patch.v !== undefined || patch.p != null)) {
+        delete cell.ref;
+    }
+}
+
+const overwriteCellPropertiesSet = new Set(['f', 'p', 'si', 'custom', 'ref', 'xf', 'ft', 'fd']);
+function mergeCellData(newValue: ICellData, oldValue: ICellData, styles: Styles, isOverrideStyle = false) {
+    releaseSpillCache(oldValue, newValue);
+    const canPreserveValue = newValue.v === undefined && newValue.t === undefined && oldValue.t != null;
+    const previousStyle = canPreserveValue ? styles.getStyleByCell(oldValue) : undefined;
+    const type = canPreserveValue ? oldValue.t : getCellType(styles, newValue, oldValue);
     Object.keys(newValue).forEach((key) => {
         const cellPropertyKey = key as keyof ICellData;
         if (overwriteCellPropertiesSet.has(cellPropertyKey)) {
@@ -154,13 +227,27 @@ function mergeCellData(newValue: ICellData, oldValue: ICellData, styles: Styles)
                 oldValue.v = getCellValue(type, newValue);
             }
         } else if (cellPropertyKey === 's') {
-            handleStyle(styles, oldValue, newValue);
+            if (isOverrideStyle) {
+                overrideStyle(styles, oldValue, newValue);
+            } else {
+                handleStyle(styles, oldValue, newValue);
+            }
         }
     });
 
-    if (oldValue.v !== undefined) {
-        oldValue.t = type;
-        oldValue.v = getCellValue(type, oldValue);
+    // Shared formula followers have no f, but still carry formula metadata.
+    if ((newValue.f === null || newValue.f === '') && !isFormulaId(newValue.si)) {
+        delete oldValue.ft;
+        delete oldValue.fd;
+    }
+
+    const numberFormatChanged = canPreserveValue &&
+        previousStyle?.n?.pattern !== styles.getStyleByCell(oldValue)?.n?.pattern;
+    if (oldValue.v !== undefined && (!canPreserveValue || numberFormatChanged)) {
+        // Format changes still infer from the original style, including forced/text-formatted values.
+        const nextType = numberFormatChanged ? getCellType(styles, newValue, { ...oldValue, s: previousStyle }) : type;
+        oldValue.t = nextType;
+        oldValue.v = getCellValue(nextType, oldValue);
     }
 
     if (oldValue.v === null) {
@@ -169,6 +256,27 @@ function mergeCellData(newValue: ICellData, oldValue: ICellData, styles: Styles)
     }
 
     return oldValue;
+}
+
+function overrideStyle(styles: Styles, oldValue: ICellData, newValue: ICellData) {
+    if (newValue.s === undefined) {
+        return;
+    }
+
+    if (newValue.s === null) {
+        delete oldValue.s;
+        return;
+    }
+
+    const styleValue = typeof newValue.s === 'string' ? styles.get(newValue.s) : newValue.s;
+    const styleCell: ICellData = {};
+    handleStyle(styles, styleCell, { s: styleValue });
+
+    if (styleCell.s == null) {
+        delete oldValue.s;
+    } else {
+        oldValue.s = styleCell.s;
+    }
 }
 
 function updateCellProperty<K extends keyof ICellData>(
@@ -181,6 +289,6 @@ function updateCellProperty<K extends keyof ICellData>(
     } else if (value === null) {
         delete cell[key];
     } else {
-        cell[key] = value;
+        cell[key] = Tools.deepClone(value);
     }
 }

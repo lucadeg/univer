@@ -15,10 +15,10 @@
  */
 
 const locale = {
-    hyperLink: {
+    'sheets-hyper-link-ui': {
         form: {
-            editTitle: 'Edit Link',
-            addTitle: 'Insert Link',
+            tooltip: 'Screen tip',
+            addTitle: 'Insert link',
             label: 'Label',
             type: 'Type',
             link: 'Link',
@@ -34,7 +34,10 @@ const locale = {
             linkError: 'Please enter a legal link',
         },
         menu: {
-            add: 'Insert Link',
+            add: 'Insert link',
+        },
+        permission: {
+            editErr: 'The range is protected, and you do not have edit permission. To edit, please contact the creator.',
         },
         message: {
             noSheet: 'Target sheet has been delete',
@@ -43,6 +46,8 @@ const locale = {
             coped: 'Link copied to clipboard',
         },
         popup: {
+            title: 'Hyperlink',
+            open: 'Open Link',
             copy: 'Copy Link',
             edit: 'Edit Link',
             cancel: 'Cancel Link',

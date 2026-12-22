@@ -15,28 +15,28 @@
  */
 
 import type { FormatType } from '@univerjs/sheets';
-import { ICommandService, LocaleService, Range } from '@univerjs/core';
+import { getCurrencySymbolByLocale, ICommandService, LocaleService, Range, RegionService } from '@univerjs/core';
 import { Separator } from '@univerjs/design';
 import { SheetsSelectionsService } from '@univerjs/sheets';
 import {
     getPatternPreview,
     getPatternType,
-    localeCurrencySymbolMap,
     SetNumfmtCommand,
     SheetsNumfmtCellContentController,
 } from '@univerjs/sheets-numfmt';
-import { ILayoutService, useDependency } from '@univerjs/ui';
+import { ILayoutService, useDependency, useObservable } from '@univerjs/ui';
 import { useMemo } from 'react';
+import type { LocaleKey } from '../../locale/types';
 import { OpenNumfmtPanelOperator } from '../../commands/operations/open.numfmt.panel.operation';
-import { MENU_OPTIONS } from '../../menu/menu';
+import { MENU_OPTIONS } from '../../menu/number-format-options';
 
-export const MORE_NUMFMT_TYPE_KEY = 'sheet.numfmt.moreNumfmtType';
-export const OPTIONS_KEY = 'sheet.numfmt.moreNumfmtType.options';
+export const MORE_NUMFMT_TYPE_KEY = 'sheets-numfmt-ui.moreNumfmtType';
+export const OPTIONS_KEY = 'sheets-numfmt-ui.moreNumfmtType.options';
 
 export function MoreNumfmtType(props: { value?: string }) {
     const { value } = props;
     const localeService = useDependency(LocaleService);
-    const text = value ?? localeService.t('sheet.numfmt.general');
+    const text = value ?? localeService.t<LocaleKey>('sheets-numfmt-ui.general');
 
     return <span className="univer-text-sm">{text}</span>;
 };
@@ -44,8 +44,12 @@ export function MoreNumfmtType(props: { value?: string }) {
 export function Options() {
     const commandService = useDependency(ICommandService);
     const localeService = useDependency(LocaleService);
+    const regionService = useDependency(RegionService);
     const layoutService = useDependency(ILayoutService);
     const sheetsNumfmtCellContentController = useDependency(SheetsNumfmtCellContentController);
+    const direction = useObservable(localeService.direction$, localeService.getDirection());
+    const locale = useObservable(localeService.currentLocale$, localeService.getCurrentLocale());
+    const region = useObservable(regionService.explicitRegion$, regionService.getExplicitRegion());
 
     const selectionManagerService = useDependency(SheetsSelectionsService);
     const setNumfmt = (pattern: string | null) => {
@@ -69,9 +73,9 @@ export function Options() {
     };
 
     const menuOptions = useMemo(() => {
-        const currencySymbol = localeCurrencySymbolMap.get(localeService.getCurrentLocale()) as string;
-        return MENU_OPTIONS(currencySymbol);
-    }, [localeService]);
+        const currencySymbol = getCurrencySymbolByLocale(region ?? locale);
+        return MENU_OPTIONS(currencySymbol, region);
+    }, [locale, region]);
 
     const handleClick = (index: number) => {
         if (index === 0) {
@@ -86,14 +90,20 @@ export function Options() {
         }
     };
 
-    const defaultValue = 1220;
-
     return (
-        <div className="univer-grid univer-gap-1 univer-p-1.5">
+        <div dir={direction} className="univer-grid univer-gap-1 univer-p-1.5">
             {menuOptions.map((item, index) => {
                 if (item === '|') {
                     return <Separator key={index} />;
                 }
+
+                const preview = item.pattern && getPatternPreview(
+                    item.pattern,
+                    item.pattern.includes('#,##0') ? 123456 : 1220,
+                    sheetsNumfmtCellContentController.locale,
+                    undefined,
+                    region
+                ).result.trim();
 
                 return (
                     <div
@@ -106,7 +116,7 @@ export function Options() {
                         `}
                         onClick={() => handleClick(index)}
                     >
-                        <span>{localeService.t(item.label)}</span>
+                        <span>{localeService.t<LocaleKey>(item.label)}</span>
 
                         <span
                             className={`
@@ -114,7 +124,7 @@ export function Options() {
                               dark:!univer-text-gray-400
                             `}
                         >
-                            {item.pattern ? getPatternPreview(item.pattern || '', defaultValue, sheetsNumfmtCellContentController.locale).result.trim() : ''}
+                            {preview}
                         </span>
                     </div>
                 );

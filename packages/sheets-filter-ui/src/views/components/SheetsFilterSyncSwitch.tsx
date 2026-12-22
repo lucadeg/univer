@@ -19,15 +19,20 @@ import { MessageType, Switch, Tooltip } from '@univerjs/design';
 import { InfoIcon } from '@univerjs/icons';
 import { SheetsFilterSyncController } from '@univerjs/sheets-filter';
 import { IMessageService, useDependency, useObservable } from '@univerjs/ui';
+import type { LocaleKey } from '../../locale/types';
+import { useWorkbookEditable } from './use-workbook-editable';
 
 export function FilterSyncSwitch() {
     const sheetsFilterSyncController = useDependency(SheetsFilterSyncController);
+    const editable = useWorkbookEditable();
     const visible = useObservable(sheetsFilterSyncController.visible$, undefined, true);
-    if (!visible) return null;
-
     const localeService = useDependency(LocaleService);
     const messageService = useDependency(IMessageService);
     const enabled = useObservable(sheetsFilterSyncController.enabled$, undefined, true);
+
+    if (!visible || !editable) {
+        return null;
+    }
 
     return (
         <div
@@ -37,22 +42,23 @@ export function FilterSyncSwitch() {
             `}
         >
             <div className="univer-flex univer-items-center univer-gap-1">
-                <span>{localeService.t('sheets-filter.sync.title')}</span>
+                <span>{localeService.t<LocaleKey>('sheets-filter-ui.sync.title')}</span>
                 <Tooltip
                     title={enabled
-                        ? localeService.t('sheets-filter.sync.statusTips.off')
-                        : localeService.t('sheets-filter.sync.statusTips.on')}
+                        ? localeService.t<LocaleKey>('sheets-filter-ui.sync.statusTips.off')
+                        : localeService.t<LocaleKey>('sheets-filter-ui.sync.statusTips.on')}
                     asChild
                 >
                     <InfoIcon className="univer-block" />
                 </Tooltip>
             </div>
             <Switch
+                aria-label={localeService.t<LocaleKey>('sheets-filter-ui.sync.title')}
                 defaultChecked={enabled}
                 onChange={(checked) => {
                     const message = checked
-                        ? localeService.t('sheets-filter.sync.switchTips.on')
-                        : localeService.t('sheets-filter.sync.switchTips.off');
+                        ? localeService.t<LocaleKey>('sheets-filter-ui.sync.switchTips.on')
+                        : localeService.t<LocaleKey>('sheets-filter-ui.sync.switchTips.off');
                     sheetsFilterSyncController.setEnabled(checked);
                     messageService.show({
                         content: message,

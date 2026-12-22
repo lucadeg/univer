@@ -14,19 +14,32 @@
  * limitations under the License.
  */
 
-import type { IRange, Nullable } from '@univerjs/core';
-
+import type { IDisposable, IRange, Nullable } from '@univerjs/core';
+import {
+    Disposable,
+    generateRandomId,
+    ICommandService,
+    ILogService,
+    Inject,
+    LifecycleService,
+    LifecycleStages,
+    ObjectMatrix,
+    toDisposable,
+} from '@univerjs/core';
+import { Subject } from 'rxjs';
 import type { IOtherFormulaMarkDirtyParams } from '../commands/mutations/formula.mutation';
 import type { ISetFormulaCalculationResultMutation } from '../commands/mutations/set-formula-calculation.mutation';
-import type { IRemoveOtherFormulaMutationParams, ISetOtherFormulaMutationParams } from '../commands/mutations/set-other-formula.mutation';
+import type {
+    IRemoveOtherFormulaMutationParams,
+    ISetOtherFormulaMutationParams,
+} from '../commands/mutations/set-other-formula.mutation';
 import type { IOtherFormulaResult } from './formula-common';
-import { Disposable, generateRandomId, ICommandService, Inject, LifecycleService, ObjectMatrix } from '@univerjs/core';
-import { BehaviorSubject, bufferWhen, filter, skip, Subject } from 'rxjs';
 import { OtherFormulaMarkDirty } from '../commands/mutations/formula.mutation';
 import { SetFormulaCalculationResultMutation } from '../commands/mutations/set-formula-calculation.mutation';
 import { RemoveOtherFormulaMutation, SetOtherFormulaMutation } from '../commands/mutations/set-other-formula.mutation';
 import { IActiveDirtyManagerService } from './active-dirty-manager.service';
 import { FormulaResultStatus } from './formula-common';
+import { FormulaCalculationSessionService } from './formula/formula-calculation-session.service';
 
 export enum OtherFormulaBizType {
     DEFAULT = 'default',
@@ -35,10 +48,13 @@ export enum OtherFormulaBizType {
     CONDITIONAL_FORMATTING = 'cf',
     DOC = 'doc',
     SLIDE = 'slide',
+    SHAPE = 'shape',
 }
 
 export class RegisterOtherFormulaService extends Disposable {
     private _formulaCacheMap: Map<string, Map<string, Map<string, IOtherFormulaResult>>> = new Map();
+
+    private _mutationSyncHandler?: (unitId: string) => () => Promise<void>;
 
     private _formulaChangeWithRange$ = new Subject<{ unitId: string; subUnitId: string; formulaText: string; formulaId: string; ranges: IRange[] }>();
     public formulaChangeWithRange$ = this._formulaChangeWithRange$.asObservable();
@@ -47,12 +63,15 @@ export class RegisterOtherFormulaService extends Disposable {
     private _formulaResult$ = new Subject<Record<string, Record<string, IOtherFormulaResult[]>>>();
     public formulaResult$ = this._formulaResult$.asObservable();
 
-    public calculateStarted$ = new BehaviorSubject(false);
+    private _otherFormulaResultApplied$ = new Subject<ISetFormulaCalculationResultMutation>();
+    public otherFormulaResultApplied$ = this._otherFormulaResultApplied$.asObservable();
 
     constructor(
         @ICommandService private readonly _commandService: ICommandService,
         @IActiveDirtyManagerService private _activeDirtyManagerService: IActiveDirtyManagerService,
-        @Inject(LifecycleService) private readonly _lifecycleService: LifecycleService
+        @ILogService private readonly _logService: ILogService,
+        @Inject(LifecycleService) private readonly _lifecycleService: LifecycleService,
+        @Inject(FormulaCalculationSessionService) private readonly _session: FormulaCalculationSessionService
     ) {
         super();
         this._initFormulaRegister();
@@ -64,7 +83,7 @@ export class RegisterOtherFormulaService extends Disposable {
 
         this._formulaChangeWithRange$.complete();
         this._formulaResult$.complete();
-        this.calculateStarted$.complete();
+        this._otherFormulaResultApplied$.complete();
     }
 
     private _ensureCacheMap(unitId: string, subUnitId: string) {
@@ -103,7 +122,7 @@ export class RegisterOtherFormulaService extends Disposable {
             }
         );
 
-        const handleRegister = (option: { unitId: string; subUnitId: string; formulaText: string; formulaId: string; ranges: IRange[] }) => {
+        const handleRegister = async (option: { unitId: string; subUnitId: string; formulaText: string; formulaId: string; ranges: IRange[] }) => {
             const { unitId, subUnitId, formulaText, formulaId, ranges } = option;
             const cacheMap = this._ensureCacheMap(unitId, subUnitId);
             // formula already deleted
@@ -121,31 +140,41 @@ export class RegisterOtherFormulaService extends Disposable {
                     },
                 },
             };
+            const waitForMutationSync = this._mutationSyncHandler?.(unitId);
 
-            this._commandService.executeCommand(SetOtherFormulaMutation.id, params, { onlyLocal: true }).then(() => {
-                if (this._disposed) {
-                    return;
-                }
-
-                this._commandService.executeCommand(
-                    OtherFormulaMarkDirty.id,
-                    { [unitId]: { [subUnitId]: { [formulaId]: true } } },
-                    { onlyLocal: true }
-                );
-            });
+            const registered = await this._commandService.executeCommand(SetOtherFormulaMutation.id, params, { onlyLocal: true });
+            if (this._disposed) return;
+            if (!registered) {
+                this._logService.warn('[RegisterOtherFormulaService]', 'Formula registration was cancelled');
+                return;
+            }
+            await waitForMutationSync?.();
+            if (this._disposed) return;
+            const submitted = await this._commandService.executeCommand(
+                OtherFormulaMarkDirty.id,
+                { [unitId]: { [subUnitId]: { [formulaId]: true } } },
+                { onlyLocal: true }
+            );
+            if (!submitted && !this._disposed) {
+                this._logService.warn('[RegisterOtherFormulaService]', 'Formula dirty marking was cancelled');
+            }
         };
 
-        this.disposeWithMe(
-            this._formulaChangeWithRange$
-                .pipe(bufferWhen(() => this.calculateStarted$.pipe(skip(1), filter((calculateStarted) => calculateStarted))))
-                .subscribe((options) => options.forEach(handleRegister))
-        );
+        this.disposeWithMe(this._formulaChangeWithRange$.subscribe((option) => {
+            const ready = this._commandService.hasCommand(SetOtherFormulaMutation.id)
+                && this._commandService.hasCommand(OtherFormulaMarkDirty.id);
+            const registration = ready
+                ? handleRegister(option)
+                : this._lifecycleService.onStage(LifecycleStages.Ready).then(() => this._disposed ? undefined : handleRegister(option));
+            this._session.trackCalculationPreparation(registration);
+        }));
+    }
 
-        this.disposeWithMe(
-            this._formulaChangeWithRange$
-                .pipe(filter(() => this.calculateStarted$.getValue()))
-                .subscribe(handleRegister)
-        );
+    setMutationSyncHandler(handler: (unitId: string) => () => Promise<void>): IDisposable {
+        this._mutationSyncHandler = handler;
+        return toDisposable(() => {
+            if (this._mutationSyncHandler === handler) this._mutationSyncHandler = undefined;
+        });
     }
 
     private _initFormulaCalculationResultChange() {
@@ -196,6 +225,7 @@ export class RegisterOtherFormulaService extends Disposable {
                     }
                 }
                 this._formulaResult$.next(results);
+                this._otherFormulaResultApplied$.next(params);
             }
         }));
     }
@@ -222,12 +252,27 @@ export class RegisterOtherFormulaService extends Disposable {
         return formulaId;
     }
 
+    getFormulaDirtyMap(unitId: string): Record<string, Record<string, boolean>> {
+        const unitMap = this._formulaCacheMap.get(unitId);
+        if (!unitMap) {
+            return {};
+        }
+
+        return Object.fromEntries(
+            Array.from(unitMap.entries(), ([subUnitId, formulas]) => [
+                subUnitId,
+                Object.fromEntries(Array.from(formulas.keys(), (formulaId) => [formulaId, true])),
+            ])
+        );
+    }
+
     deleteFormula(unitId: string, subUnitId: string, formulaIdList: string[]) {
         const params: IRemoveOtherFormulaMutationParams = {
             unitId,
             subUnitId,
             formulaIdList,
         };
+        this._mutationSyncHandler?.(unitId);
         this._commandService.executeCommand(RemoveOtherFormulaMutation.id, params, { onlyLocal: true });
         const cacheMap = this._ensureCacheMap(unitId, subUnitId);
         formulaIdList.forEach((id) => cacheMap.delete(id));
@@ -260,10 +305,10 @@ export class RegisterOtherFormulaService extends Disposable {
         const cache = this.getFormulaValueSync(unitId, subUnitId, formulaId);
         if (!cache) return;
         cache.status = FormulaResultStatus.WAIT;
-        this._commandService.executeCommand(
+        this._session.trackCalculationPreparation(this._commandService.executeCommand(
             OtherFormulaMarkDirty.id,
             { [unitId]: { [subUnitId]: { [formulaId]: true } } },
             { onlyLocal: true }
-        );
+        ));
     }
 }

@@ -61,6 +61,8 @@ export interface IPasteTarget {
 }
 
 export interface ICopyPastePayload {
+    /** The default cut hook moves the cells and collects their structural rule mutations. */
+    movesCells?: boolean;
     copyType?: COPY_TYPE;
     copyId?: string;
     pasteType: IPasteHookValueType;
@@ -103,13 +105,19 @@ export interface ISheetClipboardHook {
      */
     priority?: number;
     /**
+     * Handles a copy initiated from a focused floating object.
+     * @returns Whether the focused object has taken over the copy.
+     */
+    onBeforeCopyFocusedObject?(unitId: string, subUnitId: string, copyType: COPY_TYPE): boolean;
+    /**
      * The callback would be called after the clipboard service has decided what region need to be copied.
      * Features could use this hook to build copying cache or any other pre-copy jobs.
+     * discreteRange contains the exact source rows and columns used for copied cell values.
      * @param unitId
      * @param subUnitId
      * @param range
      */
-    onBeforeCopy?(unitId: string, subUnitId: string, range: IRange, copyType: COPY_TYPE): void;
+    onBeforeCopy?(unitId: string, subUnitId: string, range: IRange, copyType: COPY_TYPE, discreteRange?: IDiscreteRange): void;
     /**
      * Properties that would be appended to the td element.
      *
@@ -122,7 +130,6 @@ export interface ISheetClipboardHook {
     /**
      * Properties that would be appended to the td element.
      *
-     * @deprecated should be merged with `onCopyCellContent` to `onCopyCell`
      * @param row row of the the copied cell
      * @param col col of the the copied cell
      * @param rowSpan row span of the the copied cell
@@ -161,9 +168,10 @@ export interface ISheetClipboardHook {
      * Features could use this hook to build copying cache or any other pre-copy jobs.
      *
      * @param pasteTo
+     * @param payload Paste options and the internal copy ID, when available.
      * @returns if it block copying it should return false
      */
-    onBeforePaste?(pasteTo: ISheetDiscreteRangeLocation): boolean;
+    onBeforePaste?(pasteTo: ISheetDiscreteRangeLocation, payload?: ICopyPastePayload): boolean;
 
     /**
      * Handles pasting cells, it needs to return Undo Mutations & Redo Mutations that handle the cell contents

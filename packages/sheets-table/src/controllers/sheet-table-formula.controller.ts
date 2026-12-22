@@ -14,19 +14,46 @@
  * limitations under the License.
  */
 
-import type { ISetSuperTableMutationParam, ISetSuperTableMutationSearchParam } from '@univerjs/engine-formula';
-import type { Table } from '../model/table';
-import { Disposable, ICommandService, Inject } from '@univerjs/core';
-import { RemoveSuperTableMutation, SetSuperTableMutation } from '@univerjs/engine-formula';
-import { TableManager } from '../model/table-manager';
+import type { IRemoveSuperTableMutationParam, ISetSuperTableMutationParam, ISetSuperTableMutationSearchParam } from '@univerjs/engine-formula';
+import { Disposable, ICommandService, Inject, toDisposable } from '@univerjs/core';
+import { IActiveDirtyManagerService, RemoveSuperTableMutation, SetSuperTableMutation } from '@univerjs/engine-formula';
+import type { ISetSheetTableParams } from '../commands/mutations/set-table-filter.mutation';
+import type { Table } from '../models/table';
+import { SetSheetTableFilterMutation } from '../commands/mutations/set-table-filter.mutation';
+import { TableManager } from '../models/table-manager';
 
 export class SheetTableFormulaController extends Disposable {
     constructor(
         @Inject(TableManager) private _tableManager: TableManager,
-        @ICommandService private readonly _commandService: ICommandService
+        @ICommandService private readonly _commandService: ICommandService,
+        @IActiveDirtyManagerService private readonly _activeDirtyManagerService: IActiveDirtyManagerService
     ) {
         super();
         this._initRangeListener();
+        this._initFilterDirtyRange();
+    }
+
+    private _initFilterDirtyRange() {
+        this._activeDirtyManagerService.register(SetSheetTableFilterMutation.id, {
+            commandId: SetSheetTableFilterMutation.id,
+            getDirtyData: (command) => {
+                const params = command.params as ISetSheetTableParams;
+                const table = this._tableManager.getTableById(params.unitId, params.tableId);
+                if (!table) {
+                    return {};
+                }
+
+                const { subUnitId, range } = table.getTableInfo();
+                return {
+                    dirtyRanges: [{ unitId: params.unitId, sheetId: subUnitId, range }],
+                    clearDependencyTreeCache: { [params.unitId]: { [subUnitId]: '1' } },
+                };
+            },
+        });
+
+        this.disposeWithMe(toDisposable(() => {
+            this._activeDirtyManagerService.remove(SetSheetTableFilterMutation.id);
+        }));
     }
 
     private _initRangeListener() {
@@ -52,11 +79,15 @@ export class SheetTableFormulaController extends Disposable {
         );
         this.disposeWithMe(
             this._tableManager.tableDelete$.subscribe((event) => {
-                const { unitId, tableName } = event;
-                this._commandService.executeCommand<ISetSuperTableMutationSearchParam>(RemoveSuperTableMutation.id, {
+                const { unitId, subUnitId, tableName, range } = event;
+                this._commandService.executeCommand<IRemoveSuperTableMutationParam>(RemoveSuperTableMutation.id, {
                     unitId,
                     tableName,
-                });
+                    reference: {
+                        sheetId: subUnitId,
+                        range,
+                    },
+                }, { onlyLocal: true });
             })
         );
         this.disposeWithMe(
@@ -66,33 +97,33 @@ export class SheetTableFormulaController extends Disposable {
                 this._commandService.executeCommand<ISetSuperTableMutationSearchParam>(RemoveSuperTableMutation.id, {
                     unitId,
                     tableName: oldTableName,
-                });
+                }, { onlyLocal: true });
 
                 const table = this._tableManager.getTableById(unitId, tableId);
                 if (!table) {
                     return;
                 }
-                this._updateSuperTable(unitId, table);
+                this._updateSuperTable(unitId, table, oldTableName);
             })
         );
     }
 
-    private _updateSuperTable(unitId: string, table: Table) {
+    private _updateSuperTable(unitId: string, table: Table, oldTableName?: string) {
         const tableInfo = table.getTableInfo();
         const name = tableInfo.name;
         const columns = tableInfo.columns;
-        const titleMap = new Map<string, number>();
-        columns.forEach((column, index) => {
-            titleMap.set(column.displayName, index);
-        });
+        const titleMap = Object.fromEntries(columns.map((column, index) => [column.displayName, index]));
         this._commandService.executeCommand<ISetSuperTableMutationParam>(SetSuperTableMutation.id, {
             unitId,
             tableName: name,
+            oldTableName,
             reference: {
                 range: tableInfo.range,
                 sheetId: tableInfo.subUnitId,
                 titleMap,
+                showHeader: table.isShowHeader(),
+                showFooter: table.isShowFooter(),
             },
-        });
+        }, { onlyLocal: true });
     }
 }

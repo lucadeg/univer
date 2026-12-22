@@ -14,12 +14,20 @@
  * limitations under the License.
  */
 
-import type { IFreeze, IRange, IWorksheetData, Nullable, Workbook } from '@univerjs/core';
-import type { IRenderContext, IRenderModule, IScrollObserverParam, IWheelEvent, Viewport } from '@univerjs/engine-render';
-import type { IScrollToCellOperationParams, ISetSelectionsOperationParams, SheetsSelectionsService } from '@univerjs/sheets';
-import type { IScrollCommandParams } from '../../commands/commands/set-scroll.command';
-import type { IExpandSelectionCommandParams } from '../../commands/commands/set-selection.command';
-import type { IScrollState, IScrollStateSearchParam, IViewportScrollState } from '../../services/scroll-manager.service';
+import type { IFreeze, IRange, Nullable, Workbook } from '@univerjs/core';
+import type {
+    IRenderContext,
+    IRenderModule,
+    IScrollObserverParam,
+    IWheelEvent,
+    Viewport,
+} from '@univerjs/engine-render';
+import type {
+    IScrollToCellOperationParams,
+    ISetSelectionsOperationParams,
+    SheetsSelectionsService,
+} from '@univerjs/sheets';
+import type { Subscription } from 'rxjs';
 import {
     Direction,
     Disposable,
@@ -28,23 +36,43 @@ import {
     IContextService,
     Inject,
     Injector,
+    IUniverInstanceService,
     RANGE_TYPE,
+    SheetTypes,
     toDisposable,
     Tools,
+    UniverInstanceType,
 } from '@univerjs/core';
 import { IRenderManagerService, RENDER_CLASS_TYPE, SHEET_VIEWPORT_KEY } from '@univerjs/engine-render';
 import { getSelectionsService, ScrollToCellOperation, SetSelectionsOperation } from '@univerjs/sheets';
+import { take } from 'rxjs';
+import type { IScrollCommandParams } from '../../commands/commands/set-scroll.command';
+import type { IExpandSelectionCommandParams } from '../../commands/commands/set-selection.command';
+import type {
+    IScrollState,
+    IScrollStateSearchParam,
+    IViewportScrollState,
+} from '../../services/scroll-manager.service';
 import { ScrollCommand, SetScrollRelativeCommand } from '../../commands/commands/set-scroll.command';
 import { ExpandSelectionCommand } from '../../commands/commands/set-selection.command';
 import { SheetScrollManagerService } from '../../services/scroll-manager.service';
 import { SheetSkeletonManagerService } from '../../services/sheet-skeleton-manager.service';
-import { getSheetObject } from '../utils/component-tools';
+import { getSheetObject, isFocusedSheetRender } from '../utils/component-tools';
 
 const MOUSE_WHEEL_SPEED_SMOOTHING_FACTOR = 3;
+const WHEEL_CROSS_AXIS_LOCK_RATIO = 2;
 /**
  * This controller handles scroll logic in sheet interaction.
  */
 export class SheetsScrollRenderController extends Disposable implements IRenderModule {
+    private _pendingWheelOffsetX = 0;
+    private _pendingWheelOffsetY = 0;
+    private _pendingWheelFrameId: number | null = null;
+    private _scrollGeneration = 0;
+    private readonly _selectionScrollTimers = new Set<ReturnType<typeof setTimeout>>();
+    private _pendingWheelFrameSubscription: Subscription | null = null;
+    private _pendingWheelSheetId: string | undefined;
+
     constructor(
         private readonly _context: IRenderContext<Workbook>,
         @Inject(Injector) private readonly _injector: Injector,
@@ -62,6 +90,15 @@ export class SheetsScrollRenderController extends Disposable implements IRenderM
         this._initSkeletonListener();
     }
 
+    private _getSheetType(): SheetTypes | undefined {
+        return this._context.unit.getActiveSheet()?.getConfig().type;
+    }
+
+    private _isFocusedRender(): boolean {
+        const workbook = this._injector.get(IUniverInstanceService).getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET);
+        return workbook?.getUnitId() === this._context.unitId && isFocusedSheetRender(this._context, this._renderManagerService);
+    }
+
     private _wheelEventListener() {
         const { scene } = this._context;
         if (!scene) return;
@@ -69,33 +106,63 @@ export class SheetsScrollRenderController extends Disposable implements IRenderM
         const viewMain = scene.getViewport(SHEET_VIEWPORT_KEY.VIEW_MAIN);
         if (!viewMain) return;
 
+        this.disposeWithMe(toDisposable(() => {
+            this._cancelPendingScroll();
+        }));
+        this.disposeWithMe(toDisposable(this._context.activated$.subscribe((active) => {
+            if (!active) {
+                this._cancelPendingWheelScroll();
+            }
+        })));
         this.disposeWithMe(
             scene.onMouseWheel$.subscribeEvent((evt: IWheelEvent, state) => {
-                if (evt.ctrlKey || !this._contextService.getContextValue(FOCUSING_SHEET)) {
+                if (evt.ctrlKey || !this._contextService.getContextValue(FOCUSING_SHEET) || !this._isFocusedRender()) {
                     return;
                 }
+                const sheetId = this._context.unit.getActiveSheet(true)?.getSheetId();
+                if (this._pendingWheelSheetId !== sheetId) {
+                    this._cancelPendingWheelScroll();
+                }
+                this._pendingWheelSheetId = sheetId;
 
                 let offsetX = 0;
                 let offsetY = 0;
+                const scaleX = Math.abs(scene.scaleX) || 1;
+                const scaleY = Math.abs(scene.scaleY) || 1;
 
                 // what????
                 // const scrollNum = Math.abs(evt.deltaX);
                 // offsetX = evt.deltaX > 0 ? scrollNum : -scrollNum;
-                offsetX = evt.deltaX;
+                offsetX = evt.deltaX / scaleX;
 
                 // with shift, scrollY will be scrollX
                 if (evt.shiftKey) {
                     // mac is weird, when using track pad, scroll vertical with shift key, should get delta value from deltaY.
                     // but when using with mousewheel, scroll with shift key, only deltaX has value.
-                    offsetX = (evt.deltaY || evt.deltaX) * MOUSE_WHEEL_SPEED_SMOOTHING_FACTOR;
+                    offsetX = ((evt.deltaY || evt.deltaX) * MOUSE_WHEEL_SPEED_SMOOTHING_FACTOR) / scaleX;
                 } else {
-                    offsetY = evt.deltaY;
-                }
-                this._commandService.executeCommand(SetScrollRelativeCommand.id, { offsetX, offsetY });
-                this._context.scene.makeDirty(true);
+                    offsetY = evt.deltaY / scaleY;
 
+                    const absOffsetX = Math.abs(offsetX);
+                    const absOffsetY = Math.abs(offsetY);
+                    if (absOffsetY >= absOffsetX * WHEEL_CROSS_AXIS_LOCK_RATIO) {
+                        offsetX = 0;
+                    } else if (absOffsetX >= absOffsetY * WHEEL_CROSS_AXIS_LOCK_RATIO) {
+                        offsetY = 0;
+                    }
+                }
                 // add offset on scroll position to check whether scrolling is reaching limit
-                const isLimitedStore = viewMain.limitedScroll(viewMain.scrollX + offsetX, viewMain.scrollY + offsetY);
+                this._pendingWheelOffsetX += offsetX;
+                this._pendingWheelOffsetY += offsetY;
+                this._queueWheelScroll();
+                const targetViewportScrollX = viewMain.viewportScrollX + this._pendingWheelOffsetX;
+                const targetViewportScrollY = viewMain.viewportScrollY + this._pendingWheelOffsetY;
+                const { x: targetScrollX, y: targetScrollY } = viewMain.transViewportScroll2ScrollValue(
+                    targetViewportScrollX,
+                    targetViewportScrollY
+                );
+
+                const isLimitedStore = viewMain.limitedScroll(targetScrollX, targetScrollY);
 
                 // if viewport still have space to scroll, prevent default event. (DO NOT move canvas element)
                 // if scrolling is reaching limit, let scrolling event do the default behavior.
@@ -113,6 +180,92 @@ export class SheetsScrollRenderController extends Disposable implements IRenderM
         );
     }
 
+    private _queueWheelScroll() {
+        if (this._pendingWheelFrameId != null || this._pendingWheelFrameSubscription != null) {
+            return;
+        }
+        const engine = this._context.scene.getEngine();
+        const flush = () => {
+            this._pendingWheelFrameId = null;
+            this._pendingWheelFrameSubscription = null;
+            this._flushPendingWheelScroll();
+        };
+        if (engine?.beginFrame$) {
+            this._pendingWheelFrameSubscription = engine.beginFrame$.pipe(take(1)).subscribe(flush);
+        } else {
+            this._pendingWheelFrameId = requestAnimationFrame(flush);
+        }
+    }
+
+    private _cancelPendingWheelScroll() {
+        this._pendingWheelFrameSubscription?.unsubscribe();
+        this._pendingWheelFrameSubscription = null;
+        if (this._pendingWheelFrameId != null) {
+            cancelAnimationFrame(this._pendingWheelFrameId);
+            this._pendingWheelFrameId = null;
+        }
+        this._pendingWheelOffsetX = 0;
+        this._pendingWheelOffsetY = 0;
+        this._pendingWheelSheetId = undefined;
+    }
+
+    private _flushPendingWheelScroll() {
+        const offsetX = this._pendingWheelOffsetX;
+        const offsetY = this._pendingWheelOffsetY;
+        if (offsetX === 0 && offsetY === 0) {
+            return;
+        }
+
+        this._pendingWheelOffsetX = 0;
+        this._pendingWheelOffsetY = 0;
+        const sheetId = this._pendingWheelSheetId;
+        this._pendingWheelSheetId = undefined;
+        if (sheetId !== this._context.unit.getActiveSheet(true)?.getSheetId() ||
+            !this._contextService.getContextValue(FOCUSING_SHEET) || !this._isFocusedRender()) {
+            return;
+        }
+        if (this._getSheetType() === SheetTypes.CHART) {
+            this._context.scene.getMainViewport().scrollByViewportDeltaVal({ viewportScrollX: offsetX, viewportScrollY: offsetY });
+            this._context.scene.makeDirty();
+            return;
+        }
+        const viewMain = this._context.scene.getViewport(SHEET_VIEWPORT_KEY.VIEW_MAIN);
+        const previousX = viewMain?.viewportScrollX;
+        const previousY = viewMain?.viewportScrollY;
+        const canUseScrollFastPath = this._canUseScrollFastPath();
+        this._commandService.executeCommand(SetScrollRelativeCommand.id, { offsetX, offsetY });
+        if (!viewMain || viewMain.viewportScrollX !== previousX || viewMain.viewportScrollY !== previousY) {
+            this._markSceneDirtyForScrolling(canUseScrollFastPath);
+        }
+    }
+
+    private _canUseScrollFastPath() {
+        const { scene } = this._context;
+        const spreadsheet = this._getSheetObject()?.spreadsheet;
+        return scene.getParent().classType === RENDER_CLASS_TYPE.ENGINE &&
+            !scene.isDirty() &&
+            spreadsheet != null &&
+            !spreadsheet.isDirty() &&
+            !spreadsheet.isForceDirty() &&
+            spreadsheet.getSkeleton()?.worksheet.getMergeData().length === 0 &&
+            scene.getViewports().every((viewport) =>
+                !viewport.shouldIntoRender() || (!viewport.isDirty && !viewport.isForceDirty)
+            ) &&
+            scene.getLayers().every((layer) => layer.getObjectsByOrder().every((object) => !object.isDirty()));
+    }
+
+    private _markSceneDirtyForScrolling(canUseScrollFastPath: boolean) {
+        const { scene } = this._context;
+        if (scene.isViewportCacheReusePending()) {
+            return;
+        }
+        if (canUseScrollFastPath) {
+            scene.makeDirtyForScrolling();
+        } else {
+            scene.makeDirty(true);
+        }
+    }
+
     // eslint-disable-next-line max-lines-per-function
     private _scrollBarEventListener() {
         const { scene } = this._context;
@@ -125,7 +278,7 @@ export class SheetsScrollRenderController extends Disposable implements IRenderM
         this.disposeWithMe(
             toDisposable(
                 this._scrollManagerService.rawScrollInfo$.subscribe((rawScrollInfo: Nullable<IScrollState>) => {
-                    const skeleton = this._sheetSkeletonManagerService.getCurrentParam()?.skeleton;
+                    const skeleton = this._getActiveGridSkeleton();
                     if (!skeleton) return;
 
                     if (rawScrollInfo == null) {
@@ -167,7 +320,7 @@ export class SheetsScrollRenderController extends Disposable implements IRenderM
         this.disposeWithMe(
             // set scrollInfo, the event is triggered in viewport@_scrollToScrollbarPos
             viewportMain.onScrollAfter$.subscribeEvent((scrollAfterParam: IScrollObserverParam) => {
-                const skeleton = this._sheetSkeletonManagerService.getCurrentParam()?.skeleton;
+                const skeleton = this._getActiveGridSkeleton();
                 if (skeleton == null || scrollAfterParam.isTrigger === false) {
                     return;
                 }
@@ -216,8 +369,8 @@ export class SheetsScrollRenderController extends Disposable implements IRenderM
         this.disposeWithMe(
             // get scrollByBar event from viewport and exec ScrollCommand.id.
             viewportMain.onScrollByBar$.subscribeEvent((param) => {
-                const skeleton = this._sheetSkeletonManagerService.getCurrentParam()?.skeleton;
-                if (skeleton == null || param.isTrigger === false) {
+                const skeleton = this._getActiveGridSkeleton();
+                if (skeleton == null || param.isTrigger === false || (param.isBarDragging && !param.isBarDragEnd)) {
                     return;
                 }
 
@@ -234,6 +387,8 @@ export class SheetsScrollRenderController extends Disposable implements IRenderM
 
                 // NOT same as SetScrollRelativeCommand. that was exec in sheetRenderController
                 this._commandService.executeCommand(ScrollCommand.id, {
+                    unitId: this._context.unitId,
+                    sheetId: skeleton.getLocation()[1],
                     sheetViewStartRow: row,
                     sheetViewStartColumn: column,
                     offsetX: columnOffset,
@@ -244,10 +399,40 @@ export class SheetsScrollRenderController extends Disposable implements IRenderM
         //#endregion
     }
 
+    private _cancelPendingScroll() {
+        this._scrollGeneration++;
+        this._cancelPendingWheelScroll();
+        this._selectionScrollTimers.forEach((timer) => clearTimeout(timer));
+        this._selectionScrollTimers.clear();
+        const viewport = this._context.scene.getMainViewport();
+        if (viewport?.scrollAnimationFrameId != null) {
+            cancelAnimationFrame(viewport.scrollAnimationFrameId);
+            viewport.scrollAnimationFrameId = null;
+        }
+    }
+
+    private _getActiveGridSkeleton() {
+        const worksheet = this._context.unit.getActiveSheet();
+        const param = this._sheetSkeletonManagerService.getCurrentParam();
+        if (worksheet?.getConfig().type === SheetTypes.CHART || param?.unitId !== this._context.unitId ||
+            param.sheetId !== worksheet?.getSheetId()) {
+            return;
+        }
+        return param.skeleton;
+    }
+
     private _initSkeletonListener() {
+        this.disposeWithMe(this._context.unit.activeSheet$.subscribe(() => {
+            this._cancelPendingScroll();
+            this._scrollManagerService.setSearchParam(null);
+            if (this._getSheetType() === SheetTypes.CHART) {
+                this._scrollManagerService.validViewportScrollInfo$.next(null);
+                this._context.scene.getMainViewport().scrollToViewportPos({ viewportScrollX: 0, viewportScrollY: 0 });
+            }
+        }));
         this.disposeWithMe(toDisposable(
             this._sheetSkeletonManagerService.currentSkeletonBefore$.subscribe((param) => {
-                if (param == null) {
+                if (param == null || !this._getActiveGridSkeleton() || param.sheetId !== this._context.unit.getActiveSheet()?.getSheetId()) {
                     return;
                 }
                 const scrollParam = { unitId: param.unitId, sheetId: param.sheetId } as IScrollStateSearchParam;
@@ -272,7 +457,13 @@ export class SheetsScrollRenderController extends Disposable implements IRenderM
         const offsetX = viewportScrollX - startX;
         const offsetY = viewportScrollY - startY;
 
-        function animate(now: number) {
+        const generation = this._scrollGeneration;
+        const worksheet = this._context.unit.getActiveSheet();
+        const animate = (now: number) => {
+            if (this._disposed || generation !== this._scrollGeneration || worksheet !== this._context.unit.getActiveSheet() ||
+                worksheet?.getConfig().type === SheetTypes.CHART) {
+                return;
+            }
             const elapsed = now - startTime;
             const progress = Math.min(elapsed / duration, 1); // 0 → 1
             const ease = 1 - (1 - progress) ** 3; // cubic easing
@@ -290,7 +481,7 @@ export class SheetsScrollRenderController extends Disposable implements IRenderM
             } else {
                 viewportMain.scrollAnimationFrameId = null;
             }
-        }
+        };
 
         viewportMain.scrollAnimationFrameId = requestAnimationFrame(animate);
     }
@@ -323,6 +514,9 @@ export class SheetsScrollRenderController extends Disposable implements IRenderM
     }
 
     scrollToRange(range: IRange, forceTop?: boolean, forceLeft?: boolean): boolean {
+        if (this._getSheetType() === SheetTypes.CHART) {
+            return false;
+        }
         let { endRow, endColumn, startColumn, startRow } = range;
         const bounding = this._getViewportBounding();
         if (range.rangeType === RANGE_TYPE.ROW) {
@@ -353,11 +547,16 @@ export class SheetsScrollRenderController extends Disposable implements IRenderM
      */
     scrollToCell(row: number, column: number, duration?: number): boolean {
         const worksheet = this._context.unit.getActiveSheet();
+        if (worksheet?.getConfig().type === SheetTypes.CHART) {
+            return false;
+        }
         const {
             ySplit: freezeYSplit,
             xSplit: freezeXSplit,
         } = worksheet.getFreeze();
         return this._commandService.syncExecuteCommand(ScrollCommand.id, {
+            unitId: this._context.unitId,
+            sheetId: worksheet.getSheetId(),
             sheetViewStartRow: row - freezeYSplit,
             sheetViewStartColumn: column - freezeXSplit,
             offsetX: 0,
@@ -368,6 +567,9 @@ export class SheetsScrollRenderController extends Disposable implements IRenderM
 
     private _initCommandListener(): void {
         this.disposeWithMe(this._commandService.onCommandExecuted((command) => {
+            if (!this._isFocusedRender()) {
+                return;
+            }
             switch (command.id) {
                 case SetSelectionsOperation.id:
                     {
@@ -402,7 +604,16 @@ export class SheetsScrollRenderController extends Disposable implements IRenderM
     }
 
     private _scrollToSelectionForExpand(param: IExpandSelectionCommandParams) {
-        setTimeout(() => {
+        const generation = this._scrollGeneration;
+        const worksheet = this._context.unit.getActiveSheet();
+        if (worksheet?.getConfig().type === SheetTypes.CHART) {
+            return;
+        }
+        const timer = setTimeout(() => {
+            this._selectionScrollTimers.delete(timer);
+            if (this._disposed || generation !== this._scrollGeneration || worksheet !== this._context.unit.getActiveSheet() || !this._isFocusedRender()) {
+                return;
+            }
             const selection = this._getSelectionsService().getCurrentLastSelection();
             if (selection == null) {
                 return;
@@ -448,15 +659,11 @@ export class SheetsScrollRenderController extends Disposable implements IRenderM
 
             this._scrollToCell(row, column);
         }, 0);
+        this._selectionScrollTimers.add(timer);
     }
 
     private _getFreeze(): Nullable<IFreeze> {
-        const snapshot: IWorksheetData | undefined = this._sheetSkeletonManagerService.getCurrentParam()?.skeleton.getWorksheetConfig();
-        if (snapshot == null) {
-            return;
-        }
-
-        return snapshot.freeze;
+        return this._getActiveGridSkeleton()?.worksheet.getFreeze();
     }
 
     private _getSheetObject() {
@@ -525,7 +732,7 @@ export class SheetsScrollRenderController extends Disposable implements IRenderM
             return;
         }
 
-        const skeleton = this._sheetSkeletonManagerService.getCurrentParam()?.skeleton;
+        const skeleton = this._getActiveGridSkeleton();
         if (skeleton == null) {
             return;
         }
@@ -537,6 +744,9 @@ export class SheetsScrollRenderController extends Disposable implements IRenderM
     // For arrow key to active cell cause scrolling.
     // eslint-disable-next-line max-lines-per-function, complexity
     private _scrollToCell(row: number, column: number, forceTop = false, forceLeft = false) {
+        if (this._getSheetType() === SheetTypes.CHART) {
+            return false;
+        }
         const { rowHeightAccumulation, columnWidthAccumulation } = this._sheetSkeletonManagerService.getCurrentSkeleton() ?? {};
 
         if (rowHeightAccumulation == null || columnWidthAccumulation == null) return false;
@@ -547,7 +757,7 @@ export class SheetsScrollRenderController extends Disposable implements IRenderM
         const viewport = scene.getViewport(SHEET_VIEWPORT_KEY.VIEW_MAIN);
         if (viewport == null) return false;
 
-        const skeleton = this._sheetSkeletonManagerService.getCurrentParam()?.skeleton;
+        const skeleton = this._getActiveGridSkeleton();
         if (skeleton == null) return false;
 
         const worksheet = this._context.unit.getActiveSheet();
@@ -644,6 +854,8 @@ export class SheetsScrollRenderController extends Disposable implements IRenderM
         }
 
         return this._commandService.syncExecuteCommand(ScrollCommand.id, {
+            unitId: this._context.unitId,
+            sheetId: worksheet.getSheetId(),
             // sheetViewStartRow & offsetX should never be undefined, it's rendering, there should always be a value!
 
             // sheetViewStartRow: forceTop ? Math.max(0, row - freezeYSplit) : ((startSheetViewRow ?? 0) - freezeYSplit),

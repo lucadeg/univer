@@ -1,6 +1,6 @@
 {
     "name": "@univerjs/data-validation",
-    "version": "0.23.0",
+    "version": "1.7.0-alpha.2",
     "private": false,
     "description": "Shared data validation models and rule services for Univer.",
     "author": "DreamNum Co., Ltd. <developer@univer.ai>",
@@ -26,7 +26,8 @@
     ],
     "exports": {
         ".": "./src/index.ts",
-        "./*": "./src/*"
+        "./*": "./src/*",
+        "./locale/*": "./src/locale/*.ts"
     },
     "main": "./src/index.ts",
     "types": "./lib/types/index.d.ts",
@@ -45,6 +46,11 @@
                 "require": "./lib/cjs/*",
                 "types": "./lib/types/index.d.ts"
             },
+            "./locale/*": {
+                "import": "./lib/es/locale/*.js",
+                "require": "./lib/cjs/locale/*.js",
+                "types": "./lib/types/locale/*.d.ts"
+            },
             "./lib/*": "./lib/*"
         }
     },
@@ -55,12 +61,12 @@
         "lib"
     ],
     "scripts": {
-        "dev": "vite",
         "test": "vitest run",
         "test:watch": "vitest",
         "coverage": "vitest run --coverage",
+        "typecheck": "tsrs --noEmit",
         "build:bundle": "univer-cli build",
-        "build:types": "tsc -p tsconfig.node.json",
+        "build:types": "tsrs -p tsconfig.node.json",
         "build": "pnpm run build:bundle && pnpm run build:types"
     },
     "peerDependencies": {
@@ -73,8 +79,8 @@
         "@univerjs-infra/shared": "workspace:*",
         "@univerjs/protocol": "workspace:*",
         "@univerjs/sheets": "workspace:*",
-        "rxjs": "^7.8.2",
-        "typescript": "^6.0.3",
-        "vitest": "^4.1.5"
+        "rxjs": "7.8.2",
+        "tsrs": "7.1.0-rc.3",
+        "vitest": "^5.1.2"
     }
 }

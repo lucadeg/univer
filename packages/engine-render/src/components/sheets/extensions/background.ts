@@ -19,7 +19,6 @@ import type { UniverRenderingContext } from '../../../context';
 import type { IDrawInfo } from '../../extension';
 import type { SpreadsheetSkeleton } from '../sheet.render-skeleton';
 import type { Spreadsheet } from '../spreadsheet';
-import { Range } from '@univerjs/core';
 import { fixLineWidthByScale, getColor, inViewRanges } from '../../../basics/tools';
 import { SpreadsheetExtensionRegistry } from '../../extension';
 import { SheetExtension } from './sheet-extension';
@@ -33,6 +32,68 @@ const UNIQUE_KEY = 'DefaultBackgroundExtension';
 const DOC_EXTENSION_Z_INDEX = 21;
 const PRINTING_Z_INDEX = 21;
 
+// ObjectMatrix size counts rows; choose work within each damaged row instead of scanning every cached cell.
+function forEachCachedBackground(
+    matrix: ObjectMatrix<string>,
+    ranges: IRange[],
+    visit: (row: number, col: number, value: string) => void
+): void {
+    let cachedRows: number[] | undefined;
+    for (const range of ranges) {
+        const visitRow = (row: number) => {
+            const values = matrix.getRow(row);
+            if (!values) {
+                return;
+            }
+            const visitColumn = (col: number) => {
+                const value = values[col];
+                if (value) {
+                    visit(row, col, value);
+                }
+            };
+            const width = range.endColumn - range.startColumn + 1;
+            if (width <= 32) {
+                for (let col = range.startColumn; col <= range.endColumn; col++) {
+                    visitColumn(col);
+                }
+            } else {
+                const columns = Object.keys(values);
+                if (width < columns.length) {
+                    for (let col = range.startColumn; col <= range.endColumn; col++) {
+                        visitColumn(col);
+                    }
+                } else {
+                    for (const column of columns) {
+                        const col = Number(column);
+                        if (col >= range.startColumn && col <= range.endColumn) {
+                            visitColumn(col);
+                        }
+                    }
+                }
+            }
+        };
+        const height = range.endRow - range.startRow + 1;
+        if (height <= 32) {
+            for (let row = range.startRow; row <= range.endRow; row++) {
+                visitRow(row);
+            }
+        } else {
+            cachedRows ??= Object.keys(matrix.getMatrix()).map(Number);
+            if (height < cachedRows.length) {
+                for (let row = range.startRow; row <= range.endRow; row++) {
+                    visitRow(row);
+                }
+            } else {
+                for (const row of cachedRows) {
+                    if (row >= range.startRow && row <= range.endRow) {
+                        visitRow(row);
+                    }
+                }
+            }
+        }
+    }
+}
+
 interface IRenderBGContext {
     ctx: UniverRenderingContext;
     spreadsheetSkeleton: SpreadsheetSkeleton;
@@ -44,9 +105,12 @@ interface IRenderBGContext {
     viewRanges: IRange[];
     diffRanges: IRange[];
     cellInfo: ICellWithCoord;
+    skipRenderRangeCheck?: boolean;
 }
 
 export class Background extends SheetExtension {
+    override readonly viewportCacheReusable = this.constructor === Background;
+
     override uKey = UNIQUE_KEY;
 
     override Z_INDEX = DOC_EXTENSION_Z_INDEX;
@@ -63,7 +127,7 @@ export class Background extends SheetExtension {
         _parentScale: IScale,
         spreadsheetSkeleton: SpreadsheetSkeleton,
         diffRanges: IRange[],
-        { viewRanges, checkOutOfViewBound }: IDrawInfo
+        { viewRanges, checkOutOfViewBound, hasMergeData = true }: IDrawInfo
     ) {
         const { stylesCache, worksheet, rowHeightAccumulation, columnTotalWidth, columnWidthAccumulation, rowTotalHeight } = spreadsheetSkeleton;
         const { background: bgMatrixCacheByColor, backgroundPositions } = stylesCache;
@@ -90,22 +154,27 @@ export class Background extends SheetExtension {
         } as IRenderBGContext;
 
         const mergeRanges: IRange[] = [];
-        // Currently, viewRanges has only one range.
-        viewRanges.forEach((range) => {
-            // For merge cell.
-            // The background extension is not as strict as the font extension; the font extension must never be redrawn. Therefore, it is not necessary to be that complex.
-            const intersectMergeRangesInViewRanges = spreadsheetSkeleton.worksheet.getMergedCellRange(range.startRow, range.startColumn, range.endRow, range.endColumn);
-            mergeRanges.push(...intersectMergeRangesInViewRanges);
-        });
+        if (hasMergeData) {
+            // Currently, viewRanges has only one range.
+            viewRanges.forEach((range) => {
+                // For merge cell.
+                // The background extension is not as strict as the font extension; the font extension must never be redrawn. Therefore, it is not necessary to be that complex.
+                const intersectMergeRangesInViewRanges = spreadsheetSkeleton.worksheet.getMergedCellRange(range.startRow, range.startColumn, range.endRow, range.endColumn);
+                mergeRanges.push(...intersectMergeRangesInViewRanges);
+            });
+        }
 
         const renderBGCore = (rgb: string) => {
             const bgColorMatrix = bgMatrixCacheByColor[rgb];
+            const renderRanges = diffRanges && diffRanges.length > 0 ? diffRanges : viewRanges;
             const rangeForEachFn = (row: number, col: number, bgConfigParam?: string) => {
-                const index = spreadsheetSkeleton.worksheet.getSpanModel().getMergeDataIndex(row, col);
-                if (index !== -1) {
-                    return;
+                if (hasMergeData) {
+                    const index = spreadsheetSkeleton.worksheet.getSpanModel().getMergeDataIndex(row, col);
+                    if (index !== -1) {
+                        return;
+                    }
                 }
-                const cellInfo = spreadsheetSkeleton.getCellByIndexWithNoHeader(row, col);
+                const cellInfo = backgroundPositions?.getValue(row, col) ?? spreadsheetSkeleton.getCellWithCoordByIndex(row, col, false);
                 if (!cellInfo) return;
                 const bgConfig = bgConfigParam || bgColorMatrix.getValue(row, col);
                 if (bgConfig) {
@@ -119,20 +188,9 @@ export class Background extends SheetExtension {
             renderBGContext.backgroundPaths = backgroundPaths;
             ctx.beginPath();
 
-            const matrixSize = bgColorMatrix.getSizeOf();
-            const cellCountInRanges = viewRanges.reduce((sum, range) => {
-                return sum + (range.endRow - range.startRow) * (range.endColumn - range.startColumn);
-            }, 0);
-            // if number of cells in range is over than bg config in matrix, renderBackground by matrix.
-            // otherwise, renderBackground by cells in viewRange.
-            if (cellCountInRanges < matrixSize) {
-                // Currently, viewRanges has only one range.
-                viewRanges.forEach((range) => {
-                    Range.foreach(range, rangeForEachFn);
-                });
-            } else {
-                bgColorMatrix.forValue(rangeForEachFn);
-            }
+            renderBGContext.skipRenderRangeCheck = true;
+            forEachCachedBackground(bgColorMatrix, renderRanges, rangeForEachFn);
+            renderBGContext.skipRenderRangeCheck = false;
             ctx.fill(backgroundPaths);
             ctx.closePath();
         };
@@ -162,13 +220,15 @@ export class Background extends SheetExtension {
         for (let index = 0; index < rgbList.length; index++) {
             const rgb = rgbList[index];
             renderBGCore(rgb);
-            renderBGForMergedCells(rgb);
+            if (hasMergeData) {
+                renderBGForMergedCells(rgb);
+            }
         }
         ctx.restore();
     }
 
     renderBGByCell(bgContext: IRenderBGContext, row: number, col: number) {
-        const { spreadsheetSkeleton, backgroundPaths, scaleX, scaleY, viewRanges, diffRanges, cellInfo } = bgContext;
+        const { spreadsheetSkeleton, backgroundPaths, scaleX, scaleY, viewRanges, diffRanges, cellInfo, skipRenderRangeCheck } = bgContext;
 
         let { startY, endY, startX, endX } = cellInfo;
         const { isMerged, isMergedMainCell, mergeInfo } = cellInfo;
@@ -183,13 +243,13 @@ export class Background extends SheetExtension {
         endX = mergeInfo.endX;
 
         // If curr cell is not in the viewrange (viewport + merged cells), exit early.
-        if ((!isMerged && !isMergedMainCell) && !inViewRanges(renderRange!, row, col)) {
+        if (!skipRenderRangeCheck && (!isMerged && !isMergedMainCell) && !inViewRanges(renderRange!, row, col)) {
             return true;
         }
 
         if (!isMerged && !isMergedMainCell) {
             // getRowVisible can take a lot of time, sometimes over 20+ms, this return condition should put in the last.
-            const visibleRow = spreadsheetSkeleton.worksheet.getRowVisible(row);
+            const visibleRow = spreadsheetSkeleton.getRowVisible(row);
             if (!visibleRow) return true;
 
             const visibleCol = spreadsheetSkeleton.worksheet.getColVisible(col);
@@ -198,7 +258,7 @@ export class Background extends SheetExtension {
             let isAllRowHidden = true;
 
             for (let r = mergeInfo.startRow; r <= mergeInfo.endRow; r++) {
-                const visibleRow = spreadsheetSkeleton.worksheet.getRowVisible(r);
+                const visibleRow = spreadsheetSkeleton.getRowVisible(r);
                 if (visibleRow) {
                     isAllRowHidden = false;
                     break;

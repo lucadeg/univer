@@ -14,40 +14,10 @@
  * limitations under the License.
  */
 
-import type { ICellData, Nullable, Styles } from '@univerjs/core';
-import { getNumfmtParseValueFilter, LocaleType, numfmt } from '@univerjs/core';
+import type { DateSystem, ICellData, Nullable, Styles } from '@univerjs/core';
+import { getCurrencySymbolByLocale, getNumfmtParseValueFilter, numfmt } from '@univerjs/core';
 import { FormulaAstLRU } from '../../basics/cache-lru';
 import { operatorToken } from '../../basics/token';
-
-const currencySymbols = [
-    '$',
-    '£',
-    '¥',
-    '¤',
-    '֏',
-    '؋',
-    '৳',
-    '฿',
-    '៛',
-    '₡',
-    '₦',
-    '₩',
-    '₪',
-    '₫',
-    '€',
-    '₭',
-    '₮',
-    '₱',
-    '₲',
-    '₴',
-    '₸',
-    '₹',
-    '₺',
-    '₼',
-    '₽',
-    '₾',
-    '₿',
-];
 
 type FormatType =
     | 'currency'
@@ -158,7 +128,7 @@ export function handleNumfmtInCell(oldCell: Nullable<ICellData>, cell: Nullable<
  *
  * @param oldPattern
  * @param pattern
- * @returns
+ * @returns The parsed number and format pattern when the input is recognized.
  */
 export function compareNumfmtPriority(oldPattern: string, pattern: string) {
     const oldPatternType = getNumberFormatType(oldPattern);
@@ -220,17 +190,13 @@ export function clearNumberFormatTypeCache() {
  * @returns
  */
 function getNumberFormatTypeRaw(pattern: string): NumberFormatType {
-    if (isAccounting(pattern)) {
+    const type = numfmt.getFormatInfo(pattern).type as FormatType || 'unknown';
+    if (type === 'currency' && pattern.startsWith('_(')) {
         return NumberFormatType.Accounting;
     }
 
-    const type = numfmt.getFormatInfo(pattern).type as FormatType || 'unknown';
     return NumberFormatTypeMap[type];
 }
-
-function isAccounting(pattern: string) {
-    return !!currencySymbols.find((code) => pattern.includes(code)) && pattern.startsWith('_(');
-};
 
 /**
  * The number format of the formula inherits the number format of the referenced cell, usually taking the format of the cell at the front position, but some formats have higher priority, there are some special cases.
@@ -281,27 +247,7 @@ export function comparePatternPriority(previousPattern: string, nextPattern: str
     return previousPattern || nextPattern;
 }
 
-/**
- * Get the currency symbol based on the locale
- */
-const localeCurrencySymbolMap = new Map<LocaleType, string>([
-    [LocaleType.EN_US, '$'],
-    [LocaleType.RU_RU, '₽'],
-    [LocaleType.VI_VN, '₫'],
-    [LocaleType.ZH_CN, '¥'],
-    [LocaleType.ZH_TW, 'NT$'],
-    [LocaleType.FR_FR, '€'],
-    [LocaleType.FA_IR, '﷼'],
-    [LocaleType.KO_KR, '₩'],
-    [LocaleType.ES_ES, '€'],
-    [LocaleType.CA_ES, '€'],
-]);
-
-function getCurrencySymbol(locale: LocaleType): string {
-    return localeCurrencySymbolMap.get(locale) || '$';
-}
-
-export function getCurrencyFormat(locale: LocaleType, numberDigits: number = 2): string {
+export function getCurrencyFormat(locale: string, numberDigits: number = 2): string {
     let _numberDigits = numberDigits;
 
     if (numberDigits > 127) {
@@ -314,11 +260,8 @@ export function getCurrencyFormat(locale: LocaleType, numberDigits: number = 2):
         decimal = `.${'0'.repeat(_numberDigits)}`;
     }
 
-    return `"${getCurrencySymbol(locale)}"#,##0${decimal}_);[Red]("${getCurrencySymbol(locale)}"#,##0${decimal})`;
-}
-
-export function applyCurrencyFormat(locale: LocaleType, number: number, numberDigits: number = 2): string {
-    return numfmt.format(getCurrencyFormat(locale, numberDigits), number);
+    const symbol = getCurrencySymbolByLocale(locale);
+    return `"${symbol}"#,##0${decimal}_);[Red]("${symbol}"#,##0${decimal})`;
 }
 
 /**
@@ -327,7 +270,8 @@ export function applyCurrencyFormat(locale: LocaleType, number: number, numberDi
  * "2012-12-12"
  * "16:48:00"
  *
- * @param locale
+ * @param input Raw formula value to inspect.
+ * @param options Workbook-dependent parsing options.
  * @returns
  */
 const stringToNumberPatternCache = new FormulaAstLRU<{
@@ -335,14 +279,18 @@ const stringToNumberPatternCache = new FormulaAstLRU<{
     pattern: string;
 }>(100000);
 
-export function stringIsNumberPattern(input: string) {
+export function stringIsNumberPattern(
+    input: string,
+    options?: { dateSystem?: DateSystem }
+) {
     let _input = input;
 
     if (_input.startsWith('"') && _input.endsWith('"')) {
         _input = _input.slice(1, -1);
     }
 
-    const cacheValue = stringToNumberPatternCache.get(_input);
+    const cacheKey = `${options?.dateSystem ?? ''}\u0000${_input}`;
+    const cacheValue = stringToNumberPatternCache.get(cacheKey);
 
     if (cacheValue) {
         return {
@@ -352,10 +300,10 @@ export function stringIsNumberPattern(input: string) {
         };
     }
 
-    const parseData = getNumfmtParseValueFilter(_input);
+    const parseData = getNumfmtParseValueFilter(_input, options);
 
     if (parseData && parseData.z) {
-        return setNumberPatternCache(_input, parseData.v as number, parseData.z as string);
+        return setNumberPatternCache(cacheKey, parseData.v as number, parseData.z as string);
     }
 
     return {

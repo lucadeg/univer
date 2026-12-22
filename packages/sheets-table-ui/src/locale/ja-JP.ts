@@ -17,11 +17,25 @@
 import type enUS from './en-US';
 
 const locale: typeof enUS = {
-    'sheets-table': {
+    'sheets-table-ui': {
+        defaultStyleNumber: '標準スタイル {0}',
+        customStyleNumber: 'カスタムスタイル {0}',
+        removeCustomStyle: 'カスタムスタイル {0} を削除',
+        calculatedColumn: '集計列',
+        columnFormula: '数式',
+        columnFormulaHint: '適用すると列のデータセル {0} 個を置換します。見出しと集計行は除きます。自動入力の停止は既存セルを保持します。元に戻せます。',
+        applyColumnFormula: '列全体に適用',
+        stopColumnFormula: '自動入力を停止',
+        columnFormulaApplied: '列設定を適用しました',
+        settings: 'テーブル設定',
+        showFilterButtons: 'フィルターボタンを表示',
+        columnFilterButtons: '列のフィルターボタン',
+        filterButtonsHint: 'ボタンを非表示にしても既存のフィルター条件は保持されます。',
+        settingsError: '保存できませんでした。テーブルが変更された可能性があります。設定を開き直してください。',
         title: '表',
         selectRange: '表の範囲を選択',
         rename: '表の名前を変更',
-        renamePlaceholder: 'Enter table name',
+        renamePlaceholder: 'テーブル名を入力',
         updateRange: '表の範囲を更新',
         tableRangeWithMergeError: '表の範囲は結合セルと重複できません',
         tableRangeWithOtherTableError: '表の範囲は他の表と重複できません',
@@ -39,13 +53,16 @@ const locale: typeof enUS = {
         footer: 'フッター',
         firstLine: '先頭行',
         secondLine: '2行目',
-        columnPrefix: '列',
-        tablePrefix: '表',
         tableNameError: '表の名前は空白を含めることはできず、数字で始めることはできず、既存の表名と重複できません',
         columnMenu: {
-            'insert-left': 'Insert 1 table column left',
-            'insert-right': 'Insert 1 table column right',
-            delete: 'Delete table column',
+            'insert-left': '左に 1 列挿入',
+            'insert-right': '右に 1 列挿入',
+            delete: '列を削除',
+        },
+
+        sort: {
+            'sort-asc': '昇順',
+            'sort-desc': '降順',
         },
 
         insert: {
@@ -137,12 +154,20 @@ const locale: typeof enUS = {
             },
         },
         filter: {
+            title: 'フィルタ',
             'by-values': '値でフィルタ',
+            'by-colors': '色でフィルタ',
             'by-conditions': '条件でフィルタ',
+            back: '戻る',
+            resize: 'サイズ変更',
+            'filter-by-cell-fill-color': 'セルの塗りつぶし色',
+            'filter-by-cell-text-color': 'セルの文字色',
+            'filter-by-color-none': 'この列には 1 色のみ含まれています',
             'clear-filter': 'フィルタをクリア',
             cancel: 'キャンセル',
             confirm: '確認',
             'search-placeholder': '検索語はスペースで区切る',
+            'input-values-placeholder': '値を入力',
             'select-all': 'すべて選択',
         },
     },

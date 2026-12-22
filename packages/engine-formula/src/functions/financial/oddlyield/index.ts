@@ -14,19 +14,23 @@
  * limitations under the License.
  */
 
+import { DateSystem, excelDateSerial, excelSerialToDate } from '@univerjs/core';
 import type { BaseValueObject } from '../../../engine/value-object/base-value-object';
-import { excelDateSerial, excelSerialToDate, getDateSerialNumberByObject, getTwoDateDaysByBasis } from '../../../basics/date';
+import { getTwoDateDaysByBasis } from '../../../basics/date';
 import { ErrorType } from '../../../basics/error-type';
 import { calculateCoupdays, validCouppcdIsGte0ByTwoDate } from '../../../basics/financial';
+import { getExcelOddLastCouponPeriods, getExcelOddLastDateSerial } from '../../../basics/financial-odd-last';
 import { checkVariantsErrorIsNullorArrayOrBoolean } from '../../../engine/utils/check-variant-error';
 import { ErrorValueObject } from '../../../engine/value-object/base-value-object';
 import { NumberValueObject } from '../../../engine/value-object/primitive-object';
 import { BaseFunction } from '../../base-function';
+import { numericArrayFunction } from '../../numeric-array';
+import { FUNCTION_NAMES_FINANCIAL } from '../function-names';
 
-export class Oddlyield extends BaseFunction {
-    override minParams = 8;
+class OddlyieldScalar extends BaseFunction {
+    override minParams = 7;
 
-    override maxParams = 9;
+    override maxParams = 8;
 
     override calculate(
         settlement: BaseValueObject,
@@ -52,19 +56,19 @@ export class Oddlyield extends BaseFunction {
 
         const [settlementObject, maturityObject, lastInterestObject, rateObject, prObject, redemptionObject, frequencyObject, basisObject] = variants as BaseValueObject[];
 
-        const settlementSerialNumber = getDateSerialNumberByObject(settlementObject);
+        const settlementSerialNumber = this._getDateSerial(settlementObject);
 
         if (typeof settlementSerialNumber !== 'number') {
             return settlementSerialNumber;
         }
 
-        const maturitySerialNumber = getDateSerialNumberByObject(maturityObject);
+        const maturitySerialNumber = this._getDateSerial(maturityObject);
 
         if (typeof maturitySerialNumber !== 'number') {
             return maturitySerialNumber;
         }
 
-        const lastInterestSerialNumber = getDateSerialNumberByObject(lastInterestObject);
+        const lastInterestSerialNumber = this._getDateSerial(lastInterestObject);
 
         if (typeof lastInterestSerialNumber !== 'number') {
             return lastInterestSerialNumber;
@@ -86,47 +90,55 @@ export class Oddlyield extends BaseFunction {
             redemptionValue <= 0 ||
             ![1, 2, 4].includes(frequencyValue) ||
             basisValue < 0 ||
-            basisValue > 4 ||
-            !this._validDate(maturitySerialNumber, settlementSerialNumber, lastInterestSerialNumber, frequencyValue)
+            basisValue > 4
         ) {
             return ErrorValueObject.create(ErrorType.NUM);
         }
 
-        const result = this._getResult(settlementSerialNumber, maturitySerialNumber, lastInterestSerialNumber, rateValue, prValue, redemptionValue, frequencyValue, basisValue);
+        return this._getResult(settlementSerialNumber, maturitySerialNumber, lastInterestSerialNumber, rateValue, prValue, redemptionValue, frequencyValue, basisValue);
+    }
 
-        return NumberValueObject.create(result);
+    protected _getDateSerial(value: BaseValueObject): number | ErrorValueObject {
+        return getExcelOddLastDateSerial(value, this.getDateSystem());
     }
 
     private _validDate(maturitySerialNumber: number, settlementSerialNumber: number, lastInterestSerialNumber: number, frequencyValue: number): boolean {
+        // These financial functions reject the fictitious 1900-02-29 settlement date even though
+        // the serial is preserved by the general date functions for Excel compatibility.
         return Math.floor(maturitySerialNumber) > Math.floor(settlementSerialNumber)
             && Math.floor(settlementSerialNumber) > Math.floor(lastInterestSerialNumber)
-            && validCouppcdIsGte0ByTwoDate(lastInterestSerialNumber, maturitySerialNumber, frequencyValue);
+            && !(this.getDateSystem() === DateSystem.Date1900 && Math.floor(settlementSerialNumber) === 60)
+            && !(this.getDateSystem() === DateSystem.Date1900 && lastInterestSerialNumber <= 0)
+            && validCouppcdIsGte0ByTwoDate(lastInterestSerialNumber, maturitySerialNumber, frequencyValue, this.getDateSystem());
     }
 
-    private _getResult(
-        settlementSerialNumber: number,
-        maturitySerialNumber: number,
-        lastInterestSerialNumber: number,
+    protected _getResult(
+        settlement: number,
+        maturity: number,
+        lastInterest: number,
         rate: number,
         pr: number,
         redemption: number,
         frequency: number,
         basis: number
-    ): number {
-        const coupDateSerialNumber = this._getCoupDate(maturitySerialNumber, lastInterestSerialNumber, frequency);
-
-        const fAi = this._getFrac(lastInterestSerialNumber, settlementSerialNumber, coupDateSerialNumber, frequency, basis);
-        const fDCi = this._getFrac(lastInterestSerialNumber, maturitySerialNumber, coupDateSerialNumber, frequency, basis);
-        const fDSCi = this._getFrac(settlementSerialNumber, maturitySerialNumber, coupDateSerialNumber, frequency, basis);
-
-        const result = (frequency * (redemption - pr) + 100 * rate * (fDCi - fAi)) / (fDSCi * pr + 100 * rate * fAi * fDSCi / frequency);
-
-        return result;
+    ): BaseValueObject {
+        const periods = getExcelOddLastCouponPeriods(settlement, maturity, lastInterest, frequency, basis, this.getDateSystem());
+        if (periods === null) {
+            return ErrorValueObject.create(ErrorType.NUM);
+        }
+        if (periods.remaining === 0) {
+            return NumberValueObject.create(0);
+        }
+        const coupon = 100 * rate / frequency;
+        const outstanding = redemption + coupon * periods.total;
+        const dirtyPrice = pr + coupon * periods.accrued;
+        const yld = (outstanding / dirtyPrice - 1) * frequency / periods.remaining;
+        return Number.isFinite(yld) ? NumberValueObject.create(yld) : ErrorValueObject.create(ErrorType.NUM);
     }
 
     private _getCoupDate(maturitySerialNumber: number, lastInterestSerialNumber: number, frequency: number): number {
-        const maturityDate = excelSerialToDate(maturitySerialNumber);
-        const coupDate = excelSerialToDate(lastInterestSerialNumber);
+        const maturityDate = excelSerialToDate(maturitySerialNumber, this.getDateSystem());
+        const coupDate = excelSerialToDate(lastInterestSerialNumber, this.getDateSystem());
 
         coupDate.setUTCFullYear(maturityDate.getUTCFullYear());
 
@@ -139,13 +151,13 @@ export class Oddlyield extends BaseFunction {
             coupDate.setUTCMonth(coupDate.getUTCMonth() + 12 / frequency);
         }
 
-        return excelDateSerial(coupDate);
+        return excelDateSerial(coupDate, this.getDateSystem());
     }
 
     private _getFrac(startDateSerialNumber: number, endDateSerialNumber: number, coupDateSerialNumber: number, frequency: number, basis: number): number {
-        const startDate = excelSerialToDate(startDateSerialNumber);
-        const endDate = excelSerialToDate(endDateSerialNumber);
-        const coupDate = excelSerialToDate(coupDateSerialNumber);
+        const startDate = excelSerialToDate(startDateSerialNumber, this.getDateSystem());
+        const endDate = excelSerialToDate(endDateSerialNumber, this.getDateSystem());
+        const coupDate = excelSerialToDate(coupDateSerialNumber, this.getDateSystem());
 
         coupDate.setUTCFullYear(startDate.getUTCFullYear());
 
@@ -158,25 +170,25 @@ export class Oddlyield extends BaseFunction {
             coupDate.setUTCMonth(coupDate.getUTCMonth() - 12 / frequency);
         }
 
-        let earlyCouponSerialNumber = excelDateSerial(coupDate);
+        let earlyCouponSerialNumber = excelDateSerial(coupDate, this.getDateSystem());
 
         coupDate.setUTCMonth(coupDate.getUTCMonth() + 12 / frequency);
 
-        let lateCouponSerialNumber = excelDateSerial(coupDate);
+        let lateCouponSerialNumber = excelDateSerial(coupDate, this.getDateSystem());
 
         if (lateCouponSerialNumber >= endDateSerialNumber) {
-            const { days } = getTwoDateDaysByBasis(startDateSerialNumber, endDateSerialNumber, basis);
-            const coupdays = calculateCoupdays(earlyCouponSerialNumber, lateCouponSerialNumber, frequency, basis);
+            const { days } = getTwoDateDaysByBasis(startDateSerialNumber, endDateSerialNumber, basis, this.getDateSystem());
+            const coupdays = calculateCoupdays(earlyCouponSerialNumber, lateCouponSerialNumber, frequency, basis, this.getDateSystem());
 
             return days / coupdays;
         }
 
-        const { days: daysF } = getTwoDateDaysByBasis(startDateSerialNumber, lateCouponSerialNumber, basis);
-        const coupdaysF = calculateCoupdays(earlyCouponSerialNumber, lateCouponSerialNumber, frequency, basis);
+        const { days: daysF } = getTwoDateDaysByBasis(startDateSerialNumber, lateCouponSerialNumber, basis, this.getDateSystem());
+        const coupdaysF = calculateCoupdays(earlyCouponSerialNumber, lateCouponSerialNumber, frequency, basis, this.getDateSystem());
         let result = daysF / coupdaysF;
 
-        const earlyCoupon = excelSerialToDate(lateCouponSerialNumber);
-        const lateCoupon = excelSerialToDate(lateCouponSerialNumber);
+        const earlyCoupon = excelSerialToDate(lateCouponSerialNumber, this.getDateSystem());
+        const lateCoupon = excelSerialToDate(lateCouponSerialNumber, this.getDateSystem());
         lateCoupon.setUTCMonth(lateCoupon.getUTCMonth() + 12 / frequency);
 
         // eslint-disable-next-line
@@ -186,14 +198,16 @@ export class Oddlyield extends BaseFunction {
             result += 1;
         }
 
-        earlyCouponSerialNumber = excelDateSerial(earlyCoupon);
-        lateCouponSerialNumber = excelDateSerial(lateCoupon);
+        earlyCouponSerialNumber = excelDateSerial(earlyCoupon, this.getDateSystem());
+        lateCouponSerialNumber = excelDateSerial(lateCoupon, this.getDateSystem());
 
-        const { days: daysL } = getTwoDateDaysByBasis(earlyCouponSerialNumber, endDateSerialNumber, basis);
-        const coupdaysL = calculateCoupdays(earlyCouponSerialNumber, lateCouponSerialNumber, frequency, basis);
+        const { days: daysL } = getTwoDateDaysByBasis(earlyCouponSerialNumber, endDateSerialNumber, basis, this.getDateSystem());
+        const coupdaysL = calculateCoupdays(earlyCouponSerialNumber, lateCouponSerialNumber, frequency, basis, this.getDateSystem());
 
         result += daysL / coupdaysL;
 
         return result;
     }
 }
+
+export class ExcelOddlyield extends numericArrayFunction(OddlyieldScalar, FUNCTION_NAMES_FINANCIAL.ODDLYIELD) {}

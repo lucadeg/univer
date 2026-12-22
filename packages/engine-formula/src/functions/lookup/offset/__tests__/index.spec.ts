@@ -15,22 +15,19 @@
  */
 
 import type { Injector, IWorkbookData } from '@univerjs/core';
+import { CellValueType, LocaleType } from '@univerjs/core';
+import { beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 import type { LexerNode } from '../../../../engine/analysis/lexer-node';
 import type { BaseAstNode } from '../../../../engine/ast-node/base-ast-node';
-import { CellValueType, LocaleType } from '@univerjs/core';
-import { beforeEach, describe, expect, it } from 'vitest';
 import { ErrorType } from '../../../../basics/error-type';
 import { Lexer } from '../../../../engine/analysis/lexer';
 import { AstTreeBuilder } from '../../../../engine/analysis/parser';
 import { Interpreter } from '../../../../engine/interpreter/interpreter';
 import { generateExecuteAstNodeData } from '../../../../engine/utils/ast-node-tool';
+import { createIndexedFormulaTestBed } from '../../../../services/__tests__/create-indexed-formula-test-bed';
 import { IFormulaCurrentConfigService } from '../../../../services/current-data.service';
-import { IFunctionService } from '../../../../services/function.service';
 import { IFormulaRuntimeService } from '../../../../services/runtime.service';
-import { createFunctionTestBed } from '../../../__tests__/create-function-test-bed';
 import { getObjectValue } from '../../../util';
-import { FUNCTION_NAMES_LOOKUP } from '../../function-names';
-import { Offset } from '../index';
 
 const getTestWorkbookData = (): IWorkbookData => {
     return {
@@ -142,15 +139,14 @@ describe('Test offset', () => {
     let calculate: (formula: string) => (string | number | boolean | null)[][] | string | number | boolean;
 
     beforeEach(() => {
-        const testBed = createFunctionTestBed(getTestWorkbookData());
+        const testBed = createIndexedFormulaTestBed(getTestWorkbookData());
+        onTestFinished(() => testBed.univer.dispose());
 
         get = testBed.get;
 
         lexer = get(Lexer);
         astTreeBuilder = get(AstTreeBuilder);
         interpreter = get(Interpreter);
-
-        const functionService = get(IFunctionService);
 
         const formulaCurrentConfigService = get(IFormulaCurrentConfigService);
 
@@ -181,10 +177,6 @@ describe('Test offset', () => {
             sheetItem.columnCount,
             testBed.sheetId,
             testBed.unitId
-        );
-
-        functionService.registerExecutors(
-            new Offset(FUNCTION_NAMES_LOOKUP.OFFSET)
         );
 
         calculate = (formula: string) => {
@@ -244,13 +236,13 @@ describe('Test offset', () => {
         it('Rows is array value object, positive and negative numbers', async () => {
             const result = await calculate('=OFFSET(A1,B1:C1,1)');
 
-            expect(result).toStrictEqual([[0, ErrorType.REF]]);
+            expect(result).toStrictEqual([[' ', ErrorType.REF]]);
         });
 
         it('Rows is array value object, Columns is array value object', async () => {
             const result = await calculate('=OFFSET(A1,A1:B1,A1:A2,1,1)');
 
-            expect(result).toStrictEqual([[0, 0], [0, 0]]);
+            expect(result).toStrictEqual([[4, ' '], ['R2C2', true]]);
         });
 
         it('Rows is array value object, Columns is array value object, ref error', async () => {

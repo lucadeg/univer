@@ -17,8 +17,54 @@
 import type { IDataValidationRule, IDataValidationRuleOptions } from '@univerjs/core';
 import type { FRange } from '@univerjs/sheets/facade';
 import { DataValidationErrorStyle, DataValidationOperator, DataValidationType, generateRandomId } from '@univerjs/core';
-import { serializeRangeToRefString } from '@univerjs/engine-formula';
+import {
+    deserializeRangeWithSheet,
+    isReferenceString,
+    needsQuoting,
+    serializeRange,
+    serializeRangeWithSheet,
+    serializeRangeWithSpreadsheet,
+} from '@univerjs/engine-formula';
+import { serializeListOptions } from '@univerjs/sheets';
 import { FDataValidation } from './f-data-validation';
+
+// Detached rules have no worksheet. Keep their source outside the snapshot.
+const listSourceUnits = new WeakMap<IDataValidationRule, string>();
+
+export function copyValidationRule(rule: IDataValidationRule, sourceUnitId = listSourceUnits.get(rule)): IDataValidationRule {
+    const copy = { ...rule };
+    if (sourceUnitId) {
+        listSourceUnits.set(copy, sourceUnitId);
+    }
+    return copy;
+}
+
+export function getValidationFormulaForWorkbook(validation: FDataValidation, unitId: string): string | undefined {
+    const { rule } = validation;
+    const { type, formula1 } = rule;
+    if ((type !== DataValidationType.LIST && type !== DataValidationType.LIST_MULTIPLE) || !formula1?.startsWith('=')) {
+        return formula1;
+    }
+
+    const sourceUnitId = validation.getUnitId() ?? listSourceUnits.get(rule);
+    const reference = formula1.slice(1);
+    if (!sourceUnitId || sourceUnitId === unitId || !isReferenceString(reference)) {
+        return formula1;
+    }
+
+    const source = deserializeRangeWithSheet(reference);
+    if (source.unitId || !source.sheetName) {
+        return formula1;
+    }
+
+    // Excel can quote even a simple sheet name. Check the address separately
+    // so a spill reference or expression is never rebuilt as a plain range.
+    const address = reference.slice(reference.lastIndexOf('!') + 1);
+    if ((!reference.startsWith("'") && needsQuoting(source.sheetName)) || address.toUpperCase() !== serializeRange(source.range)) {
+        return formula1;
+    }
+    return `=${serializeRangeWithSpreadsheet(sourceUnitId, source.sheetName, source.range)}`;
+}
 
 /**
  * Builder for data validation rules. use {@link FUniver} `univerAPI.newDataValidation()` to create a new builder.
@@ -26,7 +72,8 @@ import { FDataValidation } from './f-data-validation';
  * ```typescript
  * // Set the data validation for cell A1 to require a value from B1:B10
  * const fWorkbook = univerAPI.getActiveWorkbook();
- * const fWorksheet = fWorkbook.getActiveSheet();
+ * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+ * if (!fWorksheet) return;
  * const fRange = fWorksheet.getRange('B1:B2');
  * fRange.setValues([
  *   ['Yes'],
@@ -63,7 +110,8 @@ export class FDataValidationBuilder {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Create a new data validation rule that requires a number between 1 and 10 for the range A1:B10
      * const fRange = fWorksheet.getRange('A1:B10');
@@ -88,7 +136,8 @@ export class FDataValidationBuilder {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Create a new data validation rule that requires a number between 1 and 10 for the range A1:B10
      * const fRange = fWorksheet.getRange('A1:B10');
@@ -108,10 +157,9 @@ export class FDataValidationBuilder {
      * ```
      */
     copy(): FDataValidationBuilder {
-        return new FDataValidationBuilder({
-            ...this._rule,
-            uid: generateRandomId(),
-        });
+        const rule = copyValidationRule(this._rule);
+        rule.uid = generateRandomId();
+        return new FDataValidationBuilder(rule);
     }
 
     /**
@@ -124,7 +172,7 @@ export class FDataValidationBuilder {
      * ```
      */
     getAllowInvalid(): boolean {
-        return this._rule.errorStyle !== DataValidationErrorStyle.STOP;
+        return this._rule.showErrorMessage === false || this._rule.errorStyle !== DataValidationErrorStyle.STOP;
     }
 
     /**
@@ -187,7 +235,8 @@ export class FDataValidationBuilder {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Set the data validation for cell A1:A10 to require a checkbox with default 1 and 0 values
      * const fRange = fWorksheet.getRange('A1:A10');
@@ -206,6 +255,7 @@ export class FDataValidationBuilder {
      */
     requireCheckbox(checkedValue?: string, uncheckedValue?: string): FDataValidationBuilder {
         this._rule.type = DataValidationType.CHECKBOX;
+        this._rule.operator = undefined;
         this._rule.formula1 = checkedValue;
         this._rule.formula2 = uncheckedValue;
 
@@ -219,7 +269,8 @@ export class FDataValidationBuilder {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Set some date values in the range A1:B2
      * const fRange = fWorksheet.getRange('A1:B2');
@@ -254,7 +305,8 @@ export class FDataValidationBuilder {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Set some date values in the range A1:B2
      * const fRange = fWorksheet.getRange('A1:B2');
@@ -291,7 +343,8 @@ export class FDataValidationBuilder {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Set some date values in the range A1:B2
      * const fRange = fWorksheet.getRange('A1:B2');
@@ -327,7 +380,8 @@ export class FDataValidationBuilder {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Set some date values in the range A1:B2
      * const fRange = fWorksheet.getRange('A1:B2');
@@ -368,7 +422,8 @@ export class FDataValidationBuilder {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Set some date values in the range A1:B2
      * const fRange = fWorksheet.getRange('A1:B2');
@@ -404,7 +459,8 @@ export class FDataValidationBuilder {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Set some date values in the range A1:B2
      * const fRange = fWorksheet.getRange('A1:B2');
@@ -440,7 +496,8 @@ export class FDataValidationBuilder {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Set some date values in the range A1:B2
      * const fRange = fWorksheet.getRange('A1:B2');
@@ -476,7 +533,8 @@ export class FDataValidationBuilder {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Set some values in the range A1:B2 and C1:D2
      * const cell = fWorksheet.getRange('A1:B2');
@@ -507,6 +565,7 @@ export class FDataValidationBuilder {
      */
     requireFormulaSatisfied(formula: string): FDataValidationBuilder {
         this._rule.type = DataValidationType.CUSTOM;
+        this._rule.operator = undefined;
         this._rule.formula1 = formula;
         this._rule.formula2 = undefined;
         return this;
@@ -521,7 +580,8 @@ export class FDataValidationBuilder {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Create a new data validation rule that requires a number between 1 and 10 for the range A1:B10
      * const fRange = fWorksheet.getRange('A1:B10');
@@ -553,7 +613,8 @@ export class FDataValidationBuilder {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Create a new data validation rule that requires a number equal to 10 for the range A1:B10
      * const fRange = fWorksheet.getRange('A1:B10');
@@ -584,7 +645,8 @@ export class FDataValidationBuilder {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Create a new data validation rule that requires a number greater than 10 for the range A1:B10
      * const fRange = fWorksheet.getRange('A1:B10');
@@ -615,7 +677,8 @@ export class FDataValidationBuilder {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Create a new data validation rule that requires a number greater than 10 or equal to 10 for the range A1:B10
      * const fRange = fWorksheet.getRange('A1:B10');
@@ -646,7 +709,8 @@ export class FDataValidationBuilder {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Create a new data validation rule that requires a number less than 10 for the range A1:B10
      * const fRange = fWorksheet.getRange('A1:B10');
@@ -677,7 +741,8 @@ export class FDataValidationBuilder {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Create a new data validation rule that requires a number less than 10 or equal to 10 for the range A1:B10
      * const fRange = fWorksheet.getRange('A1:B10');
@@ -709,7 +774,8 @@ export class FDataValidationBuilder {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Create a new data validation rule that requires a number not between 1 and 10 for the range A1:B10
      * const fRange = fWorksheet.getRange('A1:B10');
@@ -741,7 +807,8 @@ export class FDataValidationBuilder {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Create a new data validation rule that requires a number not equal to 10 for the range A1:B10
      * const fRange = fWorksheet.getRange('A1:B10');
@@ -774,7 +841,8 @@ export class FDataValidationBuilder {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Create a new data validation rule that requires the user to enter a value from the list ['Yes', 'No'] for the range A1:B10
      * const fRange = fWorksheet.getRange('A1:B10');
@@ -791,7 +859,8 @@ export class FDataValidationBuilder {
      */
     requireValueInList(values: string[], multiple?: boolean, showDropdown?: boolean): FDataValidationBuilder {
         this._rule.type = multiple ? DataValidationType.LIST_MULTIPLE : DataValidationType.LIST;
-        this._rule.formula1 = values.join(',');
+        this._rule.operator = undefined;
+        this._rule.formula1 = serializeListOptions(values);
         this._rule.formula2 = undefined;
         this._rule.showDropDown = showDropdown ?? true;
 
@@ -800,7 +869,7 @@ export class FDataValidationBuilder {
 
     /**
      * Sets a data validation rule that requires the user to enter a value within a specific range.
-     * The range is defined by an FRange object, which contains the unit ID, sheet name, and cell range.
+     * The source includes the sheet name. Applying the rule to another workbook also includes the source workbook ID.
      * @param {FRange} range - An FRange object representing the range of values that the user can enter.
      * @param {boolean} [multiple] - Optional parameter indicating whether the user can select multiple values.
      * @param {boolean} [showDropdown] - Optional parameter indicating whether to display the list in a dropdown.
@@ -808,7 +877,8 @@ export class FDataValidationBuilder {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Set the values in the range B1:B2
      * const fRange = fWorksheet.getRange('B1:B2');
@@ -832,11 +902,9 @@ export class FDataValidationBuilder {
      */
     requireValueInRange(range: FRange, multiple?: boolean, showDropdown?: boolean): FDataValidationBuilder {
         this._rule.type = multiple ? DataValidationType.LIST_MULTIPLE : DataValidationType.LIST;
-        this._rule.formula1 = `=${serializeRangeToRefString({
-            unitId: range.getUnitId(),
-            sheetName: range.getSheetName(),
-            range: range.getRange(),
-        })}`;
+        this._rule.operator = undefined;
+        this._rule.formula1 = `=${serializeRangeWithSheet(range.getSheetName(), range.getRange())}`;
+        listSourceUnits.set(this._rule, range.getUnitId());
         this._rule.formula2 = undefined;
         this._rule.showDropDown = showDropdown ?? true;
 
@@ -852,7 +920,8 @@ export class FDataValidationBuilder {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Set the data validation for cell A1:B2 to allow invalid data, so A1:B2 will display a warning when invalid data is entered
      * const fRange = fWorksheet.getRange('A1:B2');
@@ -884,7 +953,8 @@ export class FDataValidationBuilder {
      * ```typescript
      * // Assume current sheet is empty data
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Set the data validation for cell A1:B2 to allow blank values
      * const fRange = fWorksheet.getRange('A1:B2');
@@ -915,7 +985,8 @@ export class FDataValidationBuilder {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Create a new data validation rule that requires the user to enter a value from the list ['Yes', 'No'] for the range A1:B10
      * const fRange = fWorksheet.getRange('A1:B10');

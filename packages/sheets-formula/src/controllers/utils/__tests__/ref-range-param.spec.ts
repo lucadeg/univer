@@ -34,7 +34,6 @@ import {
     SetWorksheetNameCommand,
 } from '@univerjs/sheets';
 import { afterEach, describe, expect, it } from 'vitest';
-
 import { createFacadeTestBed } from '../../../facade/__tests__/create-test-bed';
 import { FormulaReferenceMoveType } from '../ref-range-formula';
 import { getReferenceMoveParams } from '../ref-range-param';
@@ -60,6 +59,24 @@ function createWorkbookData(): IWorkbookData {
 }
 
 describe('getReferenceMoveParams', () => {
+    it('keeps a pane-filtered row out of the formula reference removal even when the public filter differs', () => {
+        const testBed = createFacadeTestBed(createWorkbookData());
+        try {
+            const range = { startRow: 0, endRow: 2, startColumn: 0, endColumn: 7 };
+            expect(getReferenceMoveParams(testBed.sheet as Workbook, {
+                id: RemoveRowCommand.id,
+                params: {
+                    range,
+                    unitId: 'test',
+                    subUnitId: 'sheet1',
+                    ranges: [{ ...range, startRow: 2 }, { ...range, endRow: 0 }],
+                },
+            })).toMatchObject({ type: FormulaReferenceMoveType.RemoveRow, rangeFilteredRows: [1] });
+        } finally {
+            testBed.univer.dispose();
+        }
+    });
+
     afterEach(() => {
         // disposal is handled per test to keep workbook state isolated
     });
@@ -195,7 +212,7 @@ describe('getReferenceMoveParams', () => {
         });
         expect(getReferenceMoveParams(workbook, {
             id: RemoveRowCommand.id,
-            params: { range },
+            params: { range, unitId: 'test', subUnitId: 'sheet1' },
         })).toEqual({
             type: FormulaReferenceMoveType.RemoveRow,
             unitId: 'test',
@@ -205,7 +222,7 @@ describe('getReferenceMoveParams', () => {
         });
         expect(getReferenceMoveParams(workbook, {
             id: RemoveColCommand.id,
-            params: { range },
+            params: { range, unitId: 'test', subUnitId: 'sheet1' },
         })).toEqual({
             type: FormulaReferenceMoveType.RemoveColumn,
             unitId: 'test',
@@ -289,6 +306,52 @@ describe('getReferenceMoveParams', () => {
             sheetId: 'sheet1',
             definedName: 'Revenue',
             definedNameId: 'defined-name-id',
+        });
+        expect(getReferenceMoveParams(workbook, {
+            id: 'sheet.command.set-table-config',
+            params: {
+                unitId: 'test',
+                tableId: 'table-id',
+                name: 'Sales',
+                oldTableName: 'Orders',
+            },
+        })).toEqual({
+            type: FormulaReferenceMoveType.SetSuperTableName,
+            unitId: 'test',
+            sheetId: 'sheet1',
+            tableName: 'Sales',
+            oldTableName: 'Orders',
+        });
+        expect(getReferenceMoveParams(workbook, {
+            id: 'sheet.command.delete-table',
+            params: {
+                unitId: 'test',
+                tableId: 'table-id',
+                tableName: 'Orders',
+            },
+        })).toEqual({
+            type: FormulaReferenceMoveType.RemoveSuperTableName,
+            unitId: 'test',
+            sheetId: 'sheet1',
+            oldTableName: 'Orders',
+        });
+        expect(getReferenceMoveParams(workbook, {
+            id: 'sheet.command.table-remove-column-at',
+            params: {
+                unitId: 'test',
+                subUnitId: 'sheet1',
+                tableId: 'table-id',
+                range: { startRow: 0, endRow: 11, startColumn: 1, endColumn: 1 },
+                tableName: 'Orders',
+                removedColumnNames: ['1'],
+            },
+        })).toEqual({
+            type: FormulaReferenceMoveType.RemoveSuperTableColumn,
+            unitId: 'test',
+            sheetId: 'sheet1',
+            range: { startRow: 0, endRow: 11, startColumn: 1, endColumn: 1 },
+            oldTableName: 'Orders',
+            tableColumnNames: ['1'],
         });
 
         testBed.univer.dispose();

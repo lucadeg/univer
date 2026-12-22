@@ -16,9 +16,9 @@
 
 import type { Injector } from '@univerjs/core';
 import type { ComponentType, ReactNode } from 'react';
-import type { ComponentRenderer } from '../../services/parts/parts.service';
 import { createElement, useMemo, useRef } from 'react';
-import { debounceTime, filter, map, startWith } from 'rxjs';
+import { asapScheduler, auditTime, filter, map, startWith } from 'rxjs';
+import type { ComponentRenderer } from '../../services/parts/parts.service';
 import { IUIPartsService } from '../../services/parts/parts.service';
 import { useDependency, useObservable } from '../../utils/di';
 
@@ -46,7 +46,8 @@ export function ComponentContainer(props: IComponentContainerProps): ReactNode {
  */
 
 export function useComponentsOfPart(part: string, injector?: Injector): Set<ComponentRenderer> {
-    const uiPartsService = injector?.get(IUIPartsService) ?? useDependency(IUIPartsService);
+    const injectedUIPartsService = useDependency(IUIPartsService);
+    const uiPartsService = injector?.get(IUIPartsService) ?? injectedUIPartsService;
     const uiVisibleChange$ = useMemo(() => uiPartsService.uiVisibleChange$.pipe(filter((ui) => ui.ui === part)), [part, uiPartsService]);
     const changeInfo = useObservable(uiVisibleChange$);
 
@@ -54,7 +55,8 @@ export function useComponentsOfPart(part: string, injector?: Injector): Set<Comp
     const componentPartUpdateCount = useObservable(
         () => uiPartsService.componentRegistered$.pipe(
             filter((key) => key === part),
-            debounceTime(200),
+            // Batch registration bursts without delaying startup UI by 200ms.
+            auditTime(0, asapScheduler),
             map(() => updateCounterRef.current += 1),
             startWith(updateCounterRef.current += 1) // trigger update when subscribe
         ),
@@ -63,5 +65,6 @@ export function useComponentsOfPart(part: string, injector?: Injector): Set<Comp
         [uiPartsService, part, changeInfo]
     );
 
-    return useMemo(() => uiPartsService.isUIVisible(part) ? uiPartsService.getComponents(part) : new Set(), [componentPartUpdateCount]);
+    // eslint-disable-next-line react/exhaustive-deps -- The counter invalidates the mutable service snapshot.
+    return useMemo(() => uiPartsService.isUIVisible(part) ? uiPartsService.getComponents(part) : new Set(), [componentPartUpdateCount, part, uiPartsService]);
 }

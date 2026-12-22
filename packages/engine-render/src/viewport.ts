@@ -15,21 +15,23 @@
  */
 
 import type { EventState, IPosition, IRange, Nullable } from '@univerjs/core';
+import type { Subscription } from 'rxjs';
+import { EventSubject, Tools } from '@univerjs/core';
+import { Subject } from 'rxjs';
 import type { BaseObject } from './base-object';
-
 import type { IWheelEvent } from './basics/i-events';
 import type { IBoundRectNoAngle, IViewportInfo } from './basics/vector2';
 import type { UniverRenderingContext } from './context';
 import type { Scene } from './scene';
 import type { ScrollBar } from './shape/scroll-bar';
-import { EventSubject, Tools } from '@univerjs/core';
-import { Subject } from 'rxjs';
 import { RENDER_CLASS_TYPE } from './basics/const';
-import { fixLineWidthByScale, toPx } from './basics/tools';
+import { fixLineWidthByScale, hasScrollableOverflow, toPx } from './basics/tools';
 import { Transform } from './basics/transform';
 import { Vector2 } from './basics/vector2';
 import { subtractViewportRange } from './basics/viewport-subtract';
 import { Canvas as UniverCanvas } from './canvas';
+import { MAIN_VIEW_PORT_KEY } from './scene';
+import { getViewportClipInDevicePixels, setViewportRenderClip, viewportRenderClips } from './viewport-render-clip';
 
 interface ILimitedScrollResult {
     viewportScrollX: number;
@@ -84,6 +86,13 @@ export interface IScrollObserverParam {
     limitX?: number;
     limitY?: number;
     isTrigger?: boolean;
+    isBarDragging?: boolean;
+    isBarDragEnd?: boolean;
+}
+
+interface IScrollByBarOptions {
+    isBarDragging?: boolean;
+    isBarDragEnd?: boolean;
 }
 
 interface IScrollBarPosition {
@@ -108,9 +117,11 @@ export interface IViewportReSizeParam {
 }
 
 const MOUSE_WHEEL_SPEED_SMOOTHING_FACTOR = 3;
+const WHEEL_CROSS_AXIS_LOCK_RATIO = 2;
 
 export class Viewport {
     private _viewportKey: string = '';
+    private _transformChangeSubscription?: Subscription;
 
     /**
      * scrollX means scroll x value for scrollbar in viewMain
@@ -258,9 +269,9 @@ export class Viewport {
         this._isWheelPreventDefaultY = props?.isWheelPreventDefaultY || false;
 
         this.resetCanvasSizeAndUpdateScroll();
-        this.getBounding();
+        this.calcViewportInfo();
 
-        this.scene.getEngine()?.onTransformChange$.subscribeEvent(() => {
+        this._transformChangeSubscription = this.scene.getEngine()?.onTransformChange$.subscribeEvent(() => {
             this.markForceDirty(true);
         });
         this.markForceDirty(true);
@@ -448,6 +459,12 @@ export class Viewport {
 
     get canvas() { return this._cacheCanvas; }
 
+    swapCacheCanvas(cacheCanvas: UniverCanvas) {
+        const previousCacheCanvas = this._cacheCanvas;
+        this._cacheCanvas = cacheCanvas;
+        return previousCacheCanvas;
+    }
+
     enable() {
         this._active = true;
     }
@@ -549,10 +566,10 @@ export class Viewport {
      * @param delta
      * @returns isLimited
      */
-    scrollByBarDeltaValue(delta: Partial<IScrollBarPosition>, isTrigger = true) {
+    scrollByBarDeltaValue(delta: Partial<IScrollBarPosition>, isTrigger = true, options?: IScrollByBarOptions) {
         const x = this.scrollX + (delta.x || 0);
         const y = this.scrollY + (delta.y || 0);
-        return this._scrollToBarPosCore({ x, y }, isTrigger);
+        return this._scrollToBarPosCore({ x, y }, isTrigger, options);
     }
 
     /**
@@ -738,7 +755,12 @@ export class Viewport {
      * @param objects
      * @param isMaxLayer
      */
-    render(parentCtx?: UniverRenderingContext, objects: BaseObject[] = [], isMaxLayer = false): void {
+    render(
+        parentCtx?: UniverRenderingContext,
+        objects: BaseObject[] = [],
+        isMaxLayer = false,
+        viewportInfo?: IViewportInfo
+    ): void {
         if (!this.shouldIntoRender()) {
             return;
         }
@@ -753,31 +775,39 @@ export class Viewport {
         const tm = sceneTrans.getMatrix();
         mainCtx.save();// At this time, mainCtx transform is (dpr, 0, 0, dpr, 0, 0)
 
-        if (this._clipViewport) {
-            mainCtx.beginPath();
-            // DEPT: left is set by upper views but width and height is not
-            // this.left has handle scale already, no need to `this.width * scale`
-            // const { scaleX, scaleY } = this._getBoundScale(m[0], m[3]);
-            mainCtx.rect(this.left, this.top, (this.width || 0), (this.height || 0));
-            mainCtx.clip();
+        const previousClip = viewportRenderClips.get(mainCtx);
+        try {
+            const top = this.top;
+            const height = this.height || 0;
+            const clip = this._clipViewport && this.viewportKey === MAIN_VIEW_PORT_KEY
+                ? getViewportClipInDevicePixels(mainCtx, top, height)
+                : undefined;
+            if (this._clipViewport) {
+                mainCtx.beginPath();
+                mainCtx.rect(this.left, top, this.width || 0, height);
+                mainCtx.clip();
+            }
+
+            // The Canvas clip is fixed in device pixels before the scroll transform.
+            mainCtx.transform(tm[0], tm[1], tm[2], tm[3], tm[4], tm[5]);
+            const viewPortInfo = viewportInfo ?? this.calcViewportInfo();
+            setViewportRenderClip(mainCtx, clip);
+
+            for (let i = 0, length = objects.length; i < length; i++) {
+                objects[i].render(mainCtx, viewPortInfo);
+            }
+
+            this.markDirty(false);
+            this.markForceDirty(false);
+
+            this._preViewBound = this._viewBound;
+            if (viewPortInfo.shouldCacheUpdate) {
+                this.preCacheBound = this._cacheBound;
+            }
+        } finally {
+            setViewportRenderClip(mainCtx, previousClip);
+            mainCtx.restore();
         }
-
-        // set scrolling state for mainCtx,
-        mainCtx.transform(tm[0], tm[1], tm[2], tm[3], tm[4], tm[5]);
-        const viewPortInfo = this.calcViewportInfo();
-
-        for (let i = 0, length = objects.length; i < length; i++) {
-            objects[i].render(mainCtx, viewPortInfo);
-        }
-
-        this.markDirty(false);
-        this.markForceDirty(false);
-
-        this._preViewBound = this._viewBound;
-        if (viewPortInfo.shouldCacheUpdate) {
-            this.preCacheBound = this._cacheBound;
-        }
-        mainCtx.restore();
 
         if (this._scrollBar && isMaxLayer) {
             mainCtx.save();
@@ -787,6 +817,20 @@ export class Viewport {
             mainCtx.restore();
         }
         // TODO @lumixraku, preScrollX is also handled by updateScroll(), this method is empty.
+        this._afterRender();
+    }
+
+    reuseCachedRender(objects: BaseObject[], viewportInfo?: IViewportInfo): void {
+        const info = viewportInfo ?? this.calcViewportInfo();
+        for (const object of objects) {
+            object.onViewportCacheReuse(info);
+        }
+        this.markDirty(false);
+        this.markForceDirty(false);
+        this._preViewBound = this._viewBound;
+        if (info.shouldCacheUpdate) {
+            this.preCacheBound = this._cacheBound;
+        }
         this._afterRender();
     }
 
@@ -931,14 +975,6 @@ export class Viewport {
     }
 
     /**
-     * Get viewport info
-     * @deprecated use `calcViewportInfo`
-     */
-    getBounding() {
-        return this.calcViewportInfo();
-    }
-
-    /**
      * convert vector to scene coordinate, include row & col
      * @param vec
      * @returns Vector2
@@ -970,23 +1006,26 @@ export class Viewport {
         if (!this._scrollBar || this.isActive === false) {
             return;
         }
-        let offsetX = 0;
-        let offsetY = 0;
-        const allWidth = this._scene.width;
-        const viewWidth = this.width || 1;
-        offsetX = (viewWidth / allWidth) * evt.deltaX;
-
-        const allHeight = this._scene.height;
-        const viewHeight = this.height || 1;
+        let offsetX = evt.deltaX;
+        let offsetY = evt.deltaY;
         if (evt.shiftKey) {
-            offsetX = (viewHeight / allHeight) * evt.deltaY * MOUSE_WHEEL_SPEED_SMOOTHING_FACTOR;
+            offsetX = evt.deltaY * MOUSE_WHEEL_SPEED_SMOOTHING_FACTOR;
+            offsetY = 0;
         } else {
-            offsetY = (viewHeight / allHeight) * evt.deltaY;
+            const absOffsetX = Math.abs(offsetX / (this._scene.scaleX || 1));
+            const absOffsetY = Math.abs(offsetY / (this._scene.scaleY || 1));
+            if (absOffsetY >= absOffsetX * WHEEL_CROSS_AXIS_LOCK_RATIO) {
+                offsetX = 0;
+            } else if (absOffsetX >= absOffsetY * WHEEL_CROSS_AXIS_LOCK_RATIO) {
+                offsetY = 0;
+            }
         }
 
+        // Pagination can resize the scrollbar between wheel events. Its current ratios
+        // convert visual pixels to thumb movement even when the minimum thumb size applies.
         const isLimitedStore = this.scrollByBarDeltaValue({
-            x: offsetX,
-            y: offsetY,
+            x: offsetX * this._scrollBar.ratioScrollX,
+            y: offsetY * this._scrollBar.ratioScrollY,
         });
 
         if (isLimitedStore && !isLimitedStore.isLimitedX && !isLimitedStore.isLimitedY) {
@@ -1050,6 +1089,8 @@ export class Viewport {
     }
 
     dispose() {
+        this._transformChangeSubscription?.unsubscribe();
+        this._transformChangeSubscription = undefined;
         this.onMouseWheel$.complete();
         this.onScrollAfter$.complete();
         // this.onScrollBefore$.complete();
@@ -1072,10 +1113,10 @@ export class Viewport {
         scrollX = scrollX ?? this.scrollX;
         scrollY = scrollY ?? this.scrollY;
         const { height, width } = this._calcViewPortSize();
-        if (this._sceneWCurrVpAfterScale <= width) {
+        if (!hasScrollableOverflow(this._sceneWCurrVpAfterScale, width)) {
             scrollX = 0;
         }
-        if (this._sceneHCurrVpAfterScale <= height) {
+        if (!hasScrollableOverflow(this._sceneHCurrVpAfterScale, height)) {
             scrollY = 0;
         }
 
@@ -1118,9 +1159,18 @@ export class Viewport {
         const scrollBarThicknessTotalSize = this.getScrollBar()?.totalSize ?? 0;
         const maxViewportScrollX = this._sceneWidthAfterScale - this._marginLeft * scaleX - freezeWidth * scaleX - width + scrollBarThicknessTotalSize;
         const maxViewportScrollY = this._sceneHeightAfterScale - this._marginTop * scaleY - freezeHeight * scaleY - height + scrollBarThicknessTotalSize;
+        // A centered page may fit on one axis while the other still scrolls. Keep the fitting
+        // axis at its padding origin (possibly negative) so scrolling does not undo centering.
+        // For scrolling axes, ensure the upper limit never falls below that origin.
+        const limitX = hasScrollableOverflow(this._sceneWCurrVpAfterScale, width)
+            ? Math.max(this._paddingStartX, maxViewportScrollX / scaleX)
+            : this._paddingStartX;
+        const limitY = hasScrollableOverflow(this._sceneHCurrVpAfterScale, height)
+            ? Math.max(this._paddingStartY, maxViewportScrollY / scaleY)
+            : this._paddingStartY;
         return {
-            viewportScrollX: Tools.clamp(viewportScrollX, this._paddingStartX, maxViewportScrollX / scaleX),
-            viewportScrollY: Tools.clamp(viewportScrollY, this._paddingStartY, maxViewportScrollY / scaleY),
+            viewportScrollX: Tools.clamp(viewportScrollX, this._paddingStartX, limitX),
+            viewportScrollY: Tools.clamp(viewportScrollY, this._paddingStartY, limitY),
             isLimitedX: viewportScrollX > maxViewportScrollX,
             isLimitedY: viewportScrollY > maxViewportScrollY,
         };
@@ -1274,7 +1324,7 @@ export class Viewport {
      * @param rawScrollXY Partial<IViewportScrollPosition>
      * @param isTrigger
      */
-    private _scrollToBarPosCore(rawScrollXY: Partial<IScrollBarPosition>, isTrigger: boolean = true) {
+    private _scrollToBarPosCore(rawScrollXY: Partial<IScrollBarPosition>, isTrigger: boolean = true, options?: IScrollByBarOptions) {
         if (this._scrollBar == null) {
             return;
         }
@@ -1302,8 +1352,10 @@ export class Viewport {
             limitX: this._scrollBar?.limitX,
             limitY: this._scrollBar?.limitY,
             isTrigger,
+            isBarDragging: options?.isBarDragging,
+            isBarDragEnd: options?.isBarDragEnd,
         };
-        this._scrollBar?.makeDirty(true);
+        this._scrollBar?.makeDirty(true, true);
         this.onScrollAfter$.emitEvent(scrollSubParam);
         this._emitScrollEnd$(scrollSubParam);
 
@@ -1317,6 +1369,8 @@ export class Viewport {
             limitX: this._scrollBar?.limitX,
             limitY: this._scrollBar?.limitY,
             isTrigger,
+            isBarDragging: options?.isBarDragging,
+            isBarDragEnd: options?.isBarDragEnd,
         });
         return afterLimit;
     }
@@ -1348,6 +1402,9 @@ export class Viewport {
         const scrollX = afterLimitScrollXY.x;
         const scrollY = afterLimitScrollXY.y;
 
+        const needsScrollPaint = viewportScrollX !== this.viewportScrollX || viewportScrollY !== this.viewportScrollY ||
+            scrollX !== this.scrollX || scrollY !== this.scrollY || this.isDirty || this.isForceDirty;
+
         this._preScrollX = this.scrollX;
         this._preScrollY = this.scrollY;
         this._preViewportScrollX = this.viewportScrollX;
@@ -1369,7 +1426,10 @@ export class Viewport {
             limitY: this._scrollBar?.limitY,
         };
 
-        this._scrollBar?.makeDirty(true);
+        // Preserve scroll notifications at a clamped edge without repainting an unchanged clean viewport.
+        if (needsScrollPaint) {
+            this._scrollBar.makeDirty(true, true);
+        }
 
         // set valid scrollInfo
         this.onScrollAfter$.emitEvent(scrollSubParam);
@@ -1458,15 +1518,26 @@ export class Viewport {
         if (!prevBound) {
             return [currBound];
         }
+        if (
+            prevBound.right <= currBound.left ||
+            currBound.right <= prevBound.left ||
+            prevBound.bottom <= currBound.top ||
+            currBound.bottom <= prevBound.top
+        ) {
+            return [currBound];
+        }
+
         const additionalAreas: IBoundRectNoAngle[] = [];
 
+        // Extend each exposed strip only toward the retained cache content. Expanding the
+        // strip on its other edges repaints pixels that are already valid in the cache.
         // curr has an extra part on the left compared to prev.
         if (currBound.left < prevBound.left) {
             additionalAreas.push({
                 top: currBound.top,
                 bottom: currBound.bottom,
                 left: currBound.left,
-                right: prevBound.left,
+                right: Math.min(currBound.right, prevBound.left + this.bufferEdgeX),
             });
         }
 
@@ -1475,7 +1546,7 @@ export class Viewport {
             additionalAreas.push({
                 top: currBound.top,
                 bottom: currBound.bottom,
-                left: prevBound.right,
+                left: Math.max(currBound.left, prevBound.right - this.bufferEdgeX),
                 right: currBound.right,
             });
         }
@@ -1483,7 +1554,7 @@ export class Viewport {
         if (currBound.top < prevBound.top) {
             additionalAreas.push({
                 top: currBound.top,
-                bottom: prevBound.top,
+                bottom: Math.min(currBound.bottom, prevBound.top + this.bufferEdgeY),
                 left: Math.max(prevBound.left, currBound.left),
                 right: Math.min(prevBound.right, currBound.right),
             });
@@ -1491,21 +1562,12 @@ export class Viewport {
 
         if (currBound.bottom > prevBound.bottom) {
             additionalAreas.push({
-                top: prevBound.bottom,
+                top: Math.max(currBound.top, prevBound.bottom - this.bufferEdgeY),
                 bottom: currBound.bottom,
                 left: Math.max(prevBound.left, currBound.left),
                 right: Math.min(prevBound.right, currBound.right),
             });
         }
-        const expandX = this.bufferEdgeX;
-        const expandY = this.bufferEdgeY;
-        for (const bound of additionalAreas) {
-            bound.left = bound.left - expandX;
-            bound.right = bound.right + expandX;
-            bound.top = bound.top - expandY;
-            bound.bottom = bound.bottom + expandY;
-        }
-
         return additionalAreas;
     }
 
@@ -1519,6 +1581,31 @@ export class Viewport {
         } else if (parent.classType === RENDER_CLASS_TYPE.ENGINE) {
             this._scrollBar.render(ctx);
         }
+    }
+
+    renderScrollbarOnly(ctx: UniverRenderingContext, pixelRatio: number) {
+        const scrollBar = this._scrollBar;
+        if (!scrollBar) {
+            return;
+        }
+
+        const width = this.width ?? 0;
+        const height = this.height ?? 0;
+        ctx.save();
+        ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+        if (scrollBar.enableVertical) {
+            ctx.clearRect(this.left + width - scrollBar.totalSize, this.top, scrollBar.totalSize, height);
+        }
+        if (scrollBar.enableHorizontal) {
+            ctx.clearRect(this.left, this.top + height - scrollBar.totalSize, width, scrollBar.totalSize);
+        }
+        ctx.restore();
+
+        ctx.save();
+        const scrollbarTM = this.getScrollBarTransForm().getMatrix();
+        ctx.transform(scrollbarTM[0], scrollbarTM[1], scrollbarTM[2], scrollbarTM[3], scrollbarTM[4], scrollbarTM[5]);
+        this._drawScrollbar(ctx);
+        ctx.restore();
     }
 
     setViewportSize(props?: IViewProps) {

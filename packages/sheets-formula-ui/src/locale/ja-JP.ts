@@ -15,49 +15,31 @@
  */
 
 import type enUS from './en-US';
-import array from './function-list/array/ja-JP';
-import compatibility from './function-list/compatibility/ja-JP';
-import cube from './function-list/cube/ja-JP';
-import database from './function-list/database/ja-JP';
-import date from './function-list/date/ja-JP';
-import engineering from './function-list/engineering/ja-JP';
-import financial from './function-list/financial/ja-JP';
-import information from './function-list/information/ja-JP';
-import logical from './function-list/logical/ja-JP';
-import lookup from './function-list/lookup/ja-JP';
-import math from './function-list/math/ja-JP';
-import statistical from './function-list/statistical/ja-JP';
-import text from './function-list/text/ja-JP';
-import univer from './function-list/univer/ja-JP';
-import web from './function-list/web/ja-JP';
 
 const locale: typeof enUS = {
-    shortcut: {
-        'sheets-formula-ui': {
+    'sheets-formula-ui': {
+        calculation: {
+            circularTitle: '循環参照',
+            title: '計算オプション',
+            enable: '反復計算を有効にする',
+            iterations: '最大反復回数（1～{0}）',
+            change: '最大変化量',
+            workbook: 'この設定は現在のブックに適用されます。',
+            invalidIterations: '最大反復回数は 1～{0} の整数である必要があります。',
+            invalidChange: '最大変化量は有限の正の数である必要があります。',
+            cancel: 'キャンセル',
+            confirm: 'OK',
+            circular: 'この数式には循環参照があります。計算オプションで反復計算を有効にしてください。',
+            action: '反復計算',
+        },
+
+        shortcut: {
             'quick-sum': 'クイック合計',
         },
-    },
-    formula: {
+
         insert: {
             tooltip: '関数',
             common: 'よく使う関数',
-        },
-        functionList: {
-            ...financial,
-            ...date,
-            ...math,
-            ...statistical,
-            ...lookup,
-            ...database,
-            ...text,
-            ...logical,
-            ...information,
-            ...engineering,
-            ...cube,
-            ...compatibility,
-            ...web,
-            ...array,
-            ...univer,
         },
         prompt: {
             helpExample: '例',
@@ -108,9 +90,28 @@ const locale: typeof enUS = {
             allFunctions: 'すべての関数',
             syntax: '構文',
         },
+        mobileFunction: {
+            title: '関数を挿入',
+            recommended: 'おすすめ',
+            recent: '最近使用した関数',
+            details: '詳細',
+            insert: '関数を挿入',
+            empty: '関数がありません',
+            close: '閉じる',
+        },
         operation: {
             copyFormulaOnly: '数式のみをコピー',
             pasteFormula: '数式を貼り付け',
+        },
+
+        rangeSelector: {
+            title: 'データ範囲の選択',
+            removeRange: '範囲 {0} を削除',
+            addAnotherRange: '範囲を追加',
+            buttonTooltip: 'データ範囲を選択',
+            placeHolder: '範囲を選択または入力してください。',
+            confirm: '確認',
+            cancel: 'キャンセル',
         },
     },
 };

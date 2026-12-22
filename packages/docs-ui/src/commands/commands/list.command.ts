@@ -20,20 +20,22 @@ import type { ITextRangeWithStyle } from '@univerjs/engine-render';
 import {
     BuildTextUtils,
     CommandType,
+    createParagraphId,
     generateRandomId,
+    getRichTextEditPath,
     ICommandService,
     IUniverInstanceService,
     JSONX,
     MemoryCursor,
     PRESET_LIST_TYPE,
     PresetListType,
+    resolveDocumentParagraphBullet,
     sortRulesFactory,
     TextX,
     TextXActionType,
     UniverInstanceType,
 } from '@univerjs/core';
-import { DocSelectionManagerService, RichTextEditingMutation } from '@univerjs/docs';
-import { getRichTextEditPath } from '../util';
+import { DocContentInsertService, DocSelectionManagerService, RichTextEditingMutation } from '@univerjs/docs';
 import { getCurrentParagraph } from './util';
 
 interface IListOperationCommandParams {
@@ -52,7 +54,7 @@ export const ListOperationCommand: ICommand<IListOperationCommandParams> = {
 
         const listType: string = params.listType;
 
-        const docDataModel = univerInstanceService.getCurrentUnitForType<DocumentDataModel>(UniverInstanceType.UNIVER_DOC);
+        const docDataModel = univerInstanceService.getCurrentUnitOfType<DocumentDataModel>(UniverInstanceType.UNIVER_DOC);
         const docRanges = params.docRange ?? docSelectionManagerService.getDocRanges() ?? [];
 
         if (docDataModel == null || docRanges.length === 0) {
@@ -62,8 +64,8 @@ export const ListOperationCommand: ICommand<IListOperationCommandParams> = {
         const segmentId = docRanges[0].segmentId;
 
         const segment = docDataModel.getSelfOrHeaderFooterModel(segmentId);
-        const paragraphs = segment.getBody()?.paragraphs ?? [];
-        const dataStream = segment.getBody()?.dataStream ?? '';
+        const paragraphs = segment?.getBody()?.paragraphs ?? [];
+        const dataStream = segment?.getBody()?.dataStream ?? '';
 
         if (!paragraphs.length) {
             return false;
@@ -118,7 +120,7 @@ export const ChangeListTypeCommand: ICommand<IChangeListTypeCommandParams> = {
         const univerInstanceService = accessor.get(IUniverInstanceService);
         const commandService = accessor.get(ICommandService);
         const { listType } = params;
-        const docDataModel = univerInstanceService.getCurrentUnitForType<DocumentDataModel>(UniverInstanceType.UNIVER_DOC);
+        const docDataModel = univerInstanceService.getCurrentUnitOfType<DocumentDataModel>(UniverInstanceType.UNIVER_DOC);
         const activeRanges = params.docRange ?? docSelectionManagerService.getDocRanges();
         if (docDataModel == null || activeRanges == null || !activeRanges.length) {
             return false;
@@ -126,8 +128,8 @@ export const ChangeListTypeCommand: ICommand<IChangeListTypeCommandParams> = {
 
         const { segmentId } = activeRanges[0];
         const segment = docDataModel.getSelfOrHeaderFooterModel(segmentId);
-        const paragraphs = segment.getBody()?.paragraphs ?? [];
-        const dataStream = segment.getBody()?.dataStream ?? '';
+        const paragraphs = segment?.getBody()?.paragraphs ?? [];
+        const dataStream = segment?.getBody()?.dataStream ?? '';
 
         if (!paragraphs.length) {
             return false;
@@ -189,7 +191,7 @@ export const ChangeListNestingLevelCommand: ICommand<IChangeListNestingLevelComm
         const docSelectionManagerService = accessor.get(DocSelectionManagerService);
         const univerInstanceService = accessor.get(IUniverInstanceService);
         const commandService = accessor.get(ICommandService);
-        const docDataModel = univerInstanceService.getCurrentUnitForType<DocumentDataModel>(UniverInstanceType.UNIVER_DOC);
+        const docDataModel = univerInstanceService.getCurrentUnitOfType<DocumentDataModel>(UniverInstanceType.UNIVER_DOC);
         const activeRange = docSelectionManagerService.getActiveTextRange();
         if (docDataModel == null || activeRange == null) {
             return false;
@@ -198,8 +200,8 @@ export const ChangeListNestingLevelCommand: ICommand<IChangeListNestingLevelComm
         const { segmentId } = activeRange;
         const selections = docSelectionManagerService.getDocRanges() ?? [];
         const segment = docDataModel.getSelfOrHeaderFooterModel(segmentId);
-        const paragraphs = segment.getBody()?.paragraphs ?? [];
-        const dataStream = segment.getBody()?.dataStream ?? '';
+        const paragraphs = segment?.getBody()?.paragraphs ?? [];
+        const dataStream = segment?.getBody()?.dataStream ?? '';
 
         if (!paragraphs.length) {
             return false;
@@ -301,12 +303,12 @@ export const ToggleCheckListCommand: ICommand<IToggleCheckListCommandParams> = {
         const commandService = accessor.get(ICommandService);
         const { index, segmentId, textRanges } = params;
 
-        const docDataModel = univerInstanceService.getCurrentUnitForType<DocumentDataModel>(UniverInstanceType.UNIVER_DOC);
+        const docDataModel = univerInstanceService.getCurrentUnitOfType<DocumentDataModel>(UniverInstanceType.UNIVER_DOC);
         if (docDataModel == null) {
             return false;
         }
 
-        const paragraphs = docDataModel.getSelfOrHeaderFooterModel(segmentId).getBody()?.paragraphs;
+        const paragraphs = docDataModel.getSelfOrHeaderFooterModel(segmentId)?.getBody()?.paragraphs;
         if (paragraphs == null) {
             return false;
         }
@@ -345,6 +347,7 @@ export const ToggleCheckListCommand: ICommand<IToggleCheckListCommandParams> = {
 
 interface IOrderListCommandParams {
     value?: PresetListType;
+    docRange?: ITextRangeWithStyle[];
 }
 
 export const OrderListCommand: ICommand<IOrderListCommandParams> = {
@@ -357,11 +360,13 @@ export const OrderListCommand: ICommand<IOrderListCommandParams> = {
         if (params?.value) {
             return commandService.syncExecuteCommand(ChangeListTypeCommand.id, {
                 listType: params.value,
+                docRange: params.docRange,
             });
         }
 
         return commandService.syncExecuteCommand(ListOperationCommand.id, {
             listType: PresetListType.ORDER_LIST,
+            docRange: params?.docRange,
         });
     },
 };
@@ -382,7 +387,7 @@ export const QuickListCommand: ICommand<IQuickListCommandParams> = {
         const docSelectionManagerService = accessor.get(DocSelectionManagerService);
         const univerInstanceService = accessor.get(IUniverInstanceService);
         const commandService = accessor.get(ICommandService);
-        const docDataModel = univerInstanceService.getCurrentUnitForType<DocumentDataModel>(UniverInstanceType.UNIVER_DOC);
+        const docDataModel = univerInstanceService.getCurrentUnitOfType<DocumentDataModel>(UniverInstanceType.UNIVER_DOC);
         const activeRange = docSelectionManagerService.getActiveTextRange();
         if (docDataModel == null || activeRange == null) {
             return false;
@@ -405,10 +410,13 @@ export const QuickListCommand: ICommand<IQuickListCommandParams> = {
         const prevParagraph = paragraphs[curIndex - 1];
         const nextParagraph = paragraphs[curIndex + 1];
 
-        if (prevParagraph && prevParagraph.bullet && prevParagraph.bullet.listType.indexOf(listType) === 0) {
-            listId = prevParagraph.bullet.listId;
-        } else if (nextParagraph && nextParagraph.bullet && nextParagraph.bullet.listType.indexOf(listType) === 0) {
-            listId = nextParagraph.bullet.listId;
+        const snapshot = docDataModel.getSnapshot();
+        const previousBullet = prevParagraph && resolveDocumentParagraphBullet(snapshot, prevParagraph);
+        const nextBullet = nextParagraph && resolveDocumentParagraphBullet(snapshot, nextParagraph);
+        if (previousBullet?.listType.indexOf(listType) === 0) {
+            listId = previousBullet.listId;
+        } else if (nextBullet?.listType.indexOf(listType) === 0) {
+            listId = nextBullet.listId;
         }
 
         const doMutation: IMutationInfo<IRichTextEditingMutationParams> = {
@@ -450,6 +458,7 @@ export const QuickListCommand: ICommand<IQuickListCommandParams> = {
                 paragraphs: [
                     {
                         startIndex: 0,
+                        paragraphId: paragraph.paragraphId,
                         paragraphStyle: {
                             ...paragraphStyle,
                             textStyle: {
@@ -461,9 +470,6 @@ export const QuickListCommand: ICommand<IQuickListCommandParams> = {
                         bullet: {
                             ...(paragraph.bullet ?? {
                                 nestingLevel: 0,
-                                textStyle: {
-                                    fs: 20,
-                                },
                             }),
                             listType,
                             listId,
@@ -481,21 +487,30 @@ export const QuickListCommand: ICommand<IQuickListCommandParams> = {
     },
 };
 
-function insertList(accessor: IAccessor, listType: PresetListType) {
+function insertList(accessor: IAccessor, listType: PresetListType, trigger: string) {
     const commandService = accessor.get(ICommandService);
-    const paragraph = getCurrentParagraph(accessor);
-    if (!paragraph) {
-        return false;
-    }
     const docDataModel = accessor.get(IUniverInstanceService).getCurrentUnitOfType<DocumentDataModel>(UniverInstanceType.UNIVER_DOC);
     if (!docDataModel) {
         return false;
     }
+    let contentInsertRange: ReturnType<DocContentInsertService['consumeInsertRange']> = null;
+    try {
+        contentInsertRange = accessor.get(DocContentInsertService).consumeInsertRange(docDataModel.getUnitId());
+    } catch {
+        contentInsertRange = null;
+    }
+    const paragraph = contentInsertRange ? null : getCurrentParagraph(accessor);
+    if (!contentInsertRange && !paragraph) {
+        return false;
+    }
+    const sourceParagraph = paragraph || undefined;
+    const insertOffset = contentInsertRange?.startOffset ?? sourceParagraph!.startIndex + 1;
+    const sourceBullet = sourceParagraph?.bullet;
     const textX = BuildTextUtils.selection.replace({
         doc: docDataModel,
         selection: {
-            startOffset: paragraph.startIndex + 1,
-            endOffset: paragraph.startIndex + 1,
+            startOffset: insertOffset,
+            endOffset: contentInsertRange?.endOffset ?? insertOffset,
             collapsed: true,
         },
         body: {
@@ -503,13 +518,14 @@ function insertList(accessor: IAccessor, listType: PresetListType) {
             paragraphs: [
                 {
                     startIndex: 0,
+                    paragraphId: createParagraphId(new Set()),
                     paragraphStyle: {
-                        ...paragraph.paragraphStyle,
+                        ...(sourceParagraph?.paragraphStyle ?? {}),
                     },
                     bullet: {
                         listType,
-                        listId: paragraph.bullet?.listType === listType ? paragraph.bullet.listId : generateRandomId(6),
-                        nestingLevel: paragraph.bullet?.listType === listType ? paragraph.bullet.nestingLevel : 0,
+                        listId: sourceBullet?.listType === listType ? sourceBullet.listId : generateRandomId(6),
+                        nestingLevel: sourceBullet?.listType === listType ? sourceBullet.nestingLevel : 0,
                     },
                 },
             ],
@@ -525,11 +541,12 @@ function insertList(accessor: IAccessor, listType: PresetListType) {
             unitId: docDataModel.getUnitId(),
             actions: [],
             textRanges: [{
-                startOffset: paragraph.startIndex + 1,
-                endOffset: paragraph.startIndex + 1,
+                startOffset: insertOffset,
+                endOffset: insertOffset,
                 collapsed: true,
             }],
             isEditing: false,
+            trigger,
         },
     };
     const jsonX = JSONX.getInstance();
@@ -544,7 +561,7 @@ export const InsertBulletListBellowCommand: ICommand<IQuickListCommandParams> = 
     id: 'doc.command.insert-bullet-list-bellow',
     type: CommandType.COMMAND,
     handler: (accessor) => {
-        return insertList(accessor, PresetListType.BULLET_LIST);
+        return insertList(accessor, PresetListType.BULLET_LIST, InsertBulletListBellowCommand.id);
     },
 };
 
@@ -552,7 +569,7 @@ export const InsertOrderListBellowCommand: ICommand<IQuickListCommandParams> = {
     id: 'doc.command.insert-order-list-bellow',
     type: CommandType.COMMAND,
     handler: (accessor) => {
-        return insertList(accessor, PresetListType.ORDER_LIST);
+        return insertList(accessor, PresetListType.ORDER_LIST, InsertOrderListBellowCommand.id);
     },
 };
 
@@ -560,7 +577,7 @@ export const InsertCheckListBellowCommand: ICommand<IQuickListCommandParams> = {
     id: 'doc.command.insert-check-list-bellow',
     type: CommandType.COMMAND,
     handler: (accessor) => {
-        return insertList(accessor, PresetListType.CHECK_LIST);
+        return insertList(accessor, PresetListType.CHECK_LIST, InsertCheckListBellowCommand.id);
     },
 };
 

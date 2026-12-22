@@ -18,10 +18,12 @@ import type { MenuSchemaType } from '@univerjs/ui';
 import { COPY_SPECIAL_MENU_ID, PASTE_SPECIAL_MENU_ID } from '@univerjs/sheets-ui';
 import { RibbonFormulasGroup } from '@univerjs/ui';
 import { SheetCopyFormulaOnlyCommand, SheetOnlyPasteFormulaCommand } from '../commands/commands/formula-clipboard.command';
+import { CalculationOptionsOperation } from '../commands/operations/calculation-options.operation';
 import { InsertFunctionOperation } from '../commands/operations/insert-function.operation';
 import { MoreFunctionsOperation } from '../commands/operations/more-functions.operation';
 import {
     AllFunctionsMenuItemFactory,
+    CalculationOptionsMenuItemFactory,
     CopyFormulaOnlyMenuItemFactory,
     InsertCommonFunctionMenuItemFactory,
     InsertDatabaseFunctionMenuItemFactory,
@@ -41,6 +43,7 @@ export const menuSchema: MenuSchemaType = {
     [RibbonFormulasGroup.BASIC]: {
         [`${InsertFunctionOperation.id}.common`]: {
             order: 0,
+            gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: false },
             menuItemFactory: InsertCommonFunctionMenuItemFactory,
             [MoreFunctionsOperation.id]: {
                 order: 0,
@@ -50,82 +53,49 @@ export const menuSchema: MenuSchemaType = {
         [`${InsertFunctionOperation.id}.financial`]: {
             order: 1,
             menuItemFactory: InsertFinancialFunctionMenuItemFactory,
-            [MoreFunctionsOperation.id]: {
-                order: 0,
-                menuItemFactory: AllFunctionsMenuItemFactory,
-            },
         },
         [`${InsertFunctionOperation.id}.logical`]: {
             order: 2,
             menuItemFactory: InsertLogicalFunctionMenuItemFactory,
-            [MoreFunctionsOperation.id]: {
-                order: 0,
-                menuItemFactory: AllFunctionsMenuItemFactory,
-            },
         },
         [`${InsertFunctionOperation.id}.text`]: {
             order: 3,
             menuItemFactory: InsertTextFunctionMenuItemFactory,
-            [MoreFunctionsOperation.id]: {
-                order: 0,
-                menuItemFactory: AllFunctionsMenuItemFactory,
-            },
         },
         [`${InsertFunctionOperation.id}.date`]: {
             order: 4,
             menuItemFactory: InsertDateFunctionMenuItemFactory,
-            [MoreFunctionsOperation.id]: {
-                order: 0,
-                menuItemFactory: AllFunctionsMenuItemFactory,
-            },
         },
         [`${InsertFunctionOperation.id}.lookup`]: {
             order: 5,
             menuItemFactory: InsertLookupFunctionMenuItemFactory,
-            [MoreFunctionsOperation.id]: {
-                order: 0,
-                menuItemFactory: AllFunctionsMenuItemFactory,
-            },
         },
         [`${InsertFunctionOperation.id}.math`]: {
             order: 6,
             menuItemFactory: InsertMathFunctionMenuItemFactory,
-            [MoreFunctionsOperation.id]: {
-                order: 0,
-                menuItemFactory: AllFunctionsMenuItemFactory,
-            },
         },
         [`${InsertFunctionOperation.id}.statistical`]: {
             order: 7,
             menuItemFactory: InsertStatisticalFunctionMenuItemFactory,
-            [MoreFunctionsOperation.id]: {
-                order: 0,
-                menuItemFactory: AllFunctionsMenuItemFactory,
-            },
         },
         [`${InsertFunctionOperation.id}.engineering`]: {
             order: 8,
             menuItemFactory: InsertEngineeringFunctionMenuItemFactory,
-            [MoreFunctionsOperation.id]: {
-                order: 0,
-                menuItemFactory: AllFunctionsMenuItemFactory,
-            },
         },
         [`${InsertFunctionOperation.id}.information`]: {
             order: 9,
             menuItemFactory: InsertInformationFunctionMenuItemFactory,
-            [MoreFunctionsOperation.id]: {
-                order: 0,
-                menuItemFactory: AllFunctionsMenuItemFactory,
-            },
         },
         [`${InsertFunctionOperation.id}.database`]: {
             order: 10,
             menuItemFactory: InsertDatabaseFunctionMenuItemFactory,
-            [MoreFunctionsOperation.id]: {
-                order: 0,
-                menuItemFactory: AllFunctionsMenuItemFactory,
-            },
+        },
+    },
+    [RibbonFormulasGroup.OTHERS]: {
+        [CalculationOptionsOperation.id]: {
+            order: 0,
+            gridLayout: { row: 1, column: 1, rowSpan: 2, columnSpan: 2, showLabel: true },
+            menuItemFactory: CalculationOptionsMenuItemFactory,
         },
     },
     [COPY_SPECIAL_MENU_ID]: {

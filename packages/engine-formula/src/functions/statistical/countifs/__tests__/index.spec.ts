@@ -15,22 +15,19 @@
  */
 
 import type { Injector, IWorkbookData } from '@univerjs/core';
+import { CellValueType, LocaleType } from '@univerjs/core';
+import { beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 import type { LexerNode } from '../../../../engine/analysis/lexer-node';
 import type { BaseAstNode } from '../../../../engine/ast-node/base-ast-node';
-import { CellValueType, LocaleType } from '@univerjs/core';
-import { beforeEach, describe, expect, it } from 'vitest';
 import { ErrorType } from '../../../../basics/error-type';
 import { Lexer } from '../../../../engine/analysis/lexer';
 import { AstTreeBuilder } from '../../../../engine/analysis/parser';
 import { Interpreter } from '../../../../engine/interpreter/interpreter';
 import { generateExecuteAstNodeData } from '../../../../engine/utils/ast-node-tool';
+import { createIndexedFormulaTestBed } from '../../../../services/__tests__/create-indexed-formula-test-bed';
 import { IFormulaCurrentConfigService } from '../../../../services/current-data.service';
-import { IFunctionService } from '../../../../services/function.service';
 import { IFormulaRuntimeService } from '../../../../services/runtime.service';
-import { createFunctionTestBed } from '../../../__tests__/create-function-test-bed';
 import { getObjectValue } from '../../../util';
-import { FUNCTION_NAMES_STATISTICAL } from '../../function-names';
-import { Countifs } from '../index';
 
 const getTestWorkbookData = (): IWorkbookData => {
     return {
@@ -57,6 +54,30 @@ const getTestWorkbookData = (): IWorkbookData => {
                             v: 4,
                             t: CellValueType.NUMBER,
                         },
+                        4: {
+                            v: 'User001',
+                            t: CellValueType.STRING,
+                        },
+                        5: {
+                            v: 'Active',
+                            t: CellValueType.STRING,
+                        },
+                        6: {
+                            v: 'AP_Clerk',
+                            t: CellValueType.STRING,
+                        },
+                        7: {
+                            v: 'AP_Clerk',
+                            t: CellValueType.STRING,
+                        },
+                        8: {
+                            v: 'Vendor_Master',
+                            t: CellValueType.STRING,
+                        },
+                        9: {
+                            v: 'High',
+                            t: CellValueType.STRING,
+                        },
                     },
                     1: {
                         0: {
@@ -74,6 +95,30 @@ const getTestWorkbookData = (): IWorkbookData => {
                         3: {
                             v: 5,
                             t: CellValueType.NUMBER,
+                        },
+                        4: {
+                            v: 'User001',
+                            t: CellValueType.STRING,
+                        },
+                        5: {
+                            v: 'Active',
+                            t: CellValueType.STRING,
+                        },
+                        6: {
+                            v: 'Vendor_Master',
+                            t: CellValueType.STRING,
+                        },
+                        7: {
+                            v: 'AR_Clerk',
+                            t: CellValueType.STRING,
+                        },
+                        8: {
+                            v: 'AR_Manager',
+                            t: CellValueType.STRING,
+                        },
+                        9: {
+                            v: 'Low',
+                            t: CellValueType.STRING,
                         },
                     },
                     2: {
@@ -93,6 +138,30 @@ const getTestWorkbookData = (): IWorkbookData => {
                             v: 6,
                             t: CellValueType.NUMBER,
                         },
+                        4: {
+                            v: 'User001',
+                            t: CellValueType.STRING,
+                        },
+                        5: {
+                            v: 'Active',
+                            t: CellValueType.STRING,
+                        },
+                        6: {
+                            v: 'AR_Clerk',
+                            t: CellValueType.STRING,
+                        },
+                        7: {
+                            v: 'Payroll_Admin',
+                            t: CellValueType.STRING,
+                        },
+                        8: {
+                            v: 'GL_Accountant',
+                            t: CellValueType.STRING,
+                        },
+                        9: {
+                            v: 'Low',
+                            t: CellValueType.STRING,
+                        },
                     },
                     3: {
                         0: {
@@ -109,6 +178,52 @@ const getTestWorkbookData = (): IWorkbookData => {
                         },
                         3: {
                             v: 7,
+                            t: CellValueType.NUMBER,
+                        },
+                    },
+                    4: {
+                        0: {
+                            v: 'Compa',
+                            t: CellValueType.STRING,
+                        },
+                        1: {
+                            v: '<0.90',
+                            t: CellValueType.STRING,
+                        },
+                        2: {
+                            v: 0,
+                            t: CellValueType.NUMBER,
+                        },
+                        3: {
+                            v: 0.86,
+                            t: CellValueType.NUMBER,
+                        },
+                    },
+                    5: {
+                        0: {
+                            v: 'Compa',
+                            t: CellValueType.STRING,
+                        },
+                        1: {
+                            v: '0.90-1.00',
+                            t: CellValueType.STRING,
+                        },
+                        2: {
+                            v: 5,
+                            t: CellValueType.NUMBER,
+                        },
+                    },
+                    6: {
+                        0: {
+                            v: 'Compa',
+                            t: CellValueType.STRING,
+                        },
+                        1: {
+                            v: '1.00-1.10',
+                            t: CellValueType.STRING,
+                        },
+                        2: {
+                            v: 15,
                             t: CellValueType.NUMBER,
                         },
                     },
@@ -130,15 +245,14 @@ describe('Test countifs function', () => {
     let calculate: (formula: string) => (string | number | boolean | null)[][] | string | number | boolean;
 
     beforeEach(() => {
-        const testBed = createFunctionTestBed(getTestWorkbookData());
+        const testBed = createIndexedFormulaTestBed(getTestWorkbookData());
+        onTestFinished(() => testBed.univer.dispose());
 
         get = testBed.get;
 
         lexer = get(Lexer);
         astTreeBuilder = get(AstTreeBuilder);
         interpreter = get(Interpreter);
-
-        const functionService = get(IFunctionService);
 
         const formulaCurrentConfigService = get(IFormulaCurrentConfigService);
 
@@ -169,10 +283,6 @@ describe('Test countifs function', () => {
             sheetItem.columnCount,
             testBed.sheetId,
             testBed.unitId
-        );
-
-        functionService.registerExecutors(
-            new Countifs(FUNCTION_NAMES_STATISTICAL.COUNTIFS)
         );
 
         calculate = (formula: string) => {
@@ -228,6 +338,39 @@ describe('Test countifs function', () => {
                 [2],
                 [1],
             ]);
+        });
+
+        it('Multiple array criteria are paired by position', async () => {
+            const result = await calculate('=COUNTIFS(A1:A4,">0",C1:C4,{3;5},D1:D4,{4;7})');
+            expect(result).toStrictEqual([
+                [1],
+                [0],
+            ]);
+        });
+
+        it('Array criteria remain paired inside SUMPRODUCT masks', async () => {
+            const result = await calculate('=SUMPRODUCT({0;1;1},COUNTIFS(E1:E3,"User001",F1:F3,"Active",G1:G3,{"AP_Clerk";"AR_Clerk";"Payroll_Admin"}),COUNTIFS(E1:E3,"User001",F1:F3,"Active",G1:G3,{"Vendor_Master";"AR_Manager";"GL_Accountant"}))');
+            expect(result).toBe(0);
+        });
+
+        it('COUNTIFS array results compare element-wise inside SUMPRODUCT masks', async () => {
+            const result = await calculate('=SUMPRODUCT(--({"High";"Low";"Low"}="Low"),--(COUNTIFS(E1:E3,"User001",F1:F3,"Active",G1:G3,{"AP_Clerk";"AR_Clerk";"Payroll_Admin"})>0),--(COUNTIFS(E1:E3,"User001",F1:F3,"Active",G1:G3,{"Vendor_Master";"AR_Manager";"GL_Accountant"})>0))');
+            expect(result).toBe(0);
+        });
+
+        it('COUNTIFS criteria ranges compare element-wise inside SUMPRODUCT masks', async () => {
+            const result = await calculate('=SUMPRODUCT(--(J1:J3="Low"),--(COUNTIFS(E1:E3,"User001",F1:F3,"Active",G1:G3,H1:H3)>0),--(COUNTIFS(E1:E3,"User001",F1:F3,"Active",G1:G3,I1:I3)>0))');
+            expect(result).toBe(0);
+        });
+
+        it('SUMPRODUCT uses scalar IF criteria without shifting range masks', async () => {
+            const result = await calculate('=SUMPRODUCT((A5:A7="Compa")*(B5:B7=IF(D5<0.9,"<0.90",IF(D5<1,"0.90-1.00",IF(D5<1.1,"1.00-1.10",">1.10"))))*C5:C7)');
+            expect(result).toBe(0);
+        });
+
+        it('Excludes blank cells in less-than text criteria', async () => {
+            const result = await calculate('=COUNTIFS(B5:B8,"<1 hour")');
+            expect(result).toBe(2);
         });
     });
 });

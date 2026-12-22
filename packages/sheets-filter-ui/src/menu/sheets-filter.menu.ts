@@ -16,57 +16,88 @@
 
 import type { IAccessor } from '@univerjs/core';
 import type { IMenuButtonItem, IMenuSelectorItem } from '@univerjs/ui';
-import { UniverInstanceType } from '@univerjs/core';
-import { RangeProtectionPermissionViewPoint, WorksheetFilterPermission, WorksheetViewPermission } from '@univerjs/sheets';
-import { ClearSheetsFilterCriteriaCommand, ReCalcSheetsFilterCommand, SheetsFilterService, SmartToggleSheetsFilterCommand } from '@univerjs/sheets-filter';
-
-import { getCurrentRangeDisable$, getObservableWithExclusiveRange$ } from '@univerjs/sheets-ui';
+import { IUniverInstanceService, SheetTypes, UniverInstanceType } from '@univerjs/core';
+import {
+    RangeProtectionPermissionViewPoint,
+    WorksheetFilterPermission,
+    WorksheetViewPermission,
+} from '@univerjs/sheets';
+import {
+    ClearSheetsFilterCriteriaCommand,
+    ReCalcSheetsFilterCommand,
+    SheetsFilterService,
+    SmartToggleSheetsFilterCommand,
+} from '@univerjs/sheets-filter';
+import {
+    deriveStateFromActiveSheet$,
+    getCurrentRangeDisable$,
+    getObservableWithExclusiveRange$,
+} from '@univerjs/sheets-ui';
 import { getMenuHiddenObservable, MenuItemType } from '@univerjs/ui';
 import { map, of, switchMap } from 'rxjs';
+import type { LocaleKey } from '../locale/types';
 
-export function SmartToggleFilterMenuItemFactory(accessor: IAccessor): IMenuSelectorItem {
+export function SmartToggleFilterMenuItemFactory(accessor: IAccessor): IMenuSelectorItem<LocaleKey> {
     const sheetsFilterService = accessor.get(SheetsFilterService);
 
     return {
         id: SmartToggleSheetsFilterCommand.id,
         type: MenuItemType.BUTTON_SELECTOR,
         icon: 'FilterIcon',
-        tooltip: 'sheets-filter.toolbar.smart-toggle-filter-tooltip',
+        tooltip: 'sheets-filter-ui.toolbar.smart-toggle-filter-tooltip',
         hidden$: getMenuHiddenObservable(accessor, UniverInstanceType.UNIVER_SHEET),
         activated$: sheetsFilterService.activeFilterModel$.pipe(map((model) => !!model)),
-        disabled$: getObservableWithExclusiveRange$(
-            accessor,
-            getCurrentRangeDisable$(
-                accessor,
-                {
-                    worksheetTypes: [WorksheetFilterPermission, WorksheetViewPermission],
-                    rangeTypes: [RangeProtectionPermissionViewPoint],
-                }
-            )
-        ),
+        disabled$: getFilterRangeDisabled$(accessor),
     };
 }
 
-export function ClearFilterCriteriaMenuItemFactory(accessor: IAccessor): IMenuButtonItem {
+export function ClearFilterCriteriaMenuItemFactory(accessor: IAccessor): IMenuButtonItem<LocaleKey> {
     const sheetsFilterService = accessor.get(SheetsFilterService);
 
     return {
         id: ClearSheetsFilterCriteriaCommand.id,
         type: MenuItemType.BUTTON,
-        title: 'sheets-filter.toolbar.clear-filter-criteria',
+        title: 'sheets-filter-ui.toolbar.clear-filter-criteria',
         hidden$: getMenuHiddenObservable(accessor, UniverInstanceType.UNIVER_SHEET),
-        disabled$: sheetsFilterService.activeFilterModel$.pipe(switchMap((model) => model?.hasCriteria$.pipe(map((m) => !m)) ?? of(true))),
+        disabled$: deriveStateFromActiveSheet$(accessor.get(IUniverInstanceService), true, ({ worksheet }) => {
+            if (worksheet.getConfig().type === SheetTypes.CHART) {
+                return of(true);
+            }
+            return sheetsFilterService.activeFilterModel$.pipe(
+                switchMap((model) => model?.hasCriteria$.pipe(map((hasCriteria) => !hasCriteria)) ?? of(true))
+            );
+        }),
     };
 }
 
-export function ReCalcFilterMenuItemFactory(accessor: IAccessor): IMenuButtonItem {
+export function ReCalcFilterMenuItemFactory(accessor: IAccessor): IMenuButtonItem<LocaleKey> {
     const sheetsFilterService = accessor.get(SheetsFilterService);
 
     return {
         id: ReCalcSheetsFilterCommand.id,
         type: MenuItemType.BUTTON,
-        title: 'sheets-filter.toolbar.re-calc-filter-conditions',
+        title: 'sheets-filter-ui.toolbar.re-calc-filter-conditions',
         hidden$: getMenuHiddenObservable(accessor, UniverInstanceType.UNIVER_SHEET),
-        disabled$: sheetsFilterService.activeFilterModel$.pipe(switchMap((model) => model?.hasCriteria$.pipe(map((m) => !m)) ?? of(true))),
+        disabled$: deriveStateFromActiveSheet$(accessor.get(IUniverInstanceService), true, ({ worksheet }) => {
+            if (worksheet.getConfig().type === SheetTypes.CHART) {
+                return of(true);
+            }
+            return sheetsFilterService.activeFilterModel$.pipe(
+                switchMap((model) => model?.hasCriteria$.pipe(map((hasCriteria) => !hasCriteria)) ?? of(true))
+            );
+        }),
     };
+}
+
+function getFilterRangeDisabled$(accessor: IAccessor) {
+    return getObservableWithExclusiveRange$(
+        accessor,
+        getCurrentRangeDisable$(accessor, {
+            // Filtering is allowed without workbook edit permission; without this explicit empty
+            // array the helper defaults to WorkbookEditablePermission and disables the menu.
+            workbookTypes: [],
+            worksheetTypes: [WorksheetFilterPermission, WorksheetViewPermission],
+            rangeTypes: [RangeProtectionPermissionViewPoint],
+        })
+    );
 }

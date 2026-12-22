@@ -15,10 +15,9 @@
  */
 
 import type { IMutation } from '@univerjs/core';
-import type { ISuperTable } from '../../basics/common';
-
-import type { ISuperTableOptionParam } from '../../services/super-table.service';
 import { CommandType } from '@univerjs/core';
+import type { ISuperTable, ISuperTableData } from '../../basics/common';
+import type { ISuperTableOptionParam } from '../../services/super-table.service';
 import { ISuperTableService } from '../../services/super-table.service';
 
 export interface ISetSuperTableMutationSearchParam {
@@ -26,8 +25,14 @@ export interface ISetSuperTableMutationSearchParam {
     tableName: string;
 }
 
+export interface IRemoveSuperTableMutationParam extends ISetSuperTableMutationSearchParam {
+    reference?: Pick<ISuperTable, 'sheetId' | 'range'>;
+}
+
 export interface ISetSuperTableMutationParam extends ISetSuperTableMutationSearchParam {
-    reference: ISuperTable;
+    oldTableName?: string;
+    /** Plain column data for RPC; Map remains accepted for existing local callers. */
+    reference: ISuperTableData | ISuperTable;
 }
 /**
  * In the formula engine, the mutation is solely responsible for communication between the worker and the main thread.
@@ -44,7 +49,7 @@ export const SetSuperTableMutation: IMutation<ISetSuperTableMutationParam> = {
     },
 };
 
-export const RemoveSuperTableMutation: IMutation<ISetSuperTableMutationSearchParam> = {
+export const RemoveSuperTableMutation: IMutation<IRemoveSuperTableMutationParam> = {
     id: 'formula.mutation.remove-super-table',
     type: CommandType.MUTATION,
     handler: (accessor, params) => {

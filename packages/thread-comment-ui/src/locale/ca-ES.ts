@@ -17,11 +17,11 @@
 import type enUS from './en-US';
 
 const locale: typeof enUS = {
-    threadCommentUI: {
+    'thread-comment-ui': {
+        mobile: { back: 'Enrere' },
         panel: {
             title: 'Gestió de comentaris',
             empty: 'Encara no hi ha comentaris',
-            filterEmpty: 'Cap resultat coincident',
             reset: 'Restableix el filtre',
             addComment: 'Afegeix un comentari',
             solved: 'Resolut',
@@ -29,12 +29,21 @@ const locale: typeof enUS = {
         editor: {
             placeholder: 'Respon o afegeix altres amb @',
             reply: 'Comenta',
+            cancelReply: 'Cancel·la la resposta al comentari',
             cancel: 'Cancel·la',
             save: 'Desa',
+            saveUnconfirmed: 'No s’ha pogut confirmar que s’hagi desat el comentari. L’esborrany es conserva. No es tornarà a provar automàticament. Comprova el fil abans de tornar-ho a provar.',
         },
         item: {
+            reply: 'Respon',
+            showOriginal: 'Mostra el comentari original',
+            backToReply: 'Torna a la resposta',
+            deletedComment: 'Comentari suprimit',
+            markResolved: 'Marca com a resolt',
+            markUnresolved: 'Marca com a no resolt',
             edit: 'Edita',
             delete: 'Elimina aquest comentari',
+            more: 'Més',
         },
         filter: {
             sheet: {

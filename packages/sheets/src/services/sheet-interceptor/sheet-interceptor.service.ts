@@ -31,8 +31,6 @@ import type {
     Workbook,
     Worksheet,
 } from '@univerjs/core';
-import type { ISheetLocation, ISheetRowLocation } from './utils/interceptor';
-
 import {
     composeInterceptors,
     createInterceptorKey,
@@ -46,7 +44,10 @@ import {
     Tools,
     UniverInstanceType,
 } from '@univerjs/core';
-import { INTERCEPTOR_POINT } from './interceptor-const';
+import { Subject } from 'rxjs';
+import type { ICellContentLocation } from './interceptor-const';
+import type { ISheetLocation, ISheetRowLocation } from './utils/interceptor';
+import { InterceptCellContentPriority, INTERCEPTOR_POINT } from './interceptor-const';
 
 export interface IBeforeCommandInterceptor {
     priority?: number;
@@ -87,8 +88,24 @@ interface ISheetLocationForEditor extends ISheetLocation {
     origin: Nullable<ICellData>;
 }
 
-type ICellContentComposedInterceptor = ReturnType<IComposeInterceptors<ICellDataForSheetInterceptor, ISheetLocation & { rawData: Nullable<ICellData> }>>;
+type ICellContentComposedInterceptor = ReturnType<IComposeInterceptors<ICellDataForSheetInterceptor, ICellContentLocation>>;
 type IRowFilteredComposedInterceptor = ReturnType<IComposeInterceptors<boolean, ISheetRowLocation>>;
+
+interface ISheetRowFilteredInterceptor extends IInterceptor<boolean, ISheetRowLocation> {
+    /**
+     * Return `false` only when this handler would not hide any row on the given worksheet.
+     * Handlers that cannot guarantee that must omit the hint; layout keeps the per-row chain.
+     * @internal
+     */
+    mayFilterRows?(unitId: string, subUnitId: string): boolean;
+    /**
+     * Set to `true` only when each row's filtered state depends solely on that row (or on
+     * filter state that explicitly invalidates the worksheet visibility cache), never on
+     * another row's visibility or height.
+     * @internal
+     */
+    rowIndependent?: boolean;
+}
 
 export const BEFORE_CELL_EDIT = createInterceptorKey<ICellDataForSheetInterceptor, ISheetLocationForEditor>('BEFORE_CELL_EDIT');
 export const AFTER_CELL_EDIT = createInterceptorKey<ICellDataForSheetInterceptor, ISheetLocationForEditor>('AFTER_CELL_EDIT');
@@ -111,6 +128,14 @@ export class SheetInterceptorService extends Disposable {
 
     private _composedInterceptorByKey: Map<string, ReturnType<IComposeInterceptors<any, any>>> = new Map();
     private _composedInterceptorVersion = 0;
+    private _rowFilteredVersion = 0;
+
+    private readonly _cellEditValidation$ = new Subject<ISheetLocation & { redoUndoId: string; validation: Promise<boolean> }>();
+    /**
+     * Single-cell editor submissions only. Observe the same result the editor awaits.
+     * @internal
+     */
+    readonly cellEditValidation$ = this._cellEditValidation$.asObservable();
 
     readonly writeCellInterceptor = new InterceptorManager({
         BEFORE_CELL_EDIT,
@@ -140,6 +165,17 @@ export class SheetInterceptorService extends Disposable {
             effect: InterceptorEffectEnum.Style | InterceptorEffectEnum.Value,
             handler: (_value) => _value,
         });
+        this.disposeWithMe(this.intercept(INTERCEPTOR_POINT.CELL_CONTENT, {
+            // Apply the display result after the public spill value and before number formatting.
+            priority: InterceptCellContentPriority.DISPLAY_VALUE,
+            effect: InterceptorEffectEnum.Value,
+            handler: (cell, { displayValue }, next) => {
+                if (displayValue === undefined) {
+                    return next(cell);
+                }
+                return next({ ...cell, v: displayValue?.v, t: displayValue?.t });
+            },
+        }));
 
         this.disposeWithMe(this.writeCellInterceptor.intercept(AFTER_CELL_EDIT, {
             priority: -1,
@@ -158,6 +194,7 @@ export class SheetInterceptorService extends Disposable {
     }
 
     override dispose(): void {
+        this._cellEditValidation$.complete();
         super.dispose();
 
         this._workbookDisposables.forEach((disposable) => disposable.dispose());
@@ -329,7 +366,7 @@ export class SheetInterceptorService extends Disposable {
 
     // #endregion
 
-    onValidateCell(workbook: Workbook, worksheet: Worksheet, row: number, col: number) {
+    onValidateCell(workbook: Workbook, worksheet: Worksheet, row: number, col: number, redoUndoId?: string) {
         const context: ISheetLocation = {
             subUnitId: worksheet.getSheetId(),
             unitId: workbook.getUnitId(),
@@ -339,7 +376,20 @@ export class SheetInterceptorService extends Disposable {
             col,
         };
 
-        return this.writeCellInterceptor.fetchThroughInterceptors(VALIDATE_CELL)(Promise.resolve(true), context);
+        const validation = this.writeCellInterceptor.fetchThroughInterceptors(VALIDATE_CELL)(Promise.resolve(true), context);
+        if (redoUndoId && validation && this._cellEditValidation$.observed) {
+            this._cellEditValidation$.next({ ...context, redoUndoId, validation });
+        }
+        return validation;
+    }
+
+    /**
+     * Register a row-filter handler that can report whether it may hide rows on a worksheet.
+     * See `ISheetRowFilteredInterceptor.mayFilterRows`.
+     * @internal
+     */
+    interceptRowFiltered(interceptor: ISheetRowFilteredInterceptor): IDisposable {
+        return this.intercept(INTERCEPTOR_POINT.ROW_FILTERED, interceptor);
     }
 
     intercept<T extends IInterceptor<any, any>>(name: T, interceptor: T): IDisposable {
@@ -376,9 +426,16 @@ export class SheetInterceptorService extends Disposable {
                 this._invalidateComposedInterceptors();
             }));
         } else {
+            const isRowFiltered = key === INTERCEPTOR_POINT.ROW_FILTERED as unknown as string;
+            if (isRowFiltered) {
+                this._rowFilteredVersion += 1;
+            }
             this._interceptorsByName.set(key, sortedInterceptors);
             return this.disposeWithMe(toDisposable(() => {
                 remove(this._interceptorsByName.get(key)!, interceptor);
+                if (isRowFiltered) {
+                    this._rowFilteredVersion += 1;
+                }
                 this._invalidateComposedInterceptors();
             }));
         }
@@ -433,6 +490,41 @@ export class SheetInterceptorService extends Disposable {
         return cache.interceptor;
     }
 
+    /**
+     * Monotonic counter incremented whenever a `ROW_FILTERED` handler is registered or disposed.
+     * @internal
+     */
+    getRowFilteredVersion(): number {
+        return this._rowFilteredVersion;
+    }
+
+    /**
+     * Whether every registered `ROW_FILTERED` handler guarantees that mutating a row's
+     * visibility or height cannot change the filtered status of any other row.
+     * Returns `undefined` when no `ROW_FILTERED` handlers are registered here so callers
+     * can still check `sheet.mayFilterRows()` for a direct view-model interceptor.
+     * @internal
+     */
+    areRowFiltersIndependent(): boolean | undefined {
+        const key = INTERCEPTOR_POINT.ROW_FILTERED as unknown as string;
+        const interceptors = this._interceptorsByName.get(key) as ISheetRowFilteredInterceptor[] | undefined;
+        if (!interceptors?.length) {
+            return undefined;
+        }
+        return interceptors.every((interceptor) => interceptor.rowIndependent === true);
+    }
+
+    /**
+     * Whether the row-filter chain may hide rows on the worksheet. The chain can be skipped only
+     * when every registered handler confirms it hides nothing here; a handler without the hint is
+     * treated as potentially filtering so third-party handlers keep the per-row path.
+     */
+    private _mayFilterRows(unitId: string, subUnitId: string): boolean {
+        const key = INTERCEPTOR_POINT.ROW_FILTERED as unknown as string;
+        const interceptors = this._interceptorsByName.get(key) as ISheetRowFilteredInterceptor[] | undefined;
+        return interceptors?.some((interceptor) => interceptor.mayFilterRows?.(unitId, subUnitId) !== false) ?? false;
+    }
+
     private _interceptWorkbook(workbook: Workbook): void {
         const disposables = new DisposableCollection();
         const unitId = workbook.getUnitId();
@@ -456,7 +548,8 @@ export class SheetInterceptorService extends Disposable {
                         col: number,
                         effect: InterceptorEffectEnum,
                         key?: string,
-                        filter?: (interceptor: IInterceptor<any, any>) => boolean
+                        filter?: (interceptor: IInterceptor<any, any>) => boolean,
+                        displayValue?: Pick<ICellData, 'v' | 't'> | null
                     ): Nullable<ICellData> {
                         const rawData = worksheet.getCellRaw(row, col);
                         const context = {
@@ -467,6 +560,7 @@ export class SheetInterceptorService extends Disposable {
                             worksheet,
                             workbook,
                             rawData,
+                            displayValue,
                         };
 
                         if (key === undefined && filter === undefined) {
@@ -483,6 +577,7 @@ export class SheetInterceptorService extends Disposable {
                 }));
 
                 sheetDisposables.add(viewModel.registerRowFilteredInterceptor({
+                    mayFilterRows: () => sheetInterceptorService._mayFilterRows(unitId, subUnitId),
                     getRowFiltered(row: number): boolean {
                         if (commonRowFilteredInterceptorVersion !== sheetInterceptorService._composedInterceptorVersion) {
                             commonRowFilteredInterceptor.interceptor = null;

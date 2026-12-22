@@ -14,17 +14,28 @@
  * limitations under the License.
  */
 
-import { describe, expect, it } from 'vitest';
+import { DateSystem } from '@univerjs/core';
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { Sum } from '..';
+import { getRegisteredFunction } from '../../../__tests__/registered-function-case';
 import { ErrorType } from '../../../../basics/error-type';
 import { stripErrorMargin } from '../../../../engine/utils/math-kit';
 import { ArrayValueObject, transformToValueObject } from '../../../../engine/value-object/array-value-object';
 import { ErrorValueObject } from '../../../../engine/value-object/base-value-object';
-import { BooleanValueObject, NullValueObject, NumberValueObject, StringValueObject } from '../../../../engine/value-object/primitive-object';
+import {
+    BooleanValueObject,
+    NullValueObject,
+    NumberValueObject,
+    StringValueObject,
+} from '../../../../engine/value-object/primitive-object';
 import { FUNCTION_NAMES_MATH } from '../../function-names';
-import { Sum } from '../index';
 
 describe('Test sum function', () => {
-    const testFunction = new Sum(FUNCTION_NAMES_MATH.SUM);
+    let testFunction: Sum;
+
+    beforeEach(() => {
+        testFunction = getRegisteredFunction(FUNCTION_NAMES_MATH.SUM);
+    });
 
     describe('Sum', () => {
         it('Var1 is number, var2 is number', () => {
@@ -44,6 +55,14 @@ describe('Test sum function', () => {
             const var2 = StringValueObject.create('2');
             const result = testFunction.calculate(var1, var2);
             expect(result.getValue()).toBe(3);
+        });
+
+        it('uses the date system bound to a date string', () => {
+            const date1900 = StringValueObject.create('1904-1-1').withDateSystem(DateSystem.Date1900);
+            const date1904 = StringValueObject.create('1904-1-1').withDateSystem(DateSystem.Date1904);
+
+            expect(testFunction.calculate(date1900).getValue()).toBe(1462);
+            expect(testFunction.calculate(date1904).getValue()).toBe(0);
         });
         it('Var1 is number, var2 is boolean', () => {
             const var1 = NumberValueObject.create(2);

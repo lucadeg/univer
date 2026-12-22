@@ -15,6 +15,7 @@
  */
 
 import type { Nullable } from '@univerjs/core';
+import { regexp } from '@univerjs/core';
 import type { ErrorType } from '../../basics/error-type';
 import type { IFormulaCurrentConfigService } from '../../services/current-data.service';
 import type { Lexer } from '../analysis/lexer';
@@ -22,27 +23,47 @@ import type { LexerNode } from '../analysis/lexer-node';
 import type { AstTreeBuilder } from '../analysis/parser';
 import type { AstRootNode } from '../ast-node/ast-root-node';
 import type { BaseAstNode } from '../ast-node/base-ast-node';
-import type { IFormulaDependencyTree } from '../dependency/dependency-tree';
-import { FormulaAstLRU } from '../../basics/cache-lru';
 import { ERROR_TYPE_SET } from '../../basics/error-type';
 import { ErrorNode } from '../ast-node/base-ast-node';
 
-const FORMULA_CACHE_LRU_COUNT = 5000;
+type IDirtyStringMap = Record<string, string>;
 
-export const FORMULA_AST_CACHE = new FormulaAstLRU<AstRootNode>(FORMULA_CACHE_LRU_COUNT);
+const DIRTY_DEFINED_NAME_SET_CACHE = new WeakMap<IDirtyStringMap, Set<string>>();
+const DIRTY_SUPER_TABLE_PATTERN_CACHE = new WeakMap<IDirtyStringMap, RegExp | null>();
 
-export function generateAstNode(unitId: string, formulaString: string, lexer: Lexer, astTreeBuilder: AstTreeBuilder, currentConfigService: IFormulaCurrentConfigService): AstRootNode {
+export function generateAstNode(
+    unitId: string,
+    formulaString: string,
+    lexer: Lexer,
+    astTreeBuilder: AstTreeBuilder,
+    currentConfigService: IFormulaCurrentConfigService,
+    subUnitId?: string,
+    definedNameRefOffsetX = 0,
+    definedNameRefOffsetY = 0
+): AstRootNode {
+    if (subUnitId) {
+        currentConfigService.setExecuteUnitId(unitId);
+        currentConfigService.setExecuteSubUnitId(subUnitId);
+    }
+
+    const executeSubUnitId = subUnitId ?? currentConfigService.getExecuteSubUnitId() ?? '';
+    const cache = astTreeBuilder.cacheService;
+    const cacheKey = `${unitId}:${executeSubUnitId}:${definedNameRefOffsetX}:${definedNameRefOffsetY}:${formulaString}`;
     // refOffsetX and refOffsetY are separated by -, otherwise x:1 y:10 will be repeated with x:11 y:0
-    let astNode: Nullable<AstRootNode> = FORMULA_AST_CACHE.get(`${unitId}${formulaString}`);
+    let astNode: Nullable<AstRootNode> = cache.getAst(cacheKey);
 
-    const noCache = checkIsChangedByDefinedName(unitId, formulaString, currentConfigService);
+    // Dirty registry metadata invalidates the cached AST for this calculation because
+    // defined names and SuperTable references are resolved while the AST is built.
+    const shouldRebuildAst =
+        checkIsChangedByDefinedName(unitId, formulaString, currentConfigService) ||
+        checkIsChangedBySuperTable(unitId, formulaString, currentConfigService);
 
-    if (!noCache && astNode && !isDirtyDefinedForNode(astNode, currentConfigService)) {
+    if (!shouldRebuildAst && astNode && !isDirtyDefinedForNode(astNode, currentConfigService, unitId)) {
         // astNode.setRefOffset(refOffsetX, refOffsetY);
         return astNode;
     }
 
-    const lexerNode = lexer.treeBuilder(formulaString);
+    const lexerNode = lexer.treeBuilder(formulaString, true, unitId, definedNameRefOffsetX, definedNameRefOffsetY);
 
     if (ERROR_TYPE_SET.has(lexerNode as ErrorType)) {
         return ErrorNode.create(lexerNode as ErrorType);
@@ -58,9 +79,11 @@ export function generateAstNode(unitId: string, formulaString: string, lexer: Le
     }
 
     // astNode.setRefOffset(refOffsetX, refOffsetY);
-    if (!noCache) {
-        FORMULA_AST_CACHE.set(`${unitId}${formulaString}`, astNode);
-    }
+    // Rebuilding and caching are separate concerns: dirty metadata prevents reading
+    // the old AST, while the newly parsed AST reflects the current registry and must
+    // replace it. Otherwise, after the dirty map is cleared, an ordinary range
+    // recalculation can fall back to the stale pre-registration AST.
+    cache.setAst(cacheKey, unitId, astNode);
 
     return astNode;
 }
@@ -75,25 +98,55 @@ function checkIsChangedByDefinedName(unitId: string, formula: string, currentCon
         return false;
     }
 
-    const formulaText = normalizeFormulaText(formula);
-    const names = Object.keys(unitDefinedNameMap);
-    for (let i = 0, len = names.length; i < len; i++) {
-        // Dirty defined-name entries use the changed formula text as the key.
-        if (normalizeFormulaText(names[i]) === formulaText) {
-            return true;
-        }
-    }
-
-    return false;
+    // Dirty defined-name entries use the changed formula text as the key.
+    return getNormalizedDirtyDefinedNameSet(unitDefinedNameMap).has(normalizeFormulaText(formula));
 }
 
 function normalizeFormulaText(formula: string): string {
     return formula.startsWith('=') ? formula.slice(1) : formula;
 }
 
-function isDirtyDefinedForNode(node: BaseAstNode, currentConfigService: IFormulaCurrentConfigService) {
+function checkIsChangedBySuperTable(unitId: string, formula: string, currentConfigService: IFormulaCurrentConfigService): boolean {
+    const getDirtySuperTableMap = currentConfigService.getDirtySuperTableMap?.bind(currentConfigService);
+    const changedSuperTableMap = getDirtySuperTableMap?.();
+    const unitSuperTableMap = changedSuperTableMap?.[unitId];
+
+    if (unitSuperTableMap == null) {
+        return false;
+    }
+
+    const tableReferencePattern = getDirtySuperTableReferencePattern(unitSuperTableMap);
+    return tableReferencePattern?.test(normalizeFormulaText(formula)) ?? false;
+}
+
+function getNormalizedDirtyDefinedNameSet(unitDefinedNameMap: IDirtyStringMap): Set<string> {
+    let normalizedNameSet = DIRTY_DEFINED_NAME_SET_CACHE.get(unitDefinedNameMap);
+    if (normalizedNameSet == null) {
+        normalizedNameSet = new Set(Object.keys(unitDefinedNameMap).map(normalizeFormulaText));
+        DIRTY_DEFINED_NAME_SET_CACHE.set(unitDefinedNameMap, normalizedNameSet);
+    }
+
+    return normalizedNameSet;
+}
+
+function getDirtySuperTableReferencePattern(unitSuperTableMap: IDirtyStringMap): RegExp | null {
+    let tableReferencePattern = DIRTY_SUPER_TABLE_PATTERN_CACHE.get(unitSuperTableMap);
+    if (tableReferencePattern === undefined) {
+        const tableNames = Object.keys(unitSuperTableMap)
+            .filter((tableName) => tableName.length > 0);
+
+        tableReferencePattern = tableNames.length > 0
+            ? regexp.createRegExpFromSafeFragment(`(^|[^A-Za-z0-9_])${regexp.or(...tableNames)}(\\s*\\[|$|[^A-Za-z0-9_])`, 'i')
+            : null;
+        DIRTY_SUPER_TABLE_PATTERN_CACHE.set(unitSuperTableMap, tableReferencePattern);
+    }
+
+    return tableReferencePattern;
+}
+
+function isDirtyDefinedForNode(node: BaseAstNode, currentConfigService: IFormulaCurrentConfigService, unitId: string) {
     const definedNameMap = currentConfigService.getDirtyDefinedNameMap();
-    const executeUnitId = currentConfigService.getExecuteUnitId();
+    const executeUnitId = unitId;
     if (executeUnitId != null && definedNameMap[executeUnitId] != null) {
         const names = Object.keys(definedNameMap[executeUnitId]!);
         for (let i = 0, len = names.length; i < len; i++) {
@@ -104,19 +157,5 @@ function isDirtyDefinedForNode(node: BaseAstNode, currentConfigService: IFormula
         }
     }
 
-    return false;
-}
-
-export function includeDefinedName(tree: IFormulaDependencyTree, node: Nullable<AstRootNode>, currentConfigService: IFormulaCurrentConfigService) {
-    /**
-     * Detect whether the dirty map contains a defined name.
-     */
-    // const node = tree.nodeData?.node;
-    if (node != null) {
-        const dirtyDefinedName = isDirtyDefinedForNode(node, currentConfigService);
-        if (dirtyDefinedName) {
-            return true;
-        }
-    }
     return false;
 }

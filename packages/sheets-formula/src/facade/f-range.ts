@@ -23,13 +23,15 @@ import { FRange } from '@univerjs/sheets/facade';
  */
 export interface IFRangeEngineFormulaMixin {
     /**
-     * Get formula errors in the current range
+     * Read stored formula errors in this range without recalculating.
+     * Includes cells with a formula, a shared-formula ID, or a recorded array-formula result.
+     * Skips standalone cached error values and formulas that return literal text such as `="#DIV/0!"`.
      * @returns {ISheetFormulaError[]} Array of formula errors in the range
      * @example
      * ```typescript
-     * const range = univerAPI.getActiveWorkbook()
-     *   .getActiveSheet()
-     *   .getRange('A1:B10');
+     * const fWorksheet = univerAPI.getActiveWorkbook().getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
+     * const range = fWorksheet.getRange('A1:B10');
      * const errors = range.getFormulaError();
      * console.log('Formula errors in range:', errors);
      * ```

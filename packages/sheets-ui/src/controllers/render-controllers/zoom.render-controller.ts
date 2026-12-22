@@ -16,8 +16,21 @@
 
 import type { Workbook } from '@univerjs/core';
 import type { IRenderContext, IRenderModule, IWheelEvent } from '@univerjs/engine-render';
-import { Disposable, DOCS_FORMULA_BAR_EDITOR_UNIT_ID_KEY, FOCUSING_SHEET, ICommandService, IContextService, Inject, Optional } from '@univerjs/core';
+import {
+    BooleanNumber,
+    Disposable,
+    DOCS_FORMULA_BAR_EDITOR_UNIT_ID_KEY,
+    FOCUSING_SHEET,
+    ICommandService,
+    IContextService,
+    Inject,
+    Optional,
+    SheetTypes,
+} from '@univerjs/core';
+import { getNextWheelZoomRatio } from '@univerjs/engine-render';
+import { merge } from 'rxjs';
 import { SetZoomRatioCommand } from '../../commands/commands/set-zoom-ratio.command';
+import { SHEET_ZOOM_RANGE } from '../../common/keys';
 import { IEditorBridgeService } from '../../services/editor-bridge.service';
 import { SheetSkeletonManagerService } from '../../services/sheet-skeleton-manager.service';
 import { getSheetObject } from '../utils/component-tools';
@@ -35,17 +48,28 @@ export class SheetsZoomRenderController extends Disposable implements IRenderMod
     ) {
         super();
 
-        this._initSkeletonListener();
+        this._initWorksheetListener();
         this._initZoomEventListener();
     }
 
-    updateZoom(worksheetId: string, zoomRatio: number): boolean {
+    updateZoom(worksheetId: string, zoomRatio: number, zoomToFit?: BooleanNumber): boolean {
         const worksheet = this._context.unit.getSheetBySheetId(worksheetId);
-        if (!worksheet) return false;
+        if (!worksheet) {
+            return false;
+        }
 
-        worksheet.getConfig().zoomRatio = zoomRatio;
+        const sheetConfig = worksheet.getConfig();
+        const isChartSheet = sheetConfig.type === SheetTypes.CHART;
+        if (isChartSheet) {
+            sheetConfig.zoomToFit = zoomToFit ?? BooleanNumber.FALSE;
+        }
+
+        const nextZoomRatio = isChartSheet && zoomToFit === BooleanNumber.TRUE
+            ? Math.min(SHEET_ZOOM_RANGE[1], Math.max(SHEET_ZOOM_RANGE[0], zoomRatio * 100)) / 100
+            : zoomRatio;
+        sheetConfig.zoomRatio = nextZoomRatio;
         if (worksheet === this._context.unit.getActiveSheet()) {
-            this._updateViewZoom(zoomRatio);
+            this._updateViewZoom(nextZoomRatio);
         }
 
         return true;
@@ -68,23 +92,17 @@ export class SheetsZoomRenderController extends Disposable implements IRenderMod
                     }
                 }
 
-                const deltaFactor = Math.abs(e.deltaX);
-                let ratioDelta = deltaFactor < 40 ? 0.2 : deltaFactor < 80 ? 0.4 : 0.2;
-                ratioDelta *= e.deltaY > 0 ? -1 : 1;
-                if (scene.scaleX < 1) {
-                    ratioDelta /= 2;
-                }
-
                 const workbook = this._context.unit;
                 const sheet = workbook.getActiveSheet();
-                if (!sheet) return;
+                if (!sheet) {
+                    return;
+                }
 
                 const currentRatio = sheet.getZoomRatio();
-                let nextRatio = +Number.parseFloat(`${currentRatio + ratioDelta}`).toFixed(1);
-                nextRatio = nextRatio >= 4 ? 4 : nextRatio <= 0.1 ? 0.1 : nextRatio;
+                const nextRatio = getNextWheelZoomRatio(currentRatio, e);
 
                 this._commandService.executeCommand(SetZoomRatioCommand.id, {
-                    zoomRatio: Math.round(nextRatio * 10) / 10,
+                    zoomRatio: nextRatio,
                     unitId: workbook.getUnitId(),
                     subUnitId: sheet.getSheetId(),
                 });
@@ -95,15 +113,12 @@ export class SheetsZoomRenderController extends Disposable implements IRenderMod
     }
 
     private _zoom: number;
-    private _initSkeletonListener() {
-        this.disposeWithMe(this._sheetSkeletonManagerService.currentSkeleton$.subscribe((param) => {
-            if (param == null) {
+    private _initWorksheetListener() {
+        this.disposeWithMe(merge(this._context.unit.activeSheet$, this._sheetSkeletonManagerService.currentSkeleton$).subscribe(() => {
+            const worksheet = this._context.unit.getActiveSheet();
+            if (!worksheet) {
                 return;
             }
-
-            const workbook = this._context.unit;
-            const worksheet = workbook.getActiveSheet();
-            if (!worksheet) return;
 
             const zoomRatio = worksheet.getZoomRatio() || 1;
             if (this._zoom !== zoomRatio) {

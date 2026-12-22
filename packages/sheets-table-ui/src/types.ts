@@ -14,15 +14,30 @@
  * limitations under the License.
  */
 
+import type { RecordValue } from '@univerjs/core';
+
 export enum FilterByEnum {
     Items = 'items',
+    Color = 'color',
     Condition = 'condition',
+}
+
+export interface ITableFilterColorItem {
+    color: string | null;
+    checked: boolean;
+}
+
+export interface ITableFilterColorList {
+    cellFillColors: ITableFilterColorItem[];
+    cellTextColors: ITableFilterColorItem[];
 }
 
 export interface IFilterByValueWithTreeItem {
     title: string;
     key: string;
     leaf: boolean;
+    valueKey?: string;
+    recordValue?: RecordValue;
     originValues?: Set<string>;
     children?: IFilterByValueWithTreeItem[];
 }

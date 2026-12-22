@@ -17,16 +17,62 @@
 import type { Dependency, ICellData, IDisposable, IRange, IWorkbookData, Nullable, Workbook } from '@univerjs/core';
 import type { ISetRangeValuesMutationParams } from '@univerjs/sheets';
 import type { ICellDataWithSpanInfo } from '@univerjs/sheets-ui';
-import { DisposableCollection, ICommandService, ILogService, Inject, Injector, IUniverInstanceService, LocaleService, LocaleType, LogLevel, ObjectMatrix, Plugin, RANGE_TYPE, UndoCommand, Univer, UniverInstanceType } from '@univerjs/core';
-import { CalculateFormulaService, DefinedNamesService, FormulaCurrentConfigService, FormulaDataModel, FormulaRuntimeService, HyperlinkEngineFormulaService, ICalculateFormulaService, IDefinedNamesService, IFormulaCurrentConfigService, IFormulaRuntimeService, IHyperlinkEngineFormulaService, LexerTreeBuilder, SetArrayFormulaDataMutation, SetFormulaDataMutation } from '@univerjs/engine-formula';
+import {
+    BooleanNumber,
+    DisposableCollection,
+    FormulaType,
+    ICommandService,
+    ILogService,
+    Injector,
+    IUniverInstanceService,
+    LocaleService,
+    LocaleType,
+    LogLevel,
+    ObjectMatrix,
+    RANGE_TYPE,
+    UndoCommand,
+    Univer,
+    UniverInstanceType,
+} from '@univerjs/core';
+import { CalculateFormulaService, FormulaCurrentConfigService, FormulaDataModel, FormulaResultService, FormulaRuntimeService, ICalculateFormulaService, IFormulaCurrentConfigService, IFormulaRuntimeService, LexerTreeBuilder, SetArrayFormulaDataMutation, SetFormulaDataMutation, UniverFormulaEnginePlugin } from '@univerjs/engine-formula';
 import { IRenderManagerService, RenderManagerService } from '@univerjs/engine-render';
-import { discreteRangeToRange, MoveRangeMutation, SetRangeValuesMutation, SetSelectionsOperation, SetWorksheetActiveOperation, SetWorksheetRowAutoHeightMutation, SheetInterceptorService, SheetSkeletonService, SheetsSelectionsService } from '@univerjs/sheets';
+import {
+    discreteRangeToRange,
+    MoveRangeMutation,
+    SetRangeValuesMutation,
+    SetSelectionsOperation,
+    SetWorksheetActiveOperation,
+    SetWorksheetRowAutoHeightMutation,
+    SheetInterceptorService,
+    SheetSkeletonService,
+    SheetsSelectionsService,
+} from '@univerjs/sheets';
 import { UpdateFormulaController } from '@univerjs/sheets-formula';
-import { COPY_TYPE, IMarkSelectionService, ISheetClipboardService, ISheetSelectionRenderService, PREDEFINED_HOOK_NAME_PASTE, SheetClipboardController, SheetClipboardService, SheetSelectionRenderService, SheetSkeletonManagerService } from '@univerjs/sheets-ui';
-import { BrowserClipboardService, DesktopMessageService, IClipboardInterfaceService, IMessageService, INotificationService, IPlatformService, IUIPartsService, UIPartsService } from '@univerjs/ui';
+import {
+    COPY_TYPE,
+    IMarkSelectionService,
+    ISheetClipboardService,
+    ISheetSelectionRenderService,
+    PREDEFINED_HOOK_NAME_COPY,
+    PREDEFINED_HOOK_NAME_PASTE,
+    SheetClipboardController,
+    SheetClipboardService,
+    SheetSelectionRenderService,
+    SheetSkeletonManagerService,
+} from '@univerjs/sheets-ui';
+import {
+    BrowserClipboardService,
+    DesktopMessageService,
+    IClipboardInterfaceService,
+    IMessageService,
+    INotificationService,
+    IPlatformService,
+    IUIPartsService,
+    UIPartsService,
+} from '@univerjs/ui';
 import { BehaviorSubject } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { getSetCellFormulaMutations } from '../formula-clipboard.controller';
+import { FormulaClipboardController, getSetCellFormulaMutations } from '../formula-clipboard.controller';
 import { createCommandTestBed } from './create-command-test-bed';
 
 interface ITestSheetClipboardService extends ISheetClipboardService {
@@ -39,7 +85,6 @@ interface ITestSheetClipboardService extends ISheetClipboardService {
         matrixFragment: Nullable<ObjectMatrix<ICellDataWithSpanInfo>>;
         copyId: string;
     };
-    _pasteInternal: (copyId: string, pasteType: string) => Promise<boolean>;
 }
 
 class testMarkSelectionService {
@@ -82,6 +127,112 @@ class testPlatformService {
     isLinux: boolean = false;
 }
 
+describe('FormulaClipboardController formula-only copy hook', () => {
+    it('copies only formulas, resolves shared formula strings and reports filtered rows', () => {
+        const hooks: any[] = [];
+        const worksheet = {
+            getSheetId: () => 'sheet1',
+            getUnitId: () => 'unit1',
+            getCellRaw: (row: number, col: number) => {
+                if (row === 0 && col === 0) return { f: '=A1' };
+                if (row === 0 && col === 1) return { si: 'shared-1' };
+                if (row === 0 && col === 2) return { v: 10 };
+                return null;
+            },
+            getRowFiltered: (row: number) => row === 2,
+        };
+        const workbook = {
+            getSheetBySheetId: () => worksheet,
+        };
+        const controller = new FormulaClipboardController(
+            {
+                getUnit: () => workbook,
+                getCurrentUnitOfType: () => ({ getActiveSheet: () => worksheet }),
+            } as never,
+            {} as never,
+            {
+                addClipboardHook: (hook: unknown) => {
+                    hooks.push(hook);
+                    return { dispose: () => undefined };
+                },
+            } as never,
+            {} as never,
+            { getFormulaStringByCell: () => '=A2' } as never
+        );
+        const formulaOnlyHook = hooks.find((hook) => hook.id === PREDEFINED_HOOK_NAME_COPY.SPECIAL_COPY_FORMULA_ONLY);
+
+        formulaOnlyHook.onBeforeCopy('unit1', 'sheet1');
+
+        expect(formulaOnlyHook.onCopyCellContent(0, 0)).toBe('=A1');
+        expect(formulaOnlyHook.onCopyCellContent(0, 1)).toBe('=A2');
+        expect(formulaOnlyHook.onCopyCellContent(0, 2)).toBe('');
+        expect(formulaOnlyHook.getFilteredOutRows('unit1', 'sheet1', {
+            startRow: 0,
+            endRow: 3,
+            startColumn: 0,
+            endColumn: 0,
+        })).toEqual([2]);
+
+        formulaOnlyHook.onAfterCopy();
+        expect(formulaOnlyHook.onCopyCellContent(0, 0)).toBe('');
+
+        controller.dispose();
+    });
+
+    it('writes formulas to copy matrices and clears non-formula cells in formula-only copy', () => {
+        const hooks: any[] = [];
+        const worksheet = {
+            getSheetId: () => 'sheet1',
+            getUnitId: () => 'unit1',
+            getCellRaw: () => null,
+            getRowFiltered: () => false,
+        };
+        const workbook = {
+            getSheetBySheetId: () => worksheet,
+        };
+        const controller = new FormulaClipboardController(
+            {
+                getUnit: () => workbook,
+                getCurrentUnitOfType: () => ({ getActiveSheet: () => worksheet }),
+            } as never,
+            {} as never,
+            {
+                addClipboardHook: (hook: unknown) => {
+                    hooks.push(hook);
+                    return { dispose: () => undefined };
+                },
+            } as never,
+            {} as never,
+            { getFormulaStringByCell: () => '=A2' } as never
+        );
+        const formulaOnlyHook = hooks.find((hook) => hook.id === PREDEFINED_HOOK_NAME_COPY.SPECIAL_COPY_FORMULA_ONLY);
+        const matrix = new ObjectMatrix<ICellDataWithSpanInfo>({
+            0: {
+                0: { f: '=A1' },
+                1: { si: 'shared-1' },
+                2: { v: 10 },
+            },
+        });
+        const matrixFragment = new ObjectMatrix<ICellDataWithSpanInfo>();
+        const plainMatrix = new ObjectMatrix<ICellDataWithSpanInfo>();
+
+        formulaOnlyHook.onBeforeCopy('unit1', 'sheet1');
+        formulaOnlyHook.handleMatrixOnCell(0, 0, 0, 0, matrix, matrixFragment, plainMatrix);
+        formulaOnlyHook.handleMatrixOnCell(0, 1, 0, 1, matrix, matrixFragment, plainMatrix);
+        formulaOnlyHook.handleMatrixOnCell(0, 2, 0, 2, matrix, matrixFragment, plainMatrix);
+
+        expect(matrixFragment.getValue(0, 0)).toMatchObject({ f: '=A1' });
+        expect(plainMatrix.getValue(0, 0)).toMatchObject({ f: '=A1', displayV: '=A1' });
+        expect(matrixFragment.getValue(0, 1)).toMatchObject({ f: '=A2' });
+        expect(plainMatrix.getValue(0, 1)).toMatchObject({ f: '=A2', displayV: '=A2' });
+        expect(matrixFragment.getValue(0, 2)).toMatchObject({ v: null, f: null, si: null, p: null });
+        expect(plainMatrix.getValue(0, 2)).toMatchObject({ v: null, f: null, si: null, p: null });
+        expect(matrix.getValue(0, 2)).toMatchObject({ v: null, f: null, si: null, p: null });
+
+        controller.dispose();
+    });
+});
+
 export function clipboardTestBed(workbookData?: IWorkbookData, dependencies?: Dependency[]) {
     const univer = new Univer();
     const injector = univer.__getInjector();
@@ -90,18 +241,12 @@ export function clipboardTestBed(workbookData?: IWorkbookData, dependencies?: De
     /**
      * This plugin hooks into Sheet's DI system to expose API to test scripts
      */
-    class TestPlugin extends Plugin {
+    class TestPlugin extends UniverFormulaEnginePlugin {
         static override pluginName = 'test-plugin';
         static override type = UniverInstanceType.UNIVER_SHEET;
 
-        constructor(
-            _config: undefined,
-            @Inject(Injector) override readonly _injector: Injector
-        ) {
-            super();
-        }
-
         override onStarting(): void {
+            super.onStarting();
             const injector = this._injector;
             injector.add([IUIPartsService, { useClass: UIPartsService }]);
             injector.add([SheetsSelectionsService]);
@@ -119,25 +264,24 @@ export function clipboardTestBed(workbookData?: IWorkbookData, dependencies?: De
 
             injector.add([SheetClipboardController, { useValue: sheetClipboardController }]);
             injector.add([SheetInterceptorService]);
+            injector.add([FormulaResultService]);
             injector.add([ICalculateFormulaService, { useClass: CalculateFormulaService }]);
-            injector.add([FormulaDataModel]);
-            injector.add([LexerTreeBuilder]);
-            injector.add([IDefinedNamesService, { useClass: DefinedNamesService }]);
-            injector.add([IHyperlinkEngineFormulaService, { useClass: HyperlinkEngineFormulaService }]);
             injector.add([IFormulaRuntimeService, { useClass: FormulaRuntimeService }]);
             injector.add([IFormulaCurrentConfigService, { useClass: FormulaCurrentConfigService }]);
             injector.add([SheetSkeletonService]);
 
-            dependencies?.forEach((d) => injector.add(d));
+            dependencies?.forEach((d) => injector.replace(d.length === 1 ? [d[0], { useClass: d[0] }] : d));
 
             const localeService = injector.get(LocaleService);
             localeService.load({});
 
             injector.get(IUIPartsService);
         }
+
+        override onReady(): void {}
     }
 
-    univer.registerPlugin(TestPlugin);
+    univer.registerPlugin(TestPlugin, { notExecuteFormula: true });
     const sheet = univer.createUnit<IWorkbookData, Workbook>(UniverInstanceType.UNIVER_SHEET, workbookData || {});
 
     const univerInstanceService = get(IUniverInstanceService);
@@ -175,6 +319,7 @@ export function clipboardTestBed(workbookData?: IWorkbookData, dependencies?: De
         activated$: new BehaviorSubject(true),
         activate: () => {},
         deactivate: () => {},
+        isDisposed: () => false,
     });
 
     return {
@@ -269,6 +414,7 @@ describe('Test cut command with formulas', () => {
     beforeEach(() => {
         const testBed = clipboardTestBed(createFormulaClipboardWorkbookData(), [
             [UpdateFormulaController],
+            [FormulaClipboardController],
         ]);
 
         univer = testBed.univer;
@@ -284,6 +430,7 @@ describe('Test cut command with formulas', () => {
         sheetClipboardService = get(ISheetClipboardService);
 
         get(UpdateFormulaController);
+        get(FormulaClipboardController);
 
         getValues = (
             startRow: number,
@@ -293,7 +440,7 @@ describe('Test cut command with formulas', () => {
             sheetId: string = 'sheet1'
         ): Array<Array<Nullable<ICellData>>> | undefined =>
             get(IUniverInstanceService)
-                .getUniverSheetInstance('test')
+                .getUnit<Workbook>('test', UniverInstanceType.UNIVER_SHEET)
                 ?.getSheetBySheetId(sheetId)
                 ?.getRange(startRow, startColumn, endRow, endColumn)
                 .getValues();
@@ -301,6 +448,97 @@ describe('Test cut command with formulas', () => {
 
     afterEach(() => {
         univer.dispose();
+    });
+
+    it.each([BooleanNumber.FALSE, BooleanNumber.TRUE])(
+        'pastes cross-page formula payload with relative reference offsets and array metadata (%s)',
+        async (fd) => {
+            get(SheetsSelectionsService).addSelections([
+                {
+                    range: { startRow: 4, startColumn: 3, endRow: 4, endColumn: 3, rangeType: RANGE_TYPE.NORMAL },
+                    primary: null,
+                    style: null,
+                },
+            ]);
+
+            const formulaItem = {
+                types: ['web application/x-univer-sheets-formula', 'text/html'],
+                getType: async (type: string) => {
+                    if (type === 'web application/x-univer-sheets-formula') {
+                        return new Blob([JSON.stringify({
+                            rowCount: 1,
+                            columnCount: 1,
+                            origin: {
+                                row: 1,
+                                column: 1,
+                            },
+                            formulas: [
+                                {
+                                    row: 0,
+                                    column: 0,
+                                    f: '=C2',
+                                    ft: FormulaType.ARRAY,
+                                    fd,
+                                },
+                            ],
+                        })], { type });
+                    }
+
+                    return new Blob([
+                        '<google-sheets-html-origin><table><tbody><tr><td>formula result</td></tr></tbody></table></google-sheets-html-origin>',
+                    ], { type });
+                },
+            } as unknown as ClipboardItem;
+
+            await sheetClipboardService.paste(formulaItem);
+
+            expect(getValues(4, 3, 4, 3)?.[0][0]?.f).toBe('=E5');
+            expect(getValues(4, 3, 4, 3)?.[0][0]?.ft).toBe(FormulaType.ARRAY);
+            expect(getValues(4, 3, 4, 3)?.[0][0]?.fd).toBe(fd);
+        }
+    );
+
+    it('keeps non-formula html cells when formula payload restores formulas', async () => {
+        get(SheetsSelectionsService).addSelections([
+            {
+                range: { startRow: 4, startColumn: 3, endRow: 4, endColumn: 4, rangeType: RANGE_TYPE.NORMAL },
+                primary: null,
+                style: null,
+            },
+        ]);
+
+        const formulaItem = {
+            types: ['web application/x-univer-sheets-formula', 'text/html'],
+            getType: async (type: string) => {
+                if (type === 'web application/x-univer-sheets-formula') {
+                    return new Blob([JSON.stringify({
+                        rowCount: 1,
+                        columnCount: 2,
+                        origin: {
+                            row: 1,
+                            column: 1,
+                        },
+                        formulas: [
+                            {
+                                row: 0,
+                                column: 1,
+                                f: '=B2',
+                            },
+                        ],
+                    })], { type });
+                }
+
+                return new Blob([
+                    '<google-sheets-html-origin><table><tbody><tr><td>10</td><td>10</td></tr></tbody></table></google-sheets-html-origin>',
+                ], { type });
+            },
+        } as unknown as ClipboardItem;
+
+        await sheetClipboardService.paste(formulaItem);
+
+        const values = getValues(4, 3, 4, 4);
+        expect(values?.[0][0]?.v).toBe(10);
+        expect(values?.[0][1]?.f).toBe('=D5');
     });
 
     async function cutPaste(
@@ -311,7 +549,7 @@ describe('Test cut command with formulas', () => {
     ) {
         const testSheetClipboardService = sheetClipboardService as ITestSheetClipboardService;
         const copyContentCache = sheetClipboardService.copyContentCache();
-        const workbook = get(IUniverInstanceService).getUniverSheetInstance('test');
+        const workbook = get(IUniverInstanceService).getUnit<Workbook>('test', UniverInstanceType.UNIVER_SHEET);
         const targetWorksheet = workbook?.getSheetBySheetId(toSubUnitId);
 
         if (targetWorksheet) {
@@ -341,7 +579,7 @@ describe('Test cut command with formulas', () => {
             },
         ]);
 
-        await testSheetClipboardService._pasteInternal(copyId, PREDEFINED_HOOK_NAME_PASTE.DEFAULT_PASTE);
+        expect(await sheetClipboardService.pasteByCopyId(copyId, PREDEFINED_HOOK_NAME_PASTE.DEFAULT_PASTE)).toBe(true);
     }
 
     it('cut-moving a referenced value range updates direct, range, mixed-absolute, cross-sheet, and shared formulas', async () => {
@@ -616,7 +854,7 @@ describe('Test paste with formula', () => {
             endColumn: number
         ): Array<Array<Nullable<ICellData>>> | undefined =>
             get(IUniverInstanceService)
-                .getUniverSheetInstance('test')
+                .getUnit<Workbook>('test', UniverInstanceType.UNIVER_SHEET)
                 ?.getSheetBySheetId('sheet1')
                 ?.getRange(startRow, startColumn, endRow, endColumn)
                 .getValues();
@@ -681,6 +919,8 @@ describe('Test paste with formula', () => {
                                 12: {
                                     3: {
                                         custom: null,
+                                        ft: null,
+                                        fd: null,
                                         s: null,
                                         f: null,
                                         si: null,
@@ -690,7 +930,6 @@ describe('Test paste with formula', () => {
                                     },
                                 },
                             },
-                            options: {},
                         },
                     },
                 ],
@@ -911,6 +1150,8 @@ describe('Test paste with formula', () => {
                                 5: {
                                     5: {
                                         custom: null,
+                                        ft: null,
+                                        fd: null,
                                         s: null,
                                         f: null,
                                         si: null,
@@ -920,6 +1161,8 @@ describe('Test paste with formula', () => {
                                     },
                                     6: {
                                         custom: null,
+                                        ft: null,
+                                        fd: null,
                                         s: null,
                                         f: null,
                                         si: null,
@@ -929,6 +1172,8 @@ describe('Test paste with formula', () => {
                                     },
                                     7: {
                                         custom: null,
+                                        ft: null,
+                                        fd: null,
                                         s: null,
                                         f: null,
                                         si: null,
@@ -938,6 +1183,8 @@ describe('Test paste with formula', () => {
                                     },
                                     8: {
                                         custom: null,
+                                        ft: null,
+                                        fd: null,
                                         s: null,
                                         f: null,
                                         si: null,
@@ -949,6 +1196,8 @@ describe('Test paste with formula', () => {
                                 6: {
                                     5: {
                                         custom: null,
+                                        ft: null,
+                                        fd: null,
                                         s: null,
                                         f: null,
                                         si: null,
@@ -958,6 +1207,8 @@ describe('Test paste with formula', () => {
                                     },
                                     6: {
                                         custom: null,
+                                        ft: null,
+                                        fd: null,
                                         s: null,
                                         f: null,
                                         si: null,
@@ -967,6 +1218,8 @@ describe('Test paste with formula', () => {
                                     },
                                     7: {
                                         custom: null,
+                                        ft: null,
+                                        fd: null,
                                         s: null,
                                         f: null,
                                         si: null,
@@ -976,6 +1229,8 @@ describe('Test paste with formula', () => {
                                     },
                                     8: {
                                         custom: null,
+                                        ft: null,
+                                        fd: null,
                                         s: null,
                                         f: null,
                                         si: null,
@@ -987,6 +1242,8 @@ describe('Test paste with formula', () => {
                                 7: {
                                     5: {
                                         custom: null,
+                                        ft: null,
+                                        fd: null,
                                         s: null,
                                         f: null,
                                         si: null,
@@ -996,6 +1253,8 @@ describe('Test paste with formula', () => {
                                     },
                                     6: {
                                         custom: null,
+                                        ft: null,
+                                        fd: null,
                                         s: null,
                                         f: null,
                                         si: null,
@@ -1005,6 +1264,8 @@ describe('Test paste with formula', () => {
                                     },
                                     7: {
                                         custom: null,
+                                        ft: null,
+                                        fd: null,
                                         s: null,
                                         f: null,
                                         si: null,
@@ -1014,6 +1275,8 @@ describe('Test paste with formula', () => {
                                     },
                                     8: {
                                         custom: null,
+                                        ft: null,
+                                        fd: null,
                                         s: null,
                                         f: null,
                                         si: null,
@@ -1025,6 +1288,8 @@ describe('Test paste with formula', () => {
                                 8: {
                                     5: {
                                         custom: null,
+                                        ft: null,
+                                        fd: null,
                                         s: null,
                                         f: null,
                                         si: null,
@@ -1034,6 +1299,8 @@ describe('Test paste with formula', () => {
                                     },
                                     6: {
                                         custom: null,
+                                        ft: null,
+                                        fd: null,
                                         s: null,
                                         f: null,
                                         si: null,
@@ -1043,6 +1310,8 @@ describe('Test paste with formula', () => {
                                     },
                                     7: {
                                         custom: null,
+                                        ft: null,
+                                        fd: null,
                                         s: null,
                                         f: null,
                                         si: null,
@@ -1052,6 +1321,8 @@ describe('Test paste with formula', () => {
                                     },
                                     8: {
                                         custom: null,
+                                        ft: null,
+                                        fd: null,
                                         s: null,
                                         f: null,
                                         si: null,
@@ -1061,7 +1332,6 @@ describe('Test paste with formula', () => {
                                     },
                                 },
                             },
-                            options: {},
                         },
                     },
                 ],
@@ -1207,5 +1477,275 @@ describe('Test paste with formula', () => {
 
             expect(redoUndoList).toStrictEqual(result);
         });
+    });
+});
+
+describe('getSetCellFormulaMutations matrix branches', () => {
+    let univer: Univer;
+    let get: Injector['get'];
+    let has: Injector['has'];
+
+    beforeEach(() => {
+        const testBed = createCommandTestBed();
+        univer = testBed.univer;
+        get = testBed.get;
+        has = testBed.has;
+    });
+
+    afterEach(() => {
+        univer.dispose();
+    });
+
+    function accessor() {
+        return { get, has };
+    }
+
+    it.each([
+        [PREDEFINED_HOOK_NAME_PASTE.DEFAULT_PASTE, COPY_TYPE.COPY],
+        [PREDEFINED_HOOK_NAME_PASTE.SPECIAL_PASTE_FORMULA, COPY_TYPE.COPY],
+        [PREDEFINED_HOOK_NAME_PASTE.SPECIAL_PASTE_VALUE, COPY_TYPE.COPY],
+        [PREDEFINED_HOOK_NAME_PASTE.DEFAULT_PASTE, COPY_TYPE.CUT],
+    ])('replaces formula metadata and restores it on undo for %s / %s', (pasteType, copyType) => {
+        const commandService = get(ICommandService);
+        commandService.registerCommand(SetRangeValuesMutation);
+        const worksheet = get(IUniverInstanceService).getUnit<Workbook>('test')!.getSheetBySheetId('sheet1')!;
+        const previous: ICellData = { f: '=OLD()', ft: FormulaType.ARRAY, fd: BooleanNumber.TRUE };
+
+        for (const source of [
+            { f: '=A1', v: 12 },
+            { f: '=A1', v: 12, ft: FormulaType.ARRAY, fd: BooleanNumber.FALSE },
+            { f: '=A1', v: 12, ft: FormulaType.ARRAY, fd: BooleanNumber.TRUE },
+        ]) {
+            commandService.syncExecuteCommand(SetRangeValuesMutation.id, {
+                unitId: 'test',
+                subUnitId: 'sheet1',
+                cellValue: { 8: { 4: previous }, 9: { 4: previous } },
+            });
+            const result = get(Injector).invoke((accessor) => getSetCellFormulaMutations(
+                'test',
+                'sheet1',
+                { rows: [8, 9], cols: [4] },
+                new ObjectMatrix<ICellDataWithSpanInfo>({ 0: { 0: source }, 1: { 0: source } }),
+                accessor,
+                { copyType, pasteType },
+                get(LexerTreeBuilder),
+                get(FormulaDataModel),
+                false,
+                { unitId: 'test', subUnitId: 'sheet1', range: { rows: [0], cols: [0] } }
+            ));
+            const keepsFormula = pasteType !== PREDEFINED_HOOK_NAME_PASTE.SPECIAL_PASTE_VALUE;
+            for (const mutations of [result.redos, result.undos, result.redos]) {
+                mutations.forEach((mutation) => {
+                    expect(commandService.syncExecuteCommand(mutation.id, mutation.params)).toBe(true);
+                });
+                for (const row of [8, 9]) {
+                    const cell = worksheet.getCellRaw(row, 4);
+                    if (mutations === result.undos) {
+                        expect(cell).toMatchObject(previous);
+                    } else {
+                        expect(cell?.ft).toBe(keepsFormula ? source.ft : undefined);
+                        expect(cell?.fd).toBe(keepsFormula ? source.fd : undefined);
+                        if (!keepsFormula) {
+                            expect(cell?.f).toBeUndefined();
+                            expect(cell?.v).toBe(12);
+                        } else if (row === 8) {
+                            expect(cell?.f).toBe(copyType === COPY_TYPE.CUT ? '=A1' : '=E9');
+                        } else if (copyType === COPY_TYPE.COPY) {
+                            expect(cell?.si).toBeTruthy();
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    it('clears imported metadata when external formula text replaces an array formula', () => {
+        const commandService = get(ICommandService);
+        commandService.registerCommand(SetRangeValuesMutation);
+        commandService.syncExecuteCommand(SetRangeValuesMutation.id, {
+            unitId: 'test',
+            subUnitId: 'sheet1',
+            cellValue: { 8: { 4: { f: '=OLD()', ft: FormulaType.ARRAY, fd: BooleanNumber.FALSE } } },
+        });
+        const result = get(Injector).invoke((accessor) => getSetCellFormulaMutations(
+            'test',
+            'sheet1',
+            { rows: [8], cols: [4] },
+            new ObjectMatrix<ICellDataWithSpanInfo>({ 0: { 0: { v: '=A1' } } }),
+            accessor,
+            { copyType: COPY_TYPE.COPY, pasteType: PREDEFINED_HOOK_NAME_PASTE.DEFAULT_PASTE },
+            get(LexerTreeBuilder),
+            get(FormulaDataModel),
+            false,
+            null
+        ));
+        result.redos.forEach((mutation) => commandService.syncExecuteCommand(mutation.id, mutation.params));
+        const worksheet = get(IUniverInstanceService).getUnit<Workbook>('test')!.getSheetBySheetId('sheet1')!;
+        expect(worksheet.getCellRaw(8, 4)).toMatchObject({ f: '=A1' });
+        expect(worksheet.getCellRaw(8, 4)?.ft).toBeUndefined();
+        expect(worksheet.getCellRaw(8, 4)?.fd).toBeUndefined();
+    });
+
+    it('converts pasted formula-looking text into cell formulas when there is no paste source', () => {
+        const matrix = new ObjectMatrix<ICellDataWithSpanInfo>({
+            0: {
+                0: { v: '=SUM(A1)' },
+                1: { v: 'plain' },
+            },
+        });
+
+        const result = getSetCellFormulaMutations(
+            'test',
+            'sheet1',
+            { rows: [8], cols: [4, 5] },
+            matrix,
+            accessor(),
+            { copyType: COPY_TYPE.COPY, pasteType: PREDEFINED_HOOK_NAME_PASTE.DEFAULT_PASTE },
+            { moveFormulaRefOffset: (formula: string) => formula } as any,
+            { getSheetFormulaData: () => ({}) } as any,
+            false,
+            null
+        );
+
+        expect(result.redos[0]).toMatchObject({
+            id: SetRangeValuesMutation.id,
+            params: {
+                unitId: 'test',
+                subUnitId: 'sheet1',
+                cellValue: {
+                    8: {
+                        4: { v: null, f: '=SUM(A1)', si: null, p: null },
+                    },
+                },
+            },
+        });
+    });
+
+    it('special-paste value removes formulas while preserving display values and rich text text', () => {
+        const matrix = new ObjectMatrix<ICellDataWithSpanInfo>({
+            0: {
+                0: { v: 12, f: '=A1' },
+                1: { v: null, p: { body: { dataStream: 'rich text\r\n' } } as any },
+            },
+        });
+
+        const result = getSetCellFormulaMutations(
+            'test',
+            'sheet1',
+            { rows: [9], cols: [1, 2] },
+            matrix,
+            accessor(),
+            { copyType: COPY_TYPE.COPY, pasteType: PREDEFINED_HOOK_NAME_PASTE.SPECIAL_PASTE_VALUE },
+            { moveFormulaRefOffset: (formula: string) => formula } as any,
+            {
+                getArrayFormulaCellData: () => ({}),
+                getSheetFormulaData: () => ({ 9: { 2: { f: '=OLD()' } } }),
+            } as any,
+            false,
+            {
+                unitId: 'test',
+                subUnitId: 'sheet1',
+                range: { rows: [0], cols: [0, 1] },
+            }
+        );
+
+        expect(result.redos[0]).toMatchObject({
+            params: {
+                cellValue: {
+                    9: {
+                        1: { v: 12, f: null, si: null, p: null },
+                        2: { v: 'rich text', f: null, si: null, p: null },
+                    },
+                },
+            },
+        });
+    });
+
+    it('special-paste formula shifts formula refs across sheets and reuses shared ids inside the pasted block', () => {
+        const moveFormulaRefOffset = (formula: string, offsetX: number, offsetY: number) => `${formula}:${offsetX}:${offsetY}`;
+        const matrix = new ObjectMatrix<ICellDataWithSpanInfo>({
+            0: {
+                0: { si: 'shared-source' },
+                1: { f: '=A1' },
+            },
+            1: {
+                0: { si: 'shared-source' },
+                1: { f: '=A1' },
+            },
+        });
+
+        const result = getSetCellFormulaMutations(
+            'test',
+            'sheet1',
+            { rows: [10, 11], cols: [5, 6] },
+            matrix,
+            accessor(),
+            { copyType: COPY_TYPE.COPY, pasteType: PREDEFINED_HOOK_NAME_PASTE.SPECIAL_PASTE_FORMULA },
+            { moveFormulaRefOffset } as any,
+            {
+                getFormulaStringByCell: () => '=B2',
+            } as any,
+            true,
+            {
+                unitId: 'test',
+                subUnitId: 'sheet2',
+                range: { rows: [0, 1], cols: [0, 1] },
+            }
+        );
+
+        const cellValue = (result.redos[0].params as ISetRangeValuesMutationParams).cellValue;
+        if (!cellValue) {
+            throw new Error('Expected formula paste to generate cell values.');
+        }
+        const firstSharedCell = cellValue[10]?.[6];
+        const secondSharedCell = cellValue[11]?.[6];
+        if (!firstSharedCell || !secondSharedCell) {
+            throw new Error('Expected formula paste to generate shared formula target cells.');
+        }
+        expect(cellValue[10][5]).toEqual({ v: null, si: null, f: '=B2:5:10', p: null });
+        expect(cellValue[11][5]).toEqual({ v: null, si: null, f: '=B2:5:10', p: null });
+        expect(cellValue[10][6]).toMatchObject({ v: null, f: '=A1:5:10', p: null });
+        expect(cellValue[11][6]).toMatchObject({ v: null, f: '=A1:5:10', p: null });
+        expect(firstSharedCell.si).toEqual(expect.any(String));
+        expect(secondSharedCell.si).toEqual(expect.any(String));
+    });
+
+    it('default cut paste keeps cut formulas stable and expands external shared formula references into formula strings', () => {
+        const matrix = new ObjectMatrix<ICellDataWithSpanInfo>({
+            0: {
+                0: { f: '=A1', si: 'shared-cut' },
+                1: { si: 'shared-cut' },
+            },
+        });
+
+        const result = getSetCellFormulaMutations(
+            'test',
+            'sheet1',
+            { rows: [12], cols: [3, 4] },
+            matrix,
+            accessor(),
+            { copyType: COPY_TYPE.CUT, pasteType: PREDEFINED_HOOK_NAME_PASTE.DEFAULT_PASTE },
+            { moveFormulaRefOffset: (formula: string) => formula } as any,
+            {
+                getFormulaStringByCell: (row: number, col: number) => `=R${row}C${col}`,
+                getSheetFormulaData: () => ({
+                    0: { 2: { si: 'shared-cut' } },
+                }),
+            } as any,
+            false,
+            {
+                unitId: 'test',
+                subUnitId: 'sheet1',
+                range: { rows: [0], cols: [0, 1] },
+            }
+        );
+
+        const cellValue = (result.redos[0].params as ISetRangeValuesMutationParams).cellValue;
+        if (!cellValue) {
+            throw new Error('Expected cut paste to generate cell values.');
+        }
+        expect(cellValue[12][3]).toEqual({ f: '=A1', si: 'shared-cut', v: null, p: null });
+        expect(cellValue[12][4]).toEqual({ f: null, si: 'shared-cut', v: null, p: null });
+        expect(cellValue[0][2]).toEqual({ f: '=R0C2', si: null, v: null, p: null });
     });
 });

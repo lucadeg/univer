@@ -22,6 +22,19 @@ import { SheetsThreadCommentModel } from '@univerjs/sheets-thread-comment';
 import { FRange } from '@univerjs/sheets/facade';
 import { AddCommentCommand, DeleteCommentCommand, DeleteCommentTreeCommand, getDT, ResolveCommentCommand, UpdateCommentCommand } from '@univerjs/thread-comment';
 
+/** Preserve a copied legacy date without inventing its missing seconds. */
+export function getSheetCommentTime(
+    comment?: IThreadComment | null,
+    date?: Date
+): Pick<IThreadComment, 'dT' | 'createTimestamp'> {
+    if (!date && comment?.dT) {
+        return { dT: comment.dT, createTimestamp: comment.createTimestamp };
+    }
+
+    const created = date ?? new Date();
+    return { dT: getDT(created), createTimestamp: created.getTime() };
+}
+
 /**
  * An readonly class that represents a comment.
  * @ignore
@@ -41,7 +54,7 @@ export class FTheadCommentItem {
 
     /**
      * Create a new FTheadCommentItem
-     * @param {IThreadComment|undefined} comment The comment
+     * @param {IThreadComment|undefined} [comment] The comment
      * @returns {FTheadCommentItem} A new instance of FTheadCommentItem
      * @example
      * ```ts
@@ -161,7 +174,8 @@ export class FTheadCommentBuilder extends FTheadCommentItem {
      *
      * // Add the comment to the cell A1
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const cell = fWorksheet.getRange('A1');
      * const result = await cell.addCommentAsync(commentBuilder);
      * console.log(result);
@@ -191,7 +205,8 @@ export class FTheadCommentBuilder extends FTheadCommentItem {
      *
      * // Add the comment to the cell A1
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const cell = fWorksheet.getRange('A1');
      * const result = await cell.addCommentAsync(commentBuilder);
      * console.log(result);
@@ -217,7 +232,8 @@ export class FTheadCommentBuilder extends FTheadCommentItem {
      *
      * // Add the comment to the cell A1
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const cell = fWorksheet.getRange('A1');
      * const result = await cell.addCommentAsync(commentBuilder);
      * console.log(result);
@@ -225,6 +241,7 @@ export class FTheadCommentBuilder extends FTheadCommentItem {
      */
     setDateTime(date: Date): FTheadCommentBuilder {
         this._comment.dT = getDT(date);
+        this._comment.createTimestamp = date.getTime();
         return this;
     }
 
@@ -243,7 +260,8 @@ export class FTheadCommentBuilder extends FTheadCommentItem {
      *
      * // Add the comment to the cell A1
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const cell = fWorksheet.getRange('A1');
      * const result = await cell.addCommentAsync(commentBuilder);
      * console.log(result);
@@ -269,7 +287,8 @@ export class FTheadCommentBuilder extends FTheadCommentItem {
      *
      * // Add the comment to the cell A1
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const cell = fWorksheet.getRange('A1');
      * const result = await cell.addCommentAsync(commentBuilder);
      * console.log(result);
@@ -332,7 +351,8 @@ export class FThreadComment {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const comments = fWorksheet.getComments();
      * comments.forEach((comment) => {
      *   console.log(comment.getIsRoot());
@@ -349,7 +369,8 @@ export class FThreadComment {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const comments = fWorksheet.getComments();
      * comments.forEach((comment) => {
      *   console.log(comment.getCommentData());
@@ -363,11 +384,12 @@ export class FThreadComment {
 
     /**
      * Get the replies of the comment
-     * @returns {FThreadComment[]} the replies of the comment
+     * @returns {FThreadComment[] | undefined} The loaded replies, or `undefined` when the thread or its replies are unavailable.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const comments = fWorksheet.getComments();
      * comments.forEach((comment) => {
      *   if (comment.getIsRoot()) {
@@ -383,7 +405,7 @@ export class FThreadComment {
         const range = this._getRef();
         const comments = this._threadCommentModel.getCommentWithChildren(this._thread.unitId, this._thread.subUnitId, range.startRow, range.startColumn);
 
-        return comments?.children?.map((child) => this._injector.createInstance(FThreadComment, child));
+        return comments?.children?.map((child) => this._injector.createInstance(FThreadComment, child, comments.root));
     }
 
     /**
@@ -392,7 +414,8 @@ export class FThreadComment {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const comments = fWorksheet.getComments();
      * comments.forEach((comment) => {
      *   console.log(comment.getRange().getA1Notation());
@@ -413,19 +436,13 @@ export class FThreadComment {
     }
 
     /**
-     * @deprecated use `getRichText` as instead
-     */
-    getContent(): IDocumentBody {
-        return this._thread.text;
-    }
-
-    /**
      * Get the rich text of the comment
      * @returns {RichTextValue} The rich text of the comment
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const comments = fWorksheet.getComments();
      * comments.forEach((comment) => {
      *   console.log(comment.getRichText());
@@ -443,7 +460,8 @@ export class FThreadComment {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const comments = fWorksheet.getComments();
      *
      * // Delete the first comment
@@ -463,27 +481,14 @@ export class FThreadComment {
     }
 
     /**
-     * @deprecated use `deleteAsync` as instead.
-     */
-    delete(): Promise<boolean> {
-        return this.deleteAsync();
-    }
-
-    /**
-     * @deprecated use `updateAsync` as instead
-     */
-    async update(content: IDocumentBody): Promise<boolean> {
-        return this.updateAsync(content);
-    }
-
-    /**
      * Update the comment content
      * @param {IDocumentBody | RichTextValue} content The new content of the comment
      * @returns {Promise<boolean>} Whether the comment is updated successfully
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Create a new comment
      * const richText = univerAPI.newRichText().insertText('hello univer');
@@ -523,20 +528,14 @@ export class FThreadComment {
     }
 
     /**
-     * @deprecated use `resolveAsync` as instead
-     */
-    resolve(resolved?: boolean): Promise<boolean> {
-        return this.resolveAsync(resolved);
-    }
-
-    /**
      * Resolve the comment
-     * @param {boolean} resolved Whether the comment is resolved
+     * @param {boolean} [resolved] Whether the comment is resolved
      * @returns {Promise<boolean>} Set the comment to resolved or not operation result
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Create a new comment
      * const richText = univerAPI.newRichText().insertText('hello univer');
@@ -573,7 +572,8 @@ export class FThreadComment {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Create a new comment
      * const richText = univerAPI.newRichText().insertText('hello univer');
@@ -600,14 +600,15 @@ export class FThreadComment {
                 subUnitId: this._thread.subUnitId,
                 comment: {
                     id: generateRandomId(),
-                    parentId: this._thread.id,
+                    parentId: this._parent?.id ?? this._thread.id,
+                    ...(this._parent ? { replyToCommentId: this._thread.id } : {}),
                     threadId: this._thread.threadId,
                     ref: this._parent?.ref || (this._thread as IThreadComment).ref,
                     unitId: this._thread.unitId,
                     subUnitId: this._thread.subUnitId,
                     text: commentData.text,
                     attachments: commentData.attachments,
-                    dT: commentData.dT || getDT(),
+                    ...getSheetCommentTime(commentData),
                     personId: commentData.personId || this._userManagerService.getCurrentUser().userID,
                 },
             } as IAddCommentCommandParams

@@ -16,11 +16,12 @@
 
 import type { IWorkbookData } from './typedef';
 import pkg from '../../package.json';
+import { DateSystem } from '../types/enum/date-system';
 import { LocaleType } from '../types/enum/locale-type';
 
 export function getEmptySnapshot(
     unitID = '',
-    locale = LocaleType.ZH_CN,
+    locale: string = LocaleType.ZH_CN,
     name = ''
 ): IWorkbookData {
     const DEFAULT_WORKBOOK_DATA: IWorkbookData = {
@@ -29,6 +30,7 @@ export function getEmptySnapshot(
         name,
         appVersion: pkg.version,
         locale,
+        dateSystem: DateSystem.Date1900,
         styles: {},
         sheets: {},
         resources: [],

@@ -15,8 +15,8 @@
  */
 
 import type { IPastePlugin } from './type';
-import { BooleanNumber } from '@univerjs/core';
-import { extractNodeStyle as getInlineStyle } from '../parse-node-style';
+import { BooleanNumber, createParagraphId } from '@univerjs/core';
+import { extractNodeStyle } from '../parse-node-style';
 
 const LarkPastePlugin: IPastePlugin = {
     name: 'univer-doc-paste-plugin-lark',
@@ -28,7 +28,7 @@ const LarkPastePlugin: IPastePlugin = {
         {
             filter: ['s'],
             getStyle(node) {
-                const inlineStyle = getInlineStyle(node);
+                const inlineStyle = extractNodeStyle(node);
 
                 return {
                     st: {
@@ -53,6 +53,7 @@ const LarkPastePlugin: IPastePlugin = {
 
                 body.paragraphs.push({
                     startIndex: body.dataStream.length,
+                    paragraphId: createParagraphId(new Set(body.paragraphs.map((paragraph) => paragraph.paragraphId))),
                 });
                 body.dataStream += '\r';
             },

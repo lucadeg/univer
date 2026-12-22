@@ -31,7 +31,7 @@ export const AddNotePopupOperation: ICommand = {
         const notePopupService = accessor.get(SheetsNotePopupService);
         const univerInstanceService = accessor.get(IUniverInstanceService);
 
-        const workbook = univerInstanceService.getCurrentUnitForType<Workbook>(UniverInstanceType.UNIVER_SHEET);
+        const workbook = univerInstanceService.getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET);
         if (!workbook) {
             return false;
         }
@@ -47,8 +47,8 @@ export const AddNotePopupOperation: ICommand = {
         notePopupService.showPopup({
             unitId: workbook.getUnitId(),
             subUnitId: worksheet.getSheetId(),
-            row: primary.actualRow,
-            col: primary.actualColumn,
+            row: primary.startRow,
+            col: primary.startColumn,
             temp: false,
             trigger: params?.trigger ?? 'add-note',
         });

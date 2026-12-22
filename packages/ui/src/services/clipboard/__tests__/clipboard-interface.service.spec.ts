@@ -14,9 +14,11 @@
  * limitations under the License.
  */
 
-import type { ILogService, LocaleService } from '@univerjs/core';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BrowserClipboardService } from '../clipboard-interface.service';
+import { DesktopLogService, ILogService, Injector, LocaleService, LocaleType, toDisposable } from '@univerjs/core';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import enUS from '../../../locale/en-US';
+import { INotificationService } from '../../notification/notification.service';
+import { BrowserClipboardService, HTML_CLIPBOARD_MIME_TYPE } from '../clipboard-interface.service';
 import { supportClipboardAPI } from '../clipboard-utils';
 
 vi.mock('../clipboard-utils', () => ({
@@ -28,25 +30,31 @@ class MockClipboardItem {
 }
 
 function createService() {
-    const localeService = {
-        t: vi.fn((key: string) => key),
-    } as unknown as LocaleService;
-    const logService = {
-        error: vi.fn(),
-    } as unknown as ILogService;
     const notificationService = {
-        show: vi.fn(),
+        show: vi.fn(() => toDisposable(() => {})),
     };
+    const injector = new Injector([
+        [BrowserClipboardService],
+        [LocaleService],
+        [ILogService, { useClass: DesktopLogService }],
+        [INotificationService, { useValue: notificationService }],
+    ]);
+    onTestFinished(() => injector.dispose());
 
-    const service = new BrowserClipboardService(localeService, logService, notificationService as any);
+    const localeService = injector.get(LocaleService);
+    localeService.load({ [LocaleType.EN_US]: enUS });
+    localeService.setLocale(LocaleType.EN_US);
+    localeService.setDirection('ltr');
+    const logService = injector.get(ILogService);
+    vi.spyOn(logService, 'error').mockImplementation(() => {});
 
-    return { service, localeService, logService, notificationService };
+    return { service: injector.get(BrowserClipboardService), logService, notificationService };
 }
 
 describe('BrowserClipboardService', () => {
     beforeEach(() => {
         vi.mocked(supportClipboardAPI).mockReturnValue(true);
-        (globalThis as any).ClipboardItem = MockClipboardItem;
+        vi.stubGlobal('ClipboardItem', MockClipboardItem);
         Object.defineProperty(navigator, 'clipboard', {
             configurable: true,
             value: {
@@ -61,6 +69,7 @@ describe('BrowserClipboardService', () => {
 
     afterEach(() => {
         vi.restoreAllMocks();
+        vi.unstubAllGlobals();
     });
 
     it('should expose clipboard support from utility', () => {
@@ -96,6 +105,73 @@ describe('BrowserClipboardService', () => {
         await service.write('legacy', '<i>legacy</i>');
 
         expect(document.execCommand).toHaveBeenCalledWith('copy');
+    });
+
+    it('should fallback to legacy copy when ClipboardItem is unavailable', async () => {
+        vi.stubGlobal('ClipboardItem', undefined);
+        const { service } = createService();
+
+        await service.write('legacy', '<i>legacy</i>');
+
+        expect(document.execCommand).toHaveBeenCalledWith('copy');
+        expect(navigator.clipboard.write).not.toHaveBeenCalled();
+    });
+
+    it('should write raw sanitized html during legacy copy event', async () => {
+        vi.mocked(supportClipboardAPI).mockReturnValue(false);
+        const { service } = createService();
+        const clipboardData = {
+            setData: vi.fn(),
+        };
+
+        vi.mocked(document.execCommand).mockImplementation(() => {
+            const event = new Event('copy', { cancelable: true }) as ClipboardEvent;
+            Object.defineProperty(event, 'clipboardData', {
+                value: clipboardData,
+            });
+            document.dispatchEvent(event);
+            return true;
+        });
+
+        await service.write('plain', '<div onclick="alert(1)" style="color:red">rich</div>');
+
+        expect(clipboardData.setData).toHaveBeenCalledWith('text/plain', 'plain');
+        expect(clipboardData.setData).toHaveBeenCalledWith('text/html', '<div style="color: red">rich</div>');
+        expect(document.body.lastElementChild?.textContent).not.toBe('rich');
+    });
+
+    it('keeps Excel multiline cell markup in sanitized legacy clipboard HTML', async () => {
+        vi.mocked(supportClipboardAPI).mockReturnValue(false);
+        const { service } = createService();
+        const clipboardData = {
+            setData: vi.fn(),
+        };
+
+        vi.mocked(document.execCommand).mockImplementation(() => {
+            const event = new Event('copy', { cancelable: true }) as ClipboardEvent;
+            Object.defineProperty(event, 'clipboardData', {
+                value: clipboardData,
+            });
+            document.dispatchEvent(event);
+            return true;
+        });
+
+        await service.write(
+            '"a\nb\nc"',
+            '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40"><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8"><meta name="ProgId" content="Excel.Sheet"><meta name="Generator" content="Univer"><style>br { mso-data-placement: same-cell; } td { color: red; }</style><script>alert(1)</script></head><body><!--StartFragment--><table data-copy-id="copy-id"><tbody><tr><td rowspan="3" onclick="alert(1)">a<br>b<br>c</td></tr></tbody></table><!--EndFragment--></body></html>'
+        );
+
+        const copiedHtml = clipboardData.setData.mock.calls.find(([type]) => type === HTML_CLIPBOARD_MIME_TYPE)?.[1];
+
+        expect(copiedHtml).toContain('xmlns:x="urn:schemas-microsoft-com:office:excel"');
+        expect(copiedHtml).toContain('<meta name="ProgId" content="Excel.Sheet">');
+        expect(copiedHtml).toContain('<style>br { mso-data-placement: same-cell; }</style>');
+        expect(copiedHtml).toContain('<!--StartFragment--><table data-copy-id="copy-id">');
+        expect(copiedHtml).toContain('<td rowspan="3">a<br>b<br>c</td>');
+        expect(copiedHtml).toContain('</table><!--EndFragment-->');
+        expect(copiedHtml).not.toContain('td { color: red; }');
+        expect(copiedHtml).not.toContain('<script');
+        expect(copiedHtml).not.toContain('onclick');
     });
 
     it('should sanitize html before legacy copy', async () => {
@@ -140,8 +216,8 @@ describe('BrowserClipboardService', () => {
         expect(logService.error).toHaveBeenCalledTimes(2);
         expect(notificationService.show).toHaveBeenCalledWith({
             type: 'warning',
-            title: 'clipboard.authentication.title',
-            content: 'clipboard.authentication.content',
+            title: enUS.ui.clipboard.authentication.title,
+            content: enUS.ui.clipboard.authentication.content,
         });
     });
 
@@ -158,6 +234,23 @@ describe('BrowserClipboardService', () => {
 
         await expect(service.read()).resolves.toEqual([]);
         await expect(service.readText()).resolves.toBe('clipboard-text');
+    });
+
+    it('should return an empty array and notify when clipboard read is rejected', async () => {
+        const { service, logService, notificationService } = createService();
+        const error = new DOMException('Permission denied', 'NotAllowedError');
+        vi.mocked(navigator.clipboard.read).mockRejectedValueOnce(error);
+
+        await expect(service.read()).resolves.toEqual([]);
+
+        expect(logService.error).toHaveBeenCalledTimes(1);
+        expect(logService.error).toHaveBeenCalledWith('[BrowserClipboardService]', error);
+        expect(notificationService.show).toHaveBeenCalledTimes(1);
+        expect(notificationService.show).toHaveBeenCalledWith({
+            type: 'warning',
+            title: enUS.ui.clipboard.authentication.title,
+            content: enUS.ui.clipboard.authentication.content,
+        });
     });
 
     it('should return fallback values and notify when read/readText fails', async () => {

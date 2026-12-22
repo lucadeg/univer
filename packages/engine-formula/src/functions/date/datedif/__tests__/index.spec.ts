@@ -14,16 +14,23 @@
  * limitations under the License.
  */
 
-import { describe, expect, it } from 'vitest';
+import { DateSystem } from '@univerjs/core';
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { Datedif } from '../index';
+import { getRegisteredFunction } from '../../../__tests__/registered-function-case';
 import { ErrorType } from '../../../../basics/error-type';
 import { ArrayValueObject, transformToValueObject } from '../../../../engine/value-object/array-value-object';
 import { ErrorValueObject } from '../../../../engine/value-object/base-value-object';
 import { BooleanValueObject, NumberValueObject, StringValueObject } from '../../../../engine/value-object/primitive-object';
+import { getObjectValue } from '../../../util';
 import { FUNCTION_NAMES_DATE } from '../../function-names';
-import { Datedif } from '../index';
 
 describe('Test datedif function', () => {
-    const testFunction = new Datedif(FUNCTION_NAMES_DATE.DATEDIF);
+    let testFunction: Datedif;
+
+    beforeEach(() => {
+        testFunction = getRegisteredFunction(FUNCTION_NAMES_DATE.DATEDIF);
+    });
 
     describe('Datedif', () => {
         it('value is normal', () => {
@@ -53,6 +60,28 @@ describe('Test datedif function', () => {
             unit = StringValueObject.create('yd');
             result = testFunction.calculate(startDate, endDate, unit);
             expect(result.getValue()).toStrictEqual(61);
+        });
+
+        it('uses the configured date system for numeric serials', () => {
+            const startDate = NumberValueObject.create(0);
+            const endDate = NumberValueObject.create(60);
+            const unit = StringValueObject.create('M');
+
+            testFunction.setDateSystem(DateSystem.Date1900);
+            expect(testFunction.calculate(startDate, endDate, unit).getValue()).toBe(1);
+
+            testFunction.setDateSystem(DateSystem.Date1904);
+            expect(testFunction.calculate(startDate, endDate, unit).getValue()).toBe(2);
+
+            testFunction.setDateSystem(DateSystem.Date1900);
+        });
+
+        it('handles the 1900 leap-year boundary serial without normalizing it away', () => {
+            testFunction.setDateSystem(DateSystem.Date1900);
+
+            const result = testFunction.calculate(NumberValueObject.create(60), NumberValueObject.create(90), StringValueObject.create('MD'));
+
+            expect(result.getValue()).toBe(1);
         });
 
         it('value is normal, endDate < startDate', () => {
@@ -161,7 +190,13 @@ describe('Test datedif function', () => {
             });
 
             const result = testFunction.calculate(startDate, endDate, unit);
-            expect(result.getValue()).toStrictEqual(5);
+            expect(getObjectValue(result)).toStrictEqual([
+                [5, ErrorType.VALUE, 118, 118, ErrorType.NAME],
+                [ErrorType.NUM, ErrorType.VALUE, ErrorType.NUM, ErrorType.NUM, ErrorType.NAME],
+                [ErrorType.NUM, ErrorType.VALUE, ErrorType.NUM, ErrorType.NUM, ErrorType.NAME],
+                [ErrorType.NA, ErrorType.VALUE, ErrorType.NA, ErrorType.NA, ErrorType.NAME],
+                [ErrorType.NA, ErrorType.VALUE, ErrorType.NA, ErrorType.NA, ErrorType.NAME],
+            ]);
         });
 
         it('M more test', () => {
@@ -240,6 +275,21 @@ describe('Test datedif function', () => {
             const endDate3 = StringValueObject.create('2012/1/1');
             const result3 = testFunction.calculate(startDate3, endDate3, unit);
             expect(result3.getValue()).toStrictEqual(364);
+        });
+
+        it('checks serial-zero day and year differences in both date systems', () => {
+            const startDate = NumberValueObject.create(0);
+            const endDate = NumberValueObject.create(366);
+
+            testFunction.setDateSystem(DateSystem.Date1900);
+            expect(testFunction.calculate(startDate, endDate, StringValueObject.create('D')).getValue()).toBe(366);
+            expect(testFunction.calculate(startDate, endDate, StringValueObject.create('Y')).getValue()).toBe(0);
+
+            testFunction.setDateSystem(DateSystem.Date1904);
+            expect(testFunction.calculate(startDate, endDate, StringValueObject.create('D')).getValue()).toBe(366);
+            expect(testFunction.calculate(startDate, endDate, StringValueObject.create('Y')).getValue()).toBe(1);
+
+            testFunction.setDateSystem(DateSystem.Date1900);
         });
     });
 });

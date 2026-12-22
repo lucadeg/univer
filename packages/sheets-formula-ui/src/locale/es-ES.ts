@@ -15,49 +15,31 @@
  */
 
 import type enUS from './en-US';
-import array from './function-list/array/es-ES';
-import compatibility from './function-list/compatibility/es-ES';
-import cube from './function-list/cube/es-ES';
-import database from './function-list/database/es-ES';
-import date from './function-list/date/es-ES';
-import engineering from './function-list/engineering/es-ES';
-import financial from './function-list/financial/es-ES';
-import information from './function-list/information/es-ES';
-import logical from './function-list/logical/es-ES';
-import lookup from './function-list/lookup/es-ES';
-import math from './function-list/math/es-ES';
-import statistical from './function-list/statistical/es-ES';
-import text from './function-list/text/es-ES';
-import univer from './function-list/univer/es-ES';
-import web from './function-list/web/es-ES';
 
 const locale: typeof enUS = {
-    shortcut: {
-        'sheets-formula-ui': {
+    'sheets-formula-ui': {
+        calculation: {
+            circularTitle: 'Referencia circular',
+            title: 'Opciones de cálculo',
+            enable: 'Habilitar cálculo iterativo',
+            iterations: 'Iteraciones máximas (1–{0})',
+            change: 'Cambio máximo',
+            workbook: 'Esta configuración se aplica al libro actual.',
+            invalidIterations: 'Las iteraciones máximas deben ser un número entero de 1 a {0}.',
+            invalidChange: 'El cambio máximo debe ser un número positivo y finito.',
+            cancel: 'Cancelar',
+            confirm: 'Aceptar',
+            circular: 'Esta fórmula contiene una referencia circular. Abra las opciones de cálculo para habilitar el cálculo iterativo.',
+            action: 'Cálculo iterativo',
+        },
+
+        shortcut: {
             'quick-sum': 'Suma rápida',
         },
-    },
-    formula: {
+
         insert: {
             tooltip: 'Funciones',
             common: 'Funciones comunes',
-        },
-        functionList: {
-            ...financial,
-            ...date,
-            ...math,
-            ...statistical,
-            ...lookup,
-            ...database,
-            ...text,
-            ...logical,
-            ...information,
-            ...engineering,
-            ...cube,
-            ...compatibility,
-            ...web,
-            ...array,
-            ...univer,
         },
         prompt: {
             helpExample: 'EJEMPLO',
@@ -108,9 +90,28 @@ const locale: typeof enUS = {
             allFunctions: 'Todas las funciones',
             syntax: 'SINTAXIS',
         },
+        mobileFunction: {
+            title: 'Insertar función',
+            recommended: 'Recomendadas',
+            recent: 'Recientes',
+            details: 'Detalles',
+            insert: 'Insertar función',
+            empty: 'No hay funciones',
+            close: 'Cerrar',
+        },
         operation: {
             copyFormulaOnly: 'Copiar solo fórmula',
             pasteFormula: 'Pegar fórmula',
+        },
+
+        rangeSelector: {
+            title: 'Selecciona un rango de datos',
+            removeRange: 'Quitar el intervalo {0}',
+            addAnotherRange: 'Agregar rango',
+            buttonTooltip: 'Seleccionar rango de datos',
+            placeHolder: 'Selecciona un rango o escribe.',
+            confirm: 'Confirmar',
+            cancel: 'Cancelar',
         },
     },
 };

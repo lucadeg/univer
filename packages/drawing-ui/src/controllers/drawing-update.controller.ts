@@ -14,23 +14,42 @@
  * limitations under the License.
  */
 
-import type { DrawingTypeEnum, ICommandInfo, IDrawingParam, IDrawingSearch, ITransformState, Nullable } from '@univerjs/core';
+import type {
+    DrawingTypeEnum,
+    ICommandInfo,
+    IDrawingParam,
+    IDrawingSearch,
+    ITransformState,
+    Nullable,
+} from '@univerjs/core';
 import type { IDrawingGroupUpdateParam, IDrawingOrderMapParam } from '@univerjs/drawing';
-import type { BaseObject, Image, IShapeProps, Scene, Shape } from '@univerjs/engine-render';
-import type { ISetDrawingAlignOperationParams } from '../commands/operations/drawing-align.operation';
+import type { BaseObject, Image, Scene } from '@univerjs/engine-render';
 import {
+    BooleanNumber,
     checkIfMove,
     Disposable,
     ICommandService,
     IUniverInstanceService,
     toDisposable,
 } from '@univerjs/core';
-import { getDrawingShapeKeyByDrawingSearch, IDrawingManagerService, SetDrawingSelectedOperation } from '@univerjs/drawing';
-import { DRAWING_OBJECT_LAYER_INDEX, DrawingGroupObject, Group, IRenderManagerService, RENDER_CLASS_TYPE } from '@univerjs/engine-render';
+import {
+    getDrawingShapeKeyByDrawingSearch,
+    IDrawingManagerService,
+    SetDrawingSelectedOperation,
+} from '@univerjs/drawing';
+import {
+    DRAWING_OBJECT_LAYER_INDEX,
+    DrawingGroupObject,
+    Group,
+    IRenderManagerService,
+} from '@univerjs/engine-render';
+import type { ISetDrawingAlignOperationParams } from '../commands/operations/drawing-align.operation';
 import { AlignType, SetDrawingAlignOperation } from '../commands/operations/drawing-align.operation';
 import { CloseImageCropOperation } from '../commands/operations/image-crop.operation';
+import { syncDrawingKeepRatio } from '../common/drawing-keep-ratio';
+import { ensureDrawingRenderLayer } from '../services/drawing-render.service';
 import { getUpdateParams } from '../utils/get-update-params';
-import { getCurrentUnitInfo, insertGroupObject } from './utils';
+import { disposeDrawingRenderObject, getCurrentUnitInfo, insertGroupObject, syncGroupRotateEnabled } from './utils';
 
 interface IDrawingTransformCache {
     unitId: string;
@@ -38,6 +57,71 @@ interface IDrawingTransformCache {
     drawingId: string;
     drawingType: DrawingTypeEnum;
     transform: ITransformState;
+}
+
+interface IDrawingTransformStateWithClipBounds extends ITransformState {
+    clipBounds?: Nullable<{ left: number; top: number; width: number; height: number }>;
+}
+
+interface IDrawingRefreshMetadata {
+    hidden?: boolean;
+    behindText?: boolean;
+    selectable?: boolean;
+}
+
+type IDrawingParamWithRefreshMetadata = IDrawingParam & IDrawingRefreshMetadata;
+
+function hasRefreshMetadata(refreshParam: IDrawingSearch): refreshParam is IDrawingSearch & IDrawingRefreshMetadata {
+    return 'hidden' in refreshParam || 'behindText' in refreshParam || 'selectable' in refreshParam;
+}
+
+function syncDrawingHiddenState(shape: BaseObject, drawingParam: IDrawingParamWithRefreshMetadata): void {
+    if (!('hidden' in drawingParam)) {
+        return;
+    }
+
+    drawingParam.hidden === true ? shape.hide() : shape.show();
+}
+
+function syncDrawingSelectableState(
+    shape: BaseObject,
+    drawingParam: IDrawingParamWithRefreshMetadata,
+    scene: Scene,
+    drawingManagerService: IDrawingManagerService
+): void {
+    const previousDrawing = drawingManagerService.getOldDrawingByParam(drawingParam);
+    // Some drawing types are eventless by design. Only override that behavior when selectable is explicitly
+    // managed; deleting a previously present field means restoring Shape's default selectable state.
+    if (!('selectable' in drawingParam) && (!previousDrawing || !('selectable' in previousDrawing))) {
+        return;
+    }
+
+    const selectable = drawingParam.selectable !== false;
+    shape.evented = selectable;
+    if (selectable) {
+        return;
+    }
+
+    // Disabling picking must also discard stale selection state, otherwise the transformer remains interactive.
+    scene.getTransformer()?.clearControlByIds([shape.oKey]);
+    const focusedDrawings = drawingManagerService.getFocusDrawings();
+    const remainingDrawings = focusedDrawings.filter(({ unitId, subUnitId, drawingId }) =>
+        unitId !== drawingParam.unitId || subUnitId !== drawingParam.subUnitId || drawingId !== drawingParam.drawingId
+    );
+    if (remainingDrawings.length !== focusedDrawings.length) {
+        drawingManagerService.focusDrawing(remainingDrawings);
+    }
+}
+
+function mergeRefreshMetadata(drawingParam: IDrawingParam, refreshParam: IDrawingSearch): IDrawingParamWithRefreshMetadata {
+    if (!hasRefreshMetadata(refreshParam)) {
+        return drawingParam;
+    }
+
+    return {
+        ...drawingParam,
+        ...refreshParam,
+    };
 }
 
 export class DrawingUpdateController extends Disposable {
@@ -158,7 +242,7 @@ export class DrawingUpdateController extends Disposable {
             return;
         }
 
-        const renderObject = this._renderManagerService.getRenderById(unitId);
+        const renderObject = this._renderManagerService.getRenderUnitById(unitId);
 
         const scene = renderObject?.scene;
 
@@ -210,18 +294,7 @@ export class DrawingUpdateController extends Disposable {
                 return;
             }
 
-            if (object.classType === RENDER_CLASS_TYPE.GROUP) {
-                object.transformByState({ left: transform.left, top: transform.top });
-            } else {
-                object.transformByState(transform);
-            }
-
-            // const group = object?.ancestorGroup;
-            // if (group != null && objects.includes(group) === false) {
-            //     objects.push(group);
-            // } else if (object != null && objects.includes(object) === false) {
-            //     objects.push(object);
-            // }
+            object.transformByState(transform);
         });
 
         if (objects.length === 0) {
@@ -234,6 +307,7 @@ export class DrawingUpdateController extends Disposable {
         scene.addObject(group, DRAWING_OBJECT_LAYER_INDEX).attachTransformerTo(group);
 
         group.addObjects(...objects);
+        syncGroupRotateEnabled(group, parent, scene, this._drawingManagerService, children);
         if (parent.groupBaseBound) {
             group.setBaseBound(parent.groupBaseBound);
         }
@@ -248,7 +322,17 @@ export class DrawingUpdateController extends Disposable {
             );
         }
         // group.reCalculateObjects();
-        parent.transform && group.transformByState({ left: parent.transform.left, top: parent.transform.top, width: parent.transform.width, height: parent.transform.height, angle: parent.transform.angle });
+        parent.transform && group.transformByState({
+            left: parent.transform.left,
+            top: parent.transform.top,
+            width: parent.transform.width,
+            height: parent.transform.height,
+            angle: parent.transform.angle ?? 0,
+            flipX: parent.transform.flipX ?? false,
+            flipY: parent.transform.flipY ?? false,
+            skewX: parent.transform.skewX ?? 0,
+            skewY: parent.transform.skewY ?? 0,
+        });
 
         transformer.clearSelectedObjects();
         transformer.setSelectedControl(group);
@@ -342,11 +426,7 @@ export class DrawingUpdateController extends Disposable {
                 return;
             }
 
-            if (object.classType === RENDER_CLASS_TYPE.GROUP) {
-                object.transformByState({ left: transform.left, top: transform.top });
-            } else {
-                object.transformByState(transform);
-            }
+            object.transformByState(transform);
 
             // transform && object.transformByState(transform);
 
@@ -559,14 +639,14 @@ export class DrawingUpdateController extends Disposable {
 
         drawingIds.forEach((drawingId) => {
             const oKey = getDrawingShapeKeyByDrawingSearch({ unitId, subUnitId, drawingId });
-            const drawingShapes = scene.fuzzyMathObjects(oKey, true) as Shape<IShapeProps>[];
-            if (drawingShapes == null || drawingShapes.length === 0) {
+            const drawingObjects = scene.fuzzyMathObjects(oKey, true);
+            if (drawingObjects.length === 0) {
                 return;
             }
             const index = this._drawingManagerService.getDrawingOrder(unitId, subUnitId).indexOf(drawingId);
-            for (const shape of drawingShapes) {
-                shape.setProps({ zIndex: index });
-                shape.makeDirty();
+            for (const object of drawingObjects) {
+                object.zIndex = index;
+                object.makeDirty();
             }
         });
     }
@@ -615,7 +695,7 @@ export class DrawingUpdateController extends Disposable {
         this.disposeWithMe(
             this._drawingManagerService.remove$.subscribe((params) => {
                 (params).forEach((param) => {
-                    const { unitId, subUnitId, drawingId } = param;
+                    const { unitId } = param;
 
                     const renderObject = this._getSceneAndTransformerByDrawingSearch(unitId);
 
@@ -624,16 +704,21 @@ export class DrawingUpdateController extends Disposable {
                     }
                     const { scene } = renderObject;
 
-                    const drawingShapeKey = getDrawingShapeKeyByDrawingSearch({ unitId, subUnitId, drawingId });
-
-                    const drawingShapes = scene.fuzzyMathObjects(drawingShapeKey, true);
-
-                    if (drawingShapes.length > 0) {
-                        for (const drawingShape of drawingShapes) {
-                            drawingShape.dispose();
-                        }
-
+                    if (disposeDrawingRenderObject(scene, param)) {
                         scene.getTransformer()?.clearSelectedObjects();
+                    } else {
+                        // A drawing-specific renderer may have removed the object before this subscriber runs.
+                        const transformer = scene.getTransformer();
+                        const key = getDrawingShapeKeyByDrawingSearch(param);
+                        const selectedKeys = [...(transformer?.getSelectedObjectMap().keys() ?? [])]
+                            .filter((selectedKey) => selectedKey === key || selectedKey.startsWith(`${key}#-#`));
+                        if (selectedKeys.length > 0) {
+                            if (selectedKeys.length === transformer?.getSelectedObjectMap().size) {
+                                transformer.clearSelectedObjects();
+                            } else {
+                                transformer?.clearControlByIds(selectedKeys);
+                            }
+                        }
                     }
                 });
             })
@@ -669,13 +754,20 @@ export class DrawingUpdateController extends Disposable {
 
                     const drawingShapeKey = getDrawingShapeKeyByDrawingSearch({ unitId, subUnitId, drawingId });
 
-                    const drawingShape = scene.getObject(drawingShapeKey) as Image;
+                    // getObject() excludes hidden and grouped children, but both still need model updates and may
+                    // become visible again as part of this notification.
+                    const drawingShape = scene.getObjectIncludeInGroup(drawingShapeKey) as Image;
 
                     if (drawingShape == null) {
                         return true;
                     }
 
                     drawingShape.transformByState({ left, top, width, height, angle, flipX, flipY, skewX, skewY });
+                    (drawingShape as Image).setClipBounds?.((transform as IDrawingTransformStateWithClipBounds).clipBounds);
+                    syncDrawingKeepRatio(drawingShape, drawingParam);
+                    syncDrawingHiddenState(drawingShape, drawingParam);
+                    syncDrawingSelectableState(drawingShape, drawingParam, scene, this._drawingManagerService);
+                    ensureDrawingRenderLayer(scene, drawingShape, drawingParam);
 
                     scene.getTransformer()?.debounceRefreshControls();
                 });
@@ -700,26 +792,48 @@ export class DrawingUpdateController extends Disposable {
                     const { transform } = drawingParam;
                     const { scene } = renderObject;
 
-                    const drawingShapeKey = getDrawingShapeKeyByDrawingSearch({ unitId, subUnitId, drawingId });
-                    const drawingShape = scene.getObject(drawingShapeKey);
-
-                    if (drawingShape == null || transform == null) {
+                    if (transform == null) {
                         return true;
                     }
 
-                    const {
-                        left = 0,
-                        top = 0,
-                        width = 0,
-                        height = 0,
-                        angle = 0,
-                        flipX = false,
-                        flipY = false,
-                        skewX = 0,
-                        skewY = 0,
-                    } = transform;
+                    const drawingParamWithRefreshMetadata = mergeRefreshMetadata(drawingParam, param);
+                    const isMultiTransform = drawingParam.isMultiTransform === BooleanNumber.TRUE;
+                    const transforms = isMultiTransform ? drawingParam.transforms ?? [] : [transform];
+                    let hasMissingShape = false;
+                    transforms.forEach((instanceTransform, index) => {
+                        const drawingShapeKey = getDrawingShapeKeyByDrawingSearch(
+                            { unitId, subUnitId, drawingId },
+                            isMultiTransform ? index : undefined
+                        );
+                        const drawingShape = scene.getObjectIncludeInGroup(drawingShapeKey);
+                        if (drawingShape == null) {
+                            hasMissingShape = true;
+                            return;
+                        }
 
-                    drawingShape.transformByState({ left, top, width, height, angle, flipX, flipY, skewX, skewY });
+                        const {
+                            left = 0,
+                            top = 0,
+                            width = 0,
+                            height = 0,
+                            angle = 0,
+                            flipX = false,
+                            flipY = false,
+                            skewX = 0,
+                            skewY = 0,
+                        } = instanceTransform;
+
+                        drawingShape.transformByState({ left, top, width, height, angle, flipX, flipY, skewX, skewY });
+                        (drawingShape as Image).setClipBounds?.((instanceTransform as IDrawingTransformStateWithClipBounds).clipBounds);
+                        syncDrawingKeepRatio(drawingShape, drawingParam);
+                        syncDrawingHiddenState(drawingShape, drawingParamWithRefreshMetadata);
+                        syncDrawingSelectableState(drawingShape, drawingParamWithRefreshMetadata, scene, this._drawingManagerService);
+                        ensureDrawingRenderLayer(scene, drawingShape, drawingParamWithRefreshMetadata);
+                    });
+                    // Repeated drawings only have indexed shapes; looking up the base key would reload them forever.
+                    if (hasMissingShape && drawingParamWithRefreshMetadata.hidden !== true) {
+                        this._drawingManagerService.addNotification([{ unitId, subUnitId, drawingId }]);
+                    }
                 });
             })
         );
@@ -738,7 +852,8 @@ export class DrawingUpdateController extends Disposable {
                     const { scene } = renderObject;
 
                     const drawingShapeKey = getDrawingShapeKeyByDrawingSearch({ unitId, subUnitId, drawingId });
-                    const drawingShape = scene.getObject(drawingShapeKey);
+                    // Hidden objects are absent from getObject(), so use the unfiltered lookup to show them again.
+                    const drawingShape = scene.getObjectIncludeInGroup(drawingShapeKey);
 
                     if (drawingShape == null) {
                         return true;

@@ -18,23 +18,56 @@ import type { Editor } from '@univerjs/docs-ui';
 import { Tools } from '@univerjs/core';
 import { IEditorService } from '@univerjs/docs-ui';
 import { useDependency, useEvent } from '@univerjs/ui';
+import { isEventTargetInSameFormulaEmbedInteractionBoundary } from '../formula-embed-integration.service';
+
+export function focusFormulaEditor(
+    editorService: Pick<IEditorService, 'focus'>,
+    editor?: Pick<Editor, 'getEditorId' | 'getSelectionRanges' | 'setSelectionRanges' | 'getDocumentData' | 'docSelectionRenderService'>,
+    offset?: number
+) {
+    if (!editor) {
+        return;
+    }
+
+    // Blurring the previous editor can publish its stale rendered selection.
+    const selections = [...editor.getSelectionRanges()];
+    editorService.focus(editor.getEditorId());
+    editor.docSelectionRenderService.focus();
+    if (editor.docSelectionRenderService.isOnPointerEvent) {
+        return;
+    }
+
+    if (Tools.isDefine(offset)) {
+        editor.setSelectionRanges([{ startOffset: offset, endOffset: offset }]);
+    } else if (!selections.length) {
+        const body = editor.getDocumentData().body?.dataStream ?? '\r\n';
+        const offset = Math.max(body.length - 2, 0);
+        editor.setSelectionRanges([{ startOffset: offset, endOffset: offset }]);
+    } else {
+        editor.setSelectionRanges(selections);
+    }
+}
+
+export function shouldRefocusFormulaEditorOnMouseUp(options: {
+    isFocusing: boolean | undefined;
+    isPointerSelecting: boolean | undefined;
+}): boolean {
+    if (options.isPointerSelecting || options.isFocusing) {
+        return false;
+    }
+
+    return true;
+}
+
+export function hasActiveFormulaEmbedInteraction(scopeElement: HTMLElement | null | undefined): boolean {
+    const ownerDocument = scopeElement?.ownerDocument;
+    return isEventTargetInSameFormulaEmbedInteractionBoundary(scopeElement, ownerDocument?.activeElement);
+}
 
 export const useFocus = (editor?: Editor) => {
     const editorService = useDependency(IEditorService);
     const focus = useEvent((offset?: number) => {
-        if (editor) {
-            editorService.focus(editor.getEditorId());
-            const selections = [...editor.getSelectionRanges()];
-            if (Tools.isDefine(offset)) {
-                editor.setSelectionRanges([{ startOffset: offset, endOffset: offset }]);
-            } else if (!selections.length && !editor.docSelectionRenderService.isOnPointerEvent) {
-                const body = editor.getDocumentData().body?.dataStream ?? '\r\n';
-                const offset = Math.max(body.length - 2, 0);
-                editor.setSelectionRanges([{ startOffset: offset, endOffset: offset }]);
-            } else {
-                editor.setSelectionRanges(selections);
-            }
-        };
+        focusFormulaEditor(editorService, editor, offset);
     });
 
     return focus;

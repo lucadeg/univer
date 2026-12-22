@@ -17,6 +17,7 @@
 import type { IPosition, ITextRange, Nullable } from '@univerjs/core';
 import type {
     DocumentSkeleton,
+    IDocsTableRenderViewport,
     IDocumentOffsetConfig,
     IDocumentSkeletonColumn,
     IDocumentSkeletonDivide,
@@ -25,10 +26,119 @@ import type {
     IDocumentSkeletonPage,
     IDocumentSkeletonRow,
     IDocumentSkeletonSection,
+    IDocumentSkeletonTable,
     INodePosition,
     IPoint,
 } from '@univerjs/engine-render';
-import { DocumentSkeletonPageType, getPageFromPath, GlyphType, Liquid } from '@univerjs/engine-render';
+import { DataStreamTreeTokenType, mergeIntervals, PositionedObjectLayoutType } from '@univerjs/core';
+import { shouldUseInlineTextSelectionForDocsCustomBlockDrawing } from '@univerjs/docs';
+import {
+    compareDocumentSkeletonNestedPagePathOrder,
+    DocumentSkeletonPageType,
+    getDocsTableRenderViewport,
+    getDocumentSkeletonNestedPageOffset,
+    getPageFromPath,
+    getTableIdAndSliceIndex,
+    GlyphType,
+    Liquid,
+} from '@univerjs/engine-render';
+
+export function isDocVerticalTableCell(page: IDocumentSkeletonPage): boolean {
+    return page.cellTextDirection === 'tbRlV';
+}
+
+export function getDocRangeBorderBoxBottom(line: IDocumentSkeletonLine, top: number): number {
+    const { contentHeight, lineHeight, marginBottom, marginTop, paddingBottom, paddingTop } = line;
+    return contentHeight == null ? top + lineHeight - marginTop - marginBottom : top + paddingTop + contentHeight + paddingBottom;
+}
+
+function getMaterializedBodyIntervals(pages: IDocumentSkeletonPage[], start: number, end: number): [number, number][] {
+    const intervals: [number, number][] = [];
+    const include = (first: number, last: number) => {
+        const from = Math.max(first, start);
+        const to = Math.min(last, end);
+        if (from <= to) intervals.push([from, to]);
+    };
+    for (const page of pages) {
+        if (page.isMaterializationPlaceholder) continue;
+        // A projected glyph can share the trailing source boundary. A split cell
+        // or column can also own offsets outside the enclosing page's body lines.
+        include(page.st, page.ed + 1);
+        for (const table of page.skeTables?.values() ?? []) {
+            for (const row of table.rows) {
+                for (const cell of row.cells) {
+                    if (!cell.isMergedCellCovered) include(cell.st, cell.ed);
+                }
+            }
+        }
+        for (const group of page.skeColumnGroups?.values() ?? []) {
+            for (const column of group.columns) include(column.st, column.ed);
+        }
+    }
+    return mergeIntervals(intervals);
+}
+
+export function findDocRangeNodePositions(
+    skeleton: DocumentSkeleton,
+    startIndex: number,
+    endIndex: number,
+    segmentId = '',
+    pageIndex = -1
+): { startPosition: INodePosition; endPosition: INodePosition } | undefined {
+    const dataStream = skeleton.getViewModel?.().getDataModel?.().getSelfOrHeaderFooterModel?.(segmentId)?.getBody?.()?.dataStream as string | undefined;
+    if (startIndex > endIndex) return;
+    const at = (index: number, isBack: boolean) => dataStream && isStructuralControl(dataStream.charCodeAt(index))
+        ? undefined
+        : skeleton.findNodePositionByCharIndex(index, isBack, segmentId, pageIndex);
+    let intervals: [number, number][] | undefined;
+    const findBoundary = (isBack: boolean) => {
+        const endpoint = isBack ? startIndex : endIndex;
+        const exact = at(endpoint, isBack);
+        if (exact || startIndex === endIndex) return exact;
+
+        if (!intervals) {
+            const pages = segmentId ? undefined : skeleton.getSkeletonData?.()?.pages;
+            intervals = pages?.some((page) => page.isMaterializationPlaceholder)
+                ? getMaterializedBodyIntervals(pages, startIndex, endIndex)
+                : [[startIndex, endIndex]];
+        }
+        const step = isBack ? 1 : -1;
+        for (const [from, to] of isBack ? intervals : [...intervals].reverse()) {
+            const first = isBack ? Math.max(from, endpoint + 1) : Math.min(to, endpoint - 1);
+            for (let index = first; index >= from && index <= to; index += step) {
+                const position = at(index, isBack);
+                if (position) return position;
+            }
+        }
+    };
+    const startPosition = findBoundary(true);
+    const endPosition = findBoundary(false);
+    if (!startPosition || !endPosition) return;
+
+    // NodePositionConvertToCursor traverses a cell selection through one nested
+    // page path. A row/table wrapper can start and end in different cells, so
+    // feeding both positions to it indexes the first cell with the second cell's
+    // line coordinates. Structural table SDTs are not text hit targets; their
+    // inner controls are, and are resolved independently.
+    if (startPosition.pageType !== endPosition.pageType) return;
+    if (
+        startPosition.pageType === DocumentSkeletonPageType.CELL &&
+        endPosition.pageType === DocumentSkeletonPageType.CELL &&
+        !sameNodePath(startPosition.path, endPosition.path)
+    ) {
+        return;
+    }
+
+    return { startPosition, endPosition };
+}
+
+function isStructuralControl(code: number): boolean {
+    return code < 0x20 && code !== 0x09;
+}
+
+function sameNodePath(left: Array<string | number>, right: Array<string | number>): boolean {
+    return left.length === right.length && left.every((part, index) => part === right[index]);
+}
 
 export enum NodePositionStateType {
     NORMAL,
@@ -64,6 +174,11 @@ export const NodePositionMap = {
 };
 
 export function compareNodePositionLogic(pos1: INodePosition, pos2: INodePosition) {
+    const nestedPagePathOrder = compareDocumentSkeletonNestedPagePathOrder(pos1, pos2);
+    if (nestedPagePathOrder != null) {
+        return nestedPagePathOrder;
+    }
+
     if (pos1.page > pos2.page) {
         return false;
     }
@@ -212,6 +327,8 @@ export function pushToPoints(position: IPosition) {
 
 export class NodePositionConvertToCursor {
     private _liquid = new Liquid();
+    private _horizontalClip: Nullable<{ left: number; right: number }> = null;
+    private _verticalCellOrigin: Nullable<{ x: number; y: number; width: number }> = null;
 
     private _currentStartState: ICurrentNodePositionState = {
         page: NodePositionStateType.NORMAL,
@@ -233,7 +350,8 @@ export class NodePositionConvertToCursor {
 
     constructor(
         private _documentOffsetConfig: IDocumentOffsetConfig,
-        private _docSkeleton: DocumentSkeleton
+        private _docSkeleton: DocumentSkeleton,
+        private _renderMode: 'editor' | 'printing' = 'editor'
     ) {
         // super
     }
@@ -265,7 +383,7 @@ export class NodePositionConvertToCursor {
 
         // eslint-disable-next-line complexity
         this._selectionIterator(start, end, (start_sp, end_sp, isFirst, isLast, divide, line) => {
-            const { lineHeight, asc, paddingTop, marginTop, marginBottom } = line;
+            const { asc, paddingTop } = line;
             const { glyphGroup, st } = divide;
             if (glyphGroup.length === 0) {
                 // The divide is empty, and no need to set selection.
@@ -296,42 +414,58 @@ export class NodePositionConvertToCursor {
             const isEndBack = end.glyph === end_sp && isLast ? end.isBack : false;
 
             const collapsed = start === end;
-            const anchorGlyph = isStartBack ? (preGlyph ?? firstGlyph) : firstGlyph;
+            const rawAnchorGlyph = isStartBack ? (preGlyph ?? firstGlyph) : firstGlyph;
+            const anchorGlyph = this._getCaretGlyph(rawAnchorGlyph, glyphGroup);
+            const caretAscent = anchorGlyph.bBox.fontAscent ?? anchorGlyph.bBox.ba;
+            const caretDescent = anchorGlyph.bBox.fontDescent ?? anchorGlyph.bBox.bd;
+            const selectedGlyphs = glyphGroup.slice(start_sp, end_sp + 1);
+            const isSelectionOnlyNonInlineDrawing = !collapsed &&
+                selectedGlyphs.length > 0 &&
+                selectedGlyphs.every((glyph) => this._isNonInlineDrawingGlyph(glyph));
+            const borderBoxStartY = startY;
+            const borderBoxEndY = getDocRangeBorderBoxBottom(line, startY);
 
             if (start_sp === 0 && end_sp === glyphGroup.length - 1) {
                 borderBoxPosition = {
                     startX: startX + firstGlyphLeft + (isCurrentList ? firstGlyphWidth : 0),
-                    startY,
+                    startY: borderBoxStartY,
                     endX: startX + lastGlyphLeft + (isEndBack ? 0 : lastGlyphWidth),
-                    endY: startY + lineHeight - marginTop - marginBottom,
+                    endY: borderBoxEndY,
                 };
 
                 contentBoxPosition = {
                     startX: startX + firstGlyphLeft + (isCurrentList ? firstGlyphWidth : 0),
-                    startY: startY + paddingTop + asc - anchorGlyph.bBox.ba,
+                    startY: startY + paddingTop + asc - caretAscent,
                     endX: startX + lastGlyphLeft + (isEndBack ? 0 : lastGlyphWidth),
-                    endY: startY + paddingTop + asc + anchorGlyph.bBox.bd,
+                    endY: startY + paddingTop + asc + caretDescent,
                 };
             } else {
                 const isStartBackFin = isStartBack && !isCurrentList;
 
                 borderBoxPosition = {
                     startX: startX + firstGlyphLeft + (isStartBackFin ? 0 : firstGlyphWidth),
-                    startY,
+                    startY: borderBoxStartY,
                     endX: startX + lastGlyphLeft + (isEndBack ? 0 : lastGlyphWidth),
-                    endY: startY + lineHeight - marginTop - marginBottom,
+                    endY: borderBoxEndY,
                 };
 
                 contentBoxPosition = {
                     startX: startX + firstGlyphLeft + (isStartBackFin ? 0 : firstGlyphWidth),
-                    startY: startY + paddingTop + asc - anchorGlyph.bBox.ba,
+                    startY: startY + paddingTop + asc - caretAscent,
                     endX: startX + lastGlyphLeft + (isEndBack ? 0 : lastGlyphWidth),
-                    endY: startY + paddingTop + asc + anchorGlyph.bBox.bd,
+                    endY: startY + paddingTop + asc + caretDescent,
                 };
             }
 
-            borderBoxPointGroup.push(pushToPoints(borderBoxPosition));
-            contentBoxPointGroup.push(pushToPoints(contentBoxPosition));
+            const clippedBorderBoxPosition = clipPositionToHorizontalRange(this._toPhysicalPosition(borderBoxPosition), this._horizontalClip);
+            const clippedContentBoxPosition = clipPositionToHorizontalRange(this._toPhysicalPosition(contentBoxPosition), this._horizontalClip);
+
+            if (clippedBorderBoxPosition && !isSelectionOnlyNonInlineDrawing) {
+                borderBoxPointGroup.push(pushToPoints(clippedBorderBoxPosition));
+            }
+            if (clippedContentBoxPosition && !isSelectionOnlyNonInlineDrawing) {
+                contentBoxPointGroup.push(pushToPoints(clippedContentBoxPosition));
+            }
 
             cursorList.push({
                 startOffset: isStartBack ? startOffset : startOffset + firstGlyph.count,
@@ -347,6 +481,68 @@ export class NodePositionConvertToCursor {
         };
     }
 
+    private _toPhysicalPosition(position: IPosition): IPosition {
+        const origin = this._verticalCellOrigin;
+        if (!origin) {
+            return position;
+        }
+        return {
+            startX: origin.x + origin.width - (position.endY - origin.y),
+            endX: origin.x + origin.width - (position.startY - origin.y),
+            startY: origin.y + position.startX - origin.x,
+            endY: origin.y + position.endX - origin.x,
+        };
+    }
+
+    private _getCaretGlyph(
+        glyph: IDocumentSkeletonGlyph | undefined,
+        glyphGroup: IDocumentSkeletonGlyph[]
+    ): IDocumentSkeletonGlyph {
+        if (!glyph || (!this._isNonInlineDrawingGlyph(glyph) && !this._isCaretMarkerGlyph(glyph))) {
+            return glyph!;
+        }
+
+        const glyphIndex = glyphGroup.indexOf(glyph);
+        const previous = this._findTextLikeGlyph(glyphGroup, glyphIndex - 1, -1);
+        const next = this._findTextLikeGlyph(glyphGroup, glyphIndex + 1, 1);
+        const neighbor = glyph.raw === DataStreamTreeTokenType.CUSTOM_RANGE_START || glyph.raw === DataStreamTreeTokenType.PAGE_BREAK
+            ? next ?? previous
+            : previous ?? next;
+
+        return neighbor ?? {
+            ...glyph,
+            bBox: getDefaultCaretBoundingBox(glyph),
+        };
+    }
+
+    private _findTextLikeGlyph(glyphGroup: IDocumentSkeletonGlyph[], startIndex: number, step: 1 | -1): IDocumentSkeletonGlyph | undefined {
+        for (let index = startIndex; index >= 0 && index < glyphGroup.length; index += step) {
+            const glyph = glyphGroup[index];
+            if (!this._isNonInlineDrawingGlyph(glyph) && !this._isCaretMarkerGlyph(glyph)) {
+                return glyph;
+            }
+        }
+
+        return undefined;
+    }
+
+    private _isCaretMarkerGlyph(glyph: IDocumentSkeletonGlyph): boolean {
+        return glyph.raw === DataStreamTreeTokenType.CUSTOM_RANGE_START ||
+            glyph.raw === DataStreamTreeTokenType.CUSTOM_RANGE_END ||
+            glyph.raw === DataStreamTreeTokenType.PAGE_BREAK;
+    }
+
+    private _isNonInlineDrawingGlyph(glyph: IDocumentSkeletonGlyph | undefined): boolean {
+        if (!glyph?.drawingId || glyph.streamType !== DataStreamTreeTokenType.CUSTOM_BLOCK) {
+            return false;
+        }
+
+        const drawing = this._docSkeleton.getViewModel?.().getDataModel?.().getSnapshot?.().drawings?.[glyph.drawingId];
+        return drawing?.layoutType == null
+            ? !shouldUseInlineTextSelectionForDocsCustomBlockDrawing(drawing)
+            : drawing.layoutType !== PositionedObjectLayoutType.INLINE;
+    }
+
     private _isValidPosition(startOrigin: INodePosition, endOrigin: INodePosition) {
         const { segmentPage: startPage, pageType: startPageType } = startOrigin;
         const { segmentPage: endPage, pageType: endPageType } = endOrigin;
@@ -355,8 +551,17 @@ export class NodePositionConvertToCursor {
             return false;
         }
 
+        if (startOrigin.segmentId != null && endOrigin.segmentId != null && startOrigin.segmentId !== endOrigin.segmentId) {
+            return false;
+        }
+
         if (startPageType === DocumentSkeletonPageType.HEADER || startPageType === DocumentSkeletonPageType.FOOTER) {
             return startPage === endPage;
+        }
+        if (startPageType === DocumentSkeletonPageType.NOTE) {
+            const skeleton = this._docSkeleton.getSkeletonData();
+            return skeleton != null && getPageFromPath(skeleton, startOrigin.path)?.segmentId ===
+                getPageFromPath(skeleton, endOrigin.path)?.segmentId;
         }
 
         return true;
@@ -513,25 +718,36 @@ export class NodePositionConvertToCursor {
 
         const { pageLayoutType, pageMarginLeft, pageMarginTop } = this._documentOffsetConfig;
 
-        const skipPageIndex = (pageType === DocumentSkeletonPageType.BODY || pageType === DocumentSkeletonPageType.CELL) ? pageIndex : segmentPage;
+        const startRootPageIndex = pageType === DocumentSkeletonPageType.CELL && pages[pageIndex] == null ? segmentPage : pageIndex;
+        const endRootPageIndex = pageType === DocumentSkeletonPageType.CELL && pages[endPageIndex] == null ? endSegmentPage : endPageIndex;
+        const skipPageIndex = (pageType === DocumentSkeletonPageType.BODY || pageType === DocumentSkeletonPageType.CELL) ? startRootPageIndex : segmentPage;
         for (let p = 0; p < skipPageIndex; p++) {
             const page = pages[p];
             this._liquid.translatePage(page, pageLayoutType, pageMarginLeft, pageMarginTop);
         }
 
-        const endIndex = (pageType === DocumentSkeletonPageType.BODY || pageType === DocumentSkeletonPageType.CELL) ? endPageIndex : endSegmentPage;
+        const endIndex = (pageType === DocumentSkeletonPageType.BODY || pageType === DocumentSkeletonPageType.CELL) ? endRootPageIndex : endSegmentPage;
 
         for (let p = skipPageIndex; p <= endIndex; p++) {
             const page = pages[p];
+            if (page == null) {
+                continue;
+            }
+            this._liquid.alignPage(page, this._documentOffsetConfig.pageAlignmentWidth);
             const { headerId, footerId, pageWidth } = page;
             let segmentPage: Nullable<IDocumentSkeletonPage> = page;
 
             if (pageType === DocumentSkeletonPageType.HEADER) {
-                segmentPage = skeHeaders.get(headerId)?.get(pageWidth);
+                segmentPage = skeHeaders.get(headerId)?.get(page.headerLayoutKey ?? pageWidth);
             } else if (pageType === DocumentSkeletonPageType.FOOTER) {
-                segmentPage = skeFooters.get(footerId)?.get(pageWidth);
+                segmentPage = skeFooters.get(footerId)?.get(page.footerLayoutKey ?? pageWidth);
+            } else if (pageType === DocumentSkeletonPageType.NOTE) {
+                const noteId = getPageFromPath(skeletonData, path)?.segmentId;
+                segmentPage = page.notes?.find((note) => note.noteId === noteId)?.page;
             } else if (pageType === DocumentSkeletonPageType.CELL) {
-                segmentPage = getPageFromPath(skeletonData, path);
+                segmentPage = path[0] === 'pages'
+                    ? getPageFromPath(skeletonData, path)
+                    : getCellPageFromSegmentPath(skeletonData, page, path, startPosition.segmentId);
             }
 
             if (segmentPage == null) {
@@ -546,11 +762,20 @@ export class NodePositionConvertToCursor {
                 startPosition,
                 endPosition,
                 sections.length - 1,
-                pageType === DocumentSkeletonPageType.BODY || pageType === DocumentSkeletonPageType.CELL ? p : 0
+                pageType === DocumentSkeletonPageType.BODY || pageType === DocumentSkeletonPageType.CELL || pageType === DocumentSkeletonPageType.NOTE ? p : 0
             );
             this._liquid.translateSave();
+            const previousHorizontalClip = this._horizontalClip;
+            const previousVerticalCellOrigin = this._verticalCellOrigin;
+            this._horizontalClip = null;
+            this._verticalCellOrigin = null;
 
             switch (pageType) {
+                case DocumentSkeletonPageType.NOTE: {
+                    const note = page.notes?.find((fragment) => fragment.page === segmentPage);
+                    this._liquid.translate(note?.left ?? page.marginLeft, note?.top ?? page.marginTop);
+                    break;
+                }
                 case DocumentSkeletonPageType.HEADER:
                     this._liquid.translatePagePadding({
                         ...segmentPage,
@@ -563,20 +788,20 @@ export class NodePositionConvertToCursor {
                     break;
                 }
                 case DocumentSkeletonPageType.CELL: {
-                    this._liquid.translatePagePadding(page);
-                    const rowSke = segmentPage.parent as IDocumentSkeletonRow;
-                    const tableSke = rowSke.parent!;
-                    const { left: cellLeft } = segmentPage;
-                    const { top: tableTop, left: tableLeft } = tableSke;
-                    const { top: rowTop } = rowSke;
-
-                    this._liquid.translate(tableLeft + cellLeft, tableTop + rowTop);
-                    this._liquid.translatePagePadding(segmentPage);
+                    this._translateToCellPage(page, segmentPage, skeleton);
                     break;
                 }
                 default:
                     this._liquid.translatePagePadding(page);
                     break;
+            }
+
+            if (isDocVerticalTableCell(segmentPage)) {
+                this._verticalCellOrigin = {
+                    x: this._liquid.x - segmentPage.marginLeft,
+                    y: this._liquid.y - segmentPage.marginTop,
+                    width: segmentPage.pageWidth,
+                };
             }
 
             for (let s = start_s; s <= end_s; s++) {
@@ -590,6 +815,7 @@ export class NodePositionConvertToCursor {
                     s
                 );
 
+                this._liquid.translateSave();
                 this._liquid.translateSection(section);
 
                 for (let c = start_c; c <= end_c; c++) {
@@ -603,6 +829,7 @@ export class NodePositionConvertToCursor {
                         c
                     );
 
+                    this._liquid.translateSave();
                     this._liquid.translateColumn(column);
 
                     for (let l = start_l; l <= end_l; l++) {
@@ -652,11 +879,176 @@ export class NodePositionConvertToCursor {
 
                         this._liquid.translateRestore();
                     }
+
+                    this._liquid.translateRestore();
                 }
+
+                this._liquid.translateRestore();
             }
             this._liquid.translateRestore();
+            this._horizontalClip = previousHorizontalClip;
+            this._verticalCellOrigin = previousVerticalCellOrigin;
 
             this._liquid.translatePage(page, pageLayoutType, pageMarginLeft, pageMarginTop);
         }
     }
+
+    private _translateToCellPage(
+        rootPage: IDocumentSkeletonPage,
+        segmentPage: IDocumentSkeletonPage,
+        skeleton: DocumentSkeleton
+    ): void {
+        const ancestors: Array<{
+            cell: IDocumentSkeletonPage;
+            row: IDocumentSkeletonRow;
+            table: IDocumentSkeletonTable;
+        }> = [];
+        let hostPage = segmentPage;
+
+        while (hostPage.parent) {
+            const row = hostPage.parent as IDocumentSkeletonRow;
+            const table = row.parent;
+            if (!row.cells?.includes(hostPage) || !table?.rows?.includes(row) || !table.tableId) {
+                break;
+            }
+
+            ancestors.unshift({ cell: hostPage, row, table });
+            if (!table.parent) {
+                hostPage = rootPage;
+                break;
+            }
+            hostPage = table.parent;
+        }
+
+        const nestedPageOffset = getDocumentSkeletonNestedPageOffset(hostPage);
+        if (hostPage.type === DocumentSkeletonPageType.HEADER) {
+            this._liquid.translatePagePadding({ ...hostPage, marginLeft: rootPage.marginLeft });
+        } else if (hostPage.type === DocumentSkeletonPageType.FOOTER) {
+            const footerTop = rootPage.pageHeight - hostPage.height - hostPage.marginBottom;
+            this._liquid.translate(rootPage.marginLeft, footerTop);
+        } else if (hostPage.type === DocumentSkeletonPageType.NOTE) {
+            const note = rootPage.notes?.find((fragment) => fragment.page === hostPage);
+            this._liquid.translate(note?.left ?? rootPage.marginLeft, note?.top ?? rootPage.marginTop);
+        } else {
+            this._liquid.translatePagePadding(rootPage);
+            if (nestedPageOffset) {
+                this._liquid.translate(nestedPageOffset.left, nestedPageOffset.top);
+                this._liquid.translatePagePadding(hostPage);
+            }
+        }
+
+        for (const { cell, row, table } of ancestors) {
+            const sourceTableId = getTableIdAndSliceIndex(table.tableId).tableId;
+            // Match Documents._drawTable: paper geometry excludes editor clipping and scrolling.
+            const viewport = this._renderMode === 'printing'
+                ? null
+                : getDocsTableRenderViewport(getDocumentUnitId(skeleton), sourceTableId);
+            const hasHorizontalViewport = hasHorizontalTableViewport(viewport);
+            const scrollLeft = hasHorizontalViewport ? viewport.scrollLeft : 0;
+
+            if (hasHorizontalViewport) {
+                const left = this._liquid.x + table.left - (viewport.leadingInsetLeft ?? 0);
+                const clip = { left, right: left + viewport.viewportWidth };
+                this._horizontalClip = this._horizontalClip
+                    ? {
+                        left: Math.max(this._horizontalClip.left, clip.left),
+                        right: Math.min(this._horizontalClip.right, clip.right),
+                    }
+                    : clip;
+            }
+
+            this._liquid.translate(table.left + cell.left - scrollLeft, table.top + row.top);
+            this._liquid.translatePagePadding(cell);
+        }
+    }
+}
+
+function hasHorizontalTableViewport(viewport: Nullable<IDocsTableRenderViewport>): viewport is IDocsTableRenderViewport {
+    return viewport != null &&
+        (viewport.leadingInsetLeft ?? 0) + viewport.contentWidth + (viewport.trailingInsetRight ?? 0) > viewport.viewportWidth;
+}
+
+function clipPositionToHorizontalRange(position: IPosition, clip: Nullable<{ left: number; right: number }>): Nullable<IPosition> {
+    if (!clip) {
+        return position;
+    }
+
+    const startX = Math.max(position.startX, clip.left);
+    const endX = Math.min(position.endX, clip.right);
+    const collapsed = position.startX === position.endX;
+
+    if (collapsed) {
+        return position.startX >= clip.left && position.startX <= clip.right ? position : null;
+    }
+
+    if (endX <= startX) {
+        return null;
+    }
+
+    return {
+        ...position,
+        startX,
+        endX,
+    };
+}
+
+function getCellPageFromSegmentPath(
+    skeletonData: Parameters<typeof getPageFromPath>[0],
+    rootPage: IDocumentSkeletonPage,
+    path: (string | number)[],
+    segmentId?: string
+): Nullable<IDocumentSkeletonPage> {
+    if (path[0] === 'pages') {
+        return null;
+    }
+
+    const segmentPages: IDocumentSkeletonPage[] = [];
+    const { headerId, footerId, pageWidth } = rootPage;
+    const headerPage = headerId == null ? null : skeletonData.skeHeaders.get(headerId)?.get(rootPage.headerLayoutKey ?? pageWidth);
+    const footerPage = footerId == null ? null : skeletonData.skeFooters.get(footerId)?.get(rootPage.footerLayoutKey ?? pageWidth);
+
+    if (headerPage != null && (segmentId == null || segmentId === headerId)) {
+        segmentPages.push(headerPage);
+    }
+
+    if (footerPage != null && (segmentId == null || segmentId === footerId)) {
+        segmentPages.push(footerPage);
+    }
+
+    for (const segmentPage of segmentPages) {
+        const page = getPageFromPath({
+            ...skeletonData,
+            pages: [segmentPage],
+        }, ['pages', 0, ...path]);
+
+        if (page != null) {
+            return page;
+        }
+    }
+
+    return null;
+}
+
+function getDefaultCaretBoundingBox(glyph: IDocumentSkeletonGlyph): IDocumentSkeletonGlyph['bBox'] {
+    const fontSize = getGlyphFontSize(glyph);
+    return {
+        ...glyph.bBox,
+        ba: fontSize,
+        bd: Math.max(2, Math.ceil(fontSize * 0.25)),
+    };
+}
+
+function getGlyphFontSize(glyph: IDocumentSkeletonGlyph): number {
+    const fontSize = glyph.fontStyle?.originFontSize ?? glyph.fontStyle?.fontSize ?? glyph.ts?.fs;
+    return typeof fontSize === 'number' && Number.isFinite(fontSize) && fontSize > 0 ? fontSize : 14;
+}
+
+function getDocumentUnitId(docSkeleton: DocumentSkeleton): string {
+    const viewModel = docSkeleton.getViewModel() as {
+        getDataModel?: () => {
+            getUnitId?: () => string;
+        };
+    };
+
+    return viewModel.getDataModel?.().getUnitId?.() ?? '';
 }

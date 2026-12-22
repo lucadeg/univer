@@ -17,31 +17,40 @@
 import type enUS from './en-US';
 
 const locale: typeof enUS = {
-    'sheets-filter': {
+    'sheets-filter-ui': {
         toolbar: {
             'smart-toggle-filter-tooltip': '篩選',
             'clear-filter-criteria': '清除篩選條件',
             're-calc-filter-conditions': '重新計算',
         },
-        command: {
-            'not-valid-filter-range': '選取的區域只有一列，無法進行篩選',
-        },
         shortcut: {
             'smart-toggle-filter': '切換篩選',
+        },
+        permission: {
+            filterErr: '該範圍已被保護，目前沒有篩選權限。如需篩選，請聯絡建立者。',
         },
         panel: {
             'clear-filter': '清除篩選',
             cancel: '取消',
             confirm: '確認',
-            'by-values': '按值',
-            'by-colors': '按顏色',
-            'filter-by-cell-fill-color': '按儲存格填充顏色篩選',
-            'filter-by-cell-text-color': '按儲存格文字顏色篩選',
-            'filter-by-color-none': '該欄僅包含一種顏色',
-            'by-conditions': '按條件',
+            mobile: {
+                resize: '調整篩選面板',
+                back: '返回',
+                column: '{0} 欄',
+                'previous-column': '上一欄',
+                'next-column': '下一欄',
+            },
+            'by-values': '依值',
+            'by-colors': '依色彩',
+            'filter-by-cell-fill-color': '依儲存格填滿色彩篩選',
+            'filter-by-cell-text-color': '依儲存格文字色彩篩選',
+            'filter-by-color-none': '該欄僅包含一種色彩',
+            'by-conditions': '依條件',
             'filter-only': '僅篩選',
             'search-placeholder': '使用空格分隔關鍵字',
             'select-all': '全選',
+            'clear-selection': '清除選取',
+            'selection-count': '已選取 {0}/{1}',
             'input-values-placeholder': '請輸入',
             or: '或',
             and: '和',
@@ -68,9 +77,6 @@ const locale: typeof enUS = {
             'not-between': '不介於',
             custom: '自訂',
         },
-        msg: {
-            'filter-header-forbidden': '無法移動篩選列頭',
-        },
         date: {
             1: '1月',
             2: '2月',
@@ -89,11 +95,11 @@ const locale: typeof enUS = {
             title: '篩選對所有人可見',
             statusTips: {
                 on: '開啟後，所有協作者都將看到此次篩選結果',
-                off: '關閉後，僅你可見此次篩選結果',
+                off: '關閉後，僅您可見此次篩選結果',
             },
             switchTips: {
-                on: '已開啟“篩選對所有人可見”，所有協作者都將看到此次篩選結果',
-                off: '已關閉“篩選對所有人可見”，僅你可見此次篩選結果',
+                on: '已開啟「篩選對所有人可見」，所有協作者都將看到此次篩選結果',
+                off: '已關閉「篩選對所有人可見」，僅您可見此次篩選結果',
             },
         },
     },

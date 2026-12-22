@@ -26,13 +26,19 @@ export interface IBaseComment {
     id: string;
     threadId: string;
     dT: string;
+    /** Creation time in Unix milliseconds, when available. */
+    createTimestamp?: number;
     updateT?: string;
     personId: string;
+    /** Display-only fallback when the author profile cannot be resolved. Never used for permissions. */
+    authorName?: string;
     text: IDocumentBody;
     attachments?: string[];
     updated?: boolean;
     mentions?: string[];
     parentId?: string;
+    /** ID of the specific comment this reply addresses within its thread. */
+    replyToCommentId?: string;
     resolved?: boolean;
     unitId: string;
     subUnitId: string;
@@ -41,4 +47,12 @@ export interface IBaseComment {
 
 export interface IThreadComment extends IBaseComment {
     ref: string;
+    /** Inclusive start offset for a document text-range comment. */
+    startOffset?: number;
+    /** Exclusive end offset for a document text-range comment. */
+    endOffset?: number;
+    /** Document segment that owns the text range. Empty string means the document body. */
+    segmentId?: string;
+    /** Whether the document text range is collapsed. */
+    collapsed?: boolean;
 }

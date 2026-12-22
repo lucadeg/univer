@@ -16,18 +16,55 @@
 
 import type { IAccessor } from '@univerjs/core';
 import type { IShortcutItem } from '@univerjs/ui';
-import { UniverInstanceType } from '@univerjs/core';
-import { RangeProtectionPermissionViewPoint, WorkbookCommentPermission, WorksheetViewPermission } from '@univerjs/sheets';
-import { getCurrentRangeDisable$, whenSheetEditorFocused } from '@univerjs/sheets-ui';
-import { getMenuHiddenObservable, KeyCode, MenuItemType, MetaKeys } from '@univerjs/ui';
-import { ShowAddSheetCommentModalOperation, ToggleSheetCommentPanelOperation } from '../commands/operations/comment.operation';
+import { IPermissionService, IUniverInstanceService, UniverInstanceType } from '@univerjs/core';
+import {
+    RangeProtectionPermissionViewPoint,
+    WorkbookCommentPermission,
+    WorkbookViewPermission,
+    WorksheetViewPermission,
+} from '@univerjs/sheets';
+import { deriveStateFromActiveSheet$, getCurrentRangeDisable$, whenSheetEditorFocused } from '@univerjs/sheets-ui';
+import { getMenuHiddenObservable, ISidebarService, KeyCode, MenuItemType, MetaKeys } from '@univerjs/ui';
+import { defer, distinctUntilChanged, map, startWith } from 'rxjs';
+import {
+    AddSheetDrawingCommentOperation,
+    ShowAddSheetCommentModalOperation,
+    ToggleSheetCommentPanelOperation,
+} from '../commands/operations/comment.operation';
+import { SHEETS_THREAD_COMMENT_PANEL } from '../types/const';
+
+function getDrawingCommentDisable$(accessor: IAccessor) {
+    const univerInstanceService = accessor.get(IUniverInstanceService);
+    const permissionService = accessor.get(IPermissionService);
+
+    return deriveStateFromActiveSheet$(univerInstanceService, true, ({ workbook, worksheet }) => {
+        const unitId = workbook.getUnitId();
+        const subUnitId = worksheet.getSheetId();
+
+        return permissionService.composePermission$([
+            new WorkbookCommentPermission(unitId).id,
+            new WorksheetViewPermission(unitId, subUnitId).id,
+        ]).pipe(map((permissions) => permissions.some((permission) => permission.value === false)));
+    });
+}
+
+export const drawingCommentMenuFactory = (accessor: IAccessor) => ({
+    id: AddSheetDrawingCommentOperation.id,
+    type: MenuItemType.BUTTON,
+    icon: 'InsertCommentDoubleIcon',
+    title: 'sheets-thread-comment-ui.menu.addComment',
+    tooltip: 'sheets-thread-comment-ui.menu.addComment',
+    hidden$: getMenuHiddenObservable(accessor, UniverInstanceType.UNIVER_SHEET),
+    disabled$: getDrawingCommentDisable$(accessor),
+});
 
 export const threadCommentMenuFactory = (accessor: IAccessor) => {
     return {
         id: ShowAddSheetCommentModalOperation.id,
         type: MenuItemType.BUTTON,
-        icon: 'CommentIcon',
-        title: 'sheetThreadComment.menu.addComment',
+        icon: 'InsertCommentDoubleIcon',
+        title: 'sheets-thread-comment-ui.menu.addComment',
+        tooltip: 'sheets-thread-comment-ui.menu.addComment',
         hidden$: getMenuHiddenObservable(accessor, UniverInstanceType.UNIVER_SHEET),
         disabled$: getCurrentRangeDisable$(accessor, {
             workbookTypes: [WorkbookCommentPermission],
@@ -38,15 +75,22 @@ export const threadCommentMenuFactory = (accessor: IAccessor) => {
 };
 
 export const threadPanelMenuFactory = (accessor: IAccessor) => {
+    const sidebarService = accessor.get(ISidebarService);
+
     return {
+        activated$: defer(() => sidebarService.sidebarOptions$.pipe(
+            startWith(sidebarService.options),
+            map((options) => options.visible === true && options.children?.label === SHEETS_THREAD_COMMENT_PANEL),
+            distinctUntilChanged()
+        )),
         id: ToggleSheetCommentPanelOperation.id,
         type: MenuItemType.BUTTON,
         icon: 'CommentIcon',
-        tooltip: 'sheetThreadComment.menu.commentManagement',
+        title: 'sheets-thread-comment-ui.menu.openComments',
+        tooltip: 'sheets-thread-comment-ui.menu.openComments',
         disabled$: getCurrentRangeDisable$(accessor, {
-            workbookTypes: [WorkbookCommentPermission],
+            workbookTypes: [WorkbookViewPermission],
             worksheetTypes: [WorksheetViewPermission],
-            rangeTypes: [RangeProtectionPermissionViewPoint],
         }),
         hidden$: getMenuHiddenObservable(accessor, UniverInstanceType.UNIVER_SHEET),
     };

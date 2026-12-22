@@ -14,17 +14,68 @@
  * limitations under the License.
  */
 
-import type { IDrawingSearch, Workbook } from '@univerjs/core';
+import type { IDrawingParam, IDrawingSearch, Workbook } from '@univerjs/core';
 import type { IDocFloatDomData, IImageData } from '@univerjs/drawing';
-import type { IImageProps, IRectProps, Scene } from '@univerjs/engine-render';
-import { DrawingTypeEnum, Inject, IUniverInstanceService, IURLImageService, UniverInstanceType } from '@univerjs/core';
-import { getDrawingShapeKeyByDrawingSearch, IDrawingManagerService, IImageIoService, ImageSourceType } from '@univerjs/drawing';
+import type { BaseObject, IImageProps, IRectProps, Scene } from '@univerjs/engine-render';
+import {
+    BooleanNumber,
+    DrawingTypeEnum,
+    IImageIoService,
+    ImageSourceType,
+    Inject,
+    IUniverInstanceService,
+    IURLImageService,
+    PositionedObjectLayoutType,
+    UniverInstanceType,
+} from '@univerjs/core';
+import {
+    getDrawingShapeKeyByDrawingSearch,
+    IDrawingManagerService,
+    normalizeImageOpacity,
+} from '@univerjs/drawing';
 import { DRAWING_OBJECT_LAYER_INDEX, Image, Rect } from '@univerjs/engine-render';
 import { IGalleryService } from '@univerjs/ui';
+import { syncDrawingKeepRatio } from '../common/drawing-keep-ratio';
 import { insertGroupObject } from '../controllers/utils';
+import { OleObject } from '../views/ole/ole-object';
 import { DrawingImageClipService } from './drawing-image-clip.service';
+import { OleUIService } from './ole-ui.service';
 
 // const IMAGE_VIEWER_DROPDOWN_PADDING = 50;
+
+interface IDrawingTransformStateWithClipBounds {
+    clipBounds?: { left: number; top: number; width: number; height: number } | null;
+}
+
+type IDrawingParamWithBehindText = (Partial<IDrawingParam> | Partial<IImageData>) & {
+    behindText?: boolean | BooleanNumber;
+    behindDoc?: BooleanNumber;
+    layoutType?: PositionedObjectLayoutType;
+    docxHeaderFooterDrawing?: boolean;
+};
+
+export const DOC_DRAWING_BEHIND_TEXT_LAYER_INDEX = 1;
+
+export function getDrawingRenderLayerIndex(param: IDrawingParamWithBehindText): number {
+    return param.behindText === true || param.behindText === BooleanNumber.TRUE
+        || (param.layoutType === PositionedObjectLayoutType.WRAP_NONE && param.behindDoc === BooleanNumber.TRUE)
+        ? DOC_DRAWING_BEHIND_TEXT_LAYER_INDEX
+        : DRAWING_OBJECT_LAYER_INDEX;
+}
+
+export function ensureDrawingRenderLayer(scene: Scene, object: BaseObject, param: IDrawingParamWithBehindText): void {
+    const layerIndex = getDrawingRenderLayerIndex(param);
+    if (object.layer == null || object.layer.zIndex === layerIndex) {
+        return;
+    }
+
+    scene.removeObject(object);
+    scene.addObject(object, layerIndex);
+}
+
+function isRenderableImageCache(image: HTMLImageElement | null | undefined | void): image is HTMLImageElement {
+    return image?.complete === true && image.naturalWidth > 0 && image.naturalHeight > 0;
+}
 
 export class DrawingRenderService {
     constructor(
@@ -33,11 +84,12 @@ export class DrawingRenderService {
         @IGalleryService private readonly _galleryService: IGalleryService,
         @IURLImageService private readonly _urlImageService: IURLImageService,
         @IUniverInstanceService private readonly _univerInstanceService: IUniverInstanceService,
-        @Inject(DrawingImageClipService) private readonly _drawingImageClipService: DrawingImageClipService
+        @Inject(DrawingImageClipService) private readonly _drawingImageClipService: DrawingImageClipService,
+        @Inject(OleUIService) private readonly _oleUI: OleUIService
     ) { }
 
     // eslint-disable-next-line max-lines-per-function, complexity
-    async renderImages(imageParam: IImageData, scene: Scene) {
+    async renderImages(imageParam: IImageData, scene: Scene, options?: { allowInactiveSheet?: boolean; interactive?: boolean }) {
         const {
             transform: singleTransform,
             drawingType,
@@ -53,9 +105,14 @@ export class DrawingRenderService {
             transforms: multiTransforms,
             adjustValues,
             hidden,
+            opacity,
         } = imageParam;
+        const { docxHeaderFooterDrawing, layoutType } = imageParam as IImageData & {
+            docxHeaderFooterDrawing?: boolean;
+            layoutType?: PositionedObjectLayoutType;
+        };
 
-        if (drawingType !== DrawingTypeEnum.DRAWING_IMAGE) {
+        if (drawingType !== DrawingTypeEnum.DRAWING_IMAGE && drawingType !== DrawingTypeEnum.DRAWING_OLE) {
             return;
         }
 
@@ -63,7 +120,8 @@ export class DrawingRenderService {
             return;
         }
 
-        if (this._univerInstanceService.getUnitType(unitId) === UniverInstanceType.UNIVER_SHEET && subUnitId !== this._getActiveSheetId()) {
+        // Isolated print scenes may target a worksheet that is not active in the editor.
+        if (!options?.allowInactiveSheet && this._univerInstanceService.getUnitType(unitId) === UniverInstanceType.UNIVER_SHEET && subUnitId !== this._getActiveSheetId()) {
             return;
         }
 
@@ -82,40 +140,60 @@ export class DrawingRenderService {
             const imageShape = scene.getObject(imageShapeKey);
             if (imageShape != null) {
                 imageShape.transformByState({ left, top, width, height, angle, flipX, flipY, skewX, skewY });
+                syncDrawingKeepRatio(imageShape, imageParam);
+                if (drawingType === DrawingTypeEnum.DRAWING_OLE) {
+                    imageShape.transformerConfig = { ...imageShape.transformerConfig, rotateEnabled: false };
+                }
+                (imageShape as Image).setClipBounds?.((transform as IDrawingTransformStateWithClipBounds).clipBounds);
+                if (this._univerInstanceService.getUnitType(unitId) === UniverInstanceType.UNIVER_SHEET || opacity !== undefined) {
+                    (imageShape as Image).setOpacity(normalizeImageOpacity(opacity));
+                }
+                if ('hidden' in imageParam) {
+                    hidden ? imageShape.hide() : imageShape.show();
+                }
+                ensureDrawingRenderLayer(scene, imageShape, imageParam as IDrawingParamWithBehindText);
                 continue;
             }
 
             const orders = this._drawingManagerService.getDrawingOrder(unitId, subUnitId);
             const zIndex = orders.indexOf(drawingId);
-            const imageConfig: IImageProps = { ...transform, zIndex: zIndex === -1 ? (orders.length - 1) : zIndex };
-            const imageNativeCache = this._imageIoService.getImageSourceCache(source, imageSourceType);
-
+            const imageConfig: IImageProps = {
+                ...transform,
+                opacity: normalizeImageOpacity(opacity),
+                zIndex: zIndex === -1 ? (orders.length - 1) : zIndex,
+            };
             let shouldBeCache = false;
-            if (imageNativeCache != null) {
-                imageConfig.image = imageNativeCache;
-            } else {
-                if (imageSourceType === ImageSourceType.UUID) {
-                    try {
-                        imageConfig.url = await this._imageIoService.getImage(source);
-                    } catch (error) {
-                        console.error(error);
-                        continue;
-                    }
-                } else if (imageSourceType === ImageSourceType.URL) {
-                    try {
-                        imageConfig.url = await this._urlImageService.getImage(source);
-                    } catch (error) {
-                        console.error(error);
-                        imageConfig.url = source;
-                    }
-                    shouldBeCache = true;
+            if (drawingType !== DrawingTypeEnum.DRAWING_OLE) {
+                const imageNativeCache = this._imageIoService.getImageSourceCache(source, imageSourceType);
+
+                if (isRenderableImageCache(imageNativeCache)) {
+                    imageConfig.image = imageNativeCache;
                 } else {
-                    imageConfig.url = source;
-                    shouldBeCache = true;
+                    if (imageSourceType === ImageSourceType.UUID) {
+                        try {
+                            imageConfig.url = await this._imageIoService.getImage(source);
+                        } catch (error) {
+                            console.error(error);
+                            continue;
+                        }
+                    } else if (imageSourceType === ImageSourceType.URL) {
+                        try {
+                            imageConfig.url = await this._urlImageService.getImage(source);
+                        } catch (error) {
+                            console.error(error);
+                            imageConfig.url = source;
+                        }
+                        shouldBeCache = true;
+                    } else {
+                        imageConfig.url = source;
+                        shouldBeCache = true;
+                    }
                 }
             }
 
-            if (hidden) {
+            const shouldWaitForInlineTransform =
+                options?.interactive !== false && docxHeaderFooterDrawing === true && layoutType === PositionedObjectLayoutType.INLINE;
+            if (hidden || shouldWaitForInlineTransform) {
                 imageConfig.visible = false;
             }
 
@@ -125,18 +203,22 @@ export class DrawingRenderService {
             }
 
             imageConfig.printable = true;
-            const image = new Image(imageShapeKey, imageConfig);
+            const image = drawingType === DrawingTypeEnum.DRAWING_OLE
+                ? new OleObject(imageShapeKey, imageConfig)
+                : new Image(imageShapeKey, imageConfig);
+            syncDrawingKeepRatio(image, imageParam);
             image.setClipService(this._drawingImageClipService);
             if (shouldBeCache) {
                 this._imageIoService.addImageSourceCache(source, imageSourceType, image.getNative());
             }
 
-            scene.addObject(image, DRAWING_OBJECT_LAYER_INDEX);
+            scene.addObject(image, getDrawingRenderLayerIndex(imageParam as IDrawingParamWithBehindText));
+            this._oleUI.bindObject(image, imageParam, options?.interactive !== false);
             if (this._drawingManagerService.getDrawingEditable()) {
                 scene.attachTransformerTo(image);
             }
 
-            groupId && insertGroupObject({ drawingId: groupId, unitId, subUnitId }, image, scene, this._drawingManagerService);
+            groupId && insertGroupObject({ drawingId: groupId, unitId, subUnitId }, image, scene, this._drawingManagerService, isMultiTransform ? index : undefined);
 
             if (prstGeom != null) {
                 image.setPrstGeom(prstGeom);
@@ -226,7 +308,7 @@ export class DrawingRenderService {
         return rects;
     }
 
-    renderDrawing(param: IDrawingSearch, scene: Scene) {
+    renderDrawing(param: IDrawingSearch, scene: Scene, options?: { allowInactiveSheet?: boolean; interactive?: boolean }) {
         const drawingParam = this._drawingManagerService.getDrawingByParam(param);
         if (drawingParam == null) {
             return;
@@ -234,7 +316,8 @@ export class DrawingRenderService {
 
         switch (drawingParam.drawingType) {
             case DrawingTypeEnum.DRAWING_IMAGE:
-                return this.renderImages(drawingParam as IImageData, scene);
+            case DrawingTypeEnum.DRAWING_OLE:
+                return this.renderImages(drawingParam as IImageData, scene, options);
             default:
         }
     }

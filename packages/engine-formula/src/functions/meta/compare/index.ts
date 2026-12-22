@@ -16,6 +16,7 @@
 
 import type { BaseValueObject } from '../../../engine/value-object/base-value-object';
 import { compareToken } from '../../../basics/token';
+import { compareFormulaValues } from '../../../engine/value-object/array-value-object';
 import { BaseFunction } from '../../base-function';
 
 export class Compare extends BaseFunction {
@@ -31,13 +32,11 @@ export class Compare extends BaseFunction {
 
     override calculate(variant1: BaseValueObject, variant2: BaseValueObject) {
         if (variant1.isError()) {
-            return variant1;
+            return variant2.isArray() ? variant2.mapValue(() => variant1) : variant1;
         }
-
-        if (variant2.isError()) {
+        if (variant2.isError() && !variant1.isArray()) {
             return variant2;
         }
-
-        return variant1.compare(variant2, this._compareType);
+        return compareFormulaValues(variant1, variant2, this._compareType);
     }
 }

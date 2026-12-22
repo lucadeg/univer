@@ -14,11 +14,89 @@
  * limitations under the License.
  */
 
-import type { Injector, Workbook } from '@univerjs/core';
+import type { Workbook } from '@univerjs/core';
 import type { FUniver } from '@univerjs/core/facade';
-import { ICommandService, IConfirmService, IUniverInstanceService, RANGE_TYPE, TestConfirmService, UniverInstanceType } from '@univerjs/core';
-import { AddWorksheetMergeCommand, AddWorksheetMergeMutation, CancelFrozenCommand, InsertColByRangeCommand, InsertColCommand, InsertColMutation, InsertRowByRangeCommand, InsertRowCommand, InsertRowMutation, MoveColsCommand, MoveColsMutation, MoveRowsCommand, MoveRowsMutation, RemoveColByRangeCommand, RemoveColCommand, RemoveColMutation, RemoveRowByRangeCommand, RemoveRowCommand, RemoveRowMutation, RemoveWorksheetMergeCommand, RemoveWorksheetMergeMutation, SetColDataCommand, SetColDataMutation, SetColHiddenCommand, SetColHiddenMutation, SetColVisibleMutation, SetColWidthCommand, SetFrozenCommand, SetFrozenMutation, SetHorizontalTextAlignCommand, SetRangeValuesCommand, SetRangeValuesMutation, SetRowDataCommand, SetRowDataMutation, SetRowHeightCommand, SetRowHiddenCommand, SetRowHiddenMutation, SetRowVisibleMutation, SetSelectionsOperation, SetSpecificColsVisibleCommand, SetSpecificRowsVisibleCommand, SetStyleCommand, SetTextWrapCommand, SetVerticalTextAlignCommand, SetWorksheetColWidthMutation, SetWorksheetRowHeightMutation, SetWorksheetRowIsAutoHeightCommand, SetWorksheetRowIsAutoHeightMutation, SheetsSelectionsService } from '@univerjs/sheets';
-import { beforeEach, describe, expect, it } from 'vitest';
+import {
+    ICommandService,
+    IConfirmService,
+    ILogService,
+    Injector,
+    IUniverInstanceService,
+    RANGE_TYPE,
+    TestConfirmService,
+    UniverInstanceType,
+    WorksheetHiddenState,
+} from '@univerjs/core';
+import {
+    AddWorksheetMergeCommand,
+    AddWorksheetMergeMutation,
+    AppendRowCommand,
+    CancelFrozenCommand,
+    ClearSelectionAllCommand,
+    ClearSelectionContentCommand,
+    ClearSelectionFormatCommand,
+    InsertColByRangeCommand,
+    InsertColCommand,
+    InsertColMutation,
+    InsertRowByRangeCommand,
+    InsertRowCommand,
+    InsertRowMutation,
+    MoveColsCommand,
+    MoveColsMutation,
+    MoveRowsCommand,
+    MoveRowsMutation,
+    RemoveColByRangeCommand,
+    RemoveColCommand,
+    RemoveColMutation,
+    RemoveRowByRangeCommand,
+    RemoveRowCommand,
+    RemoveRowMutation,
+    RemoveWorksheetMergeCommand,
+    RemoveWorksheetMergeMutation,
+    SetColDataCommand,
+    SetColDataMutation,
+    SetColHiddenCommand,
+    SetColHiddenMutation,
+    SetColVisibleMutation,
+    SetColWidthCommand,
+    SetFrozenCommand,
+    SetFrozenMutation,
+    SetHorizontalTextAlignCommand,
+    SetRangeValuesCommand,
+    SetRangeValuesMutation,
+    SetRowDataCommand,
+    SetRowDataMutation,
+    SetRowHeightCommand,
+    SetRowHiddenCommand,
+    SetRowHiddenMutation,
+    SetRowVisibleMutation,
+    SetSelectionsOperation,
+    SetSpecificColsVisibleCommand,
+    SetSpecificRowsVisibleCommand,
+    SetStyleCommand,
+    SetTextWrapCommand,
+    SetVerticalTextAlignCommand,
+    SetWorksheetActiveOperation,
+    SetWorksheetColumnCountCommand,
+    SetWorksheetColumnCountMutation,
+    SetWorksheetColWidthMutation,
+    SetWorksheetDefaultStyleCommand,
+    SetWorksheetDefaultStyleMutation,
+    SetWorksheetHideCommand,
+    SetWorksheetHideMutation,
+    SetWorksheetNameCommand,
+    SetWorksheetNameMutation,
+    SetWorksheetRowCountCommand,
+    SetWorksheetRowCountMutation,
+    SetWorksheetRowHeightMutation,
+    SetWorksheetRowIsAutoHeightCommand,
+    SetWorksheetRowIsAutoHeightMutation,
+    SetWorksheetShowCommand,
+    SheetSkeletonService,
+    SheetsSelectionsService,
+} from '@univerjs/sheets';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { SHEETS_CUSTOM_FIELD_WARNING_MESSAGE } from '../const';
 import { createWorksheetTestBed } from './create-worksheet-test-bed';
 
 describe('Test FWorksheet', () => {
@@ -42,6 +120,23 @@ describe('Test FWorksheet', () => {
         commandService.registerCommand(SetVerticalTextAlignCommand);
         commandService.registerCommand(SetHorizontalTextAlignCommand);
         commandService.registerCommand(SetTextWrapCommand);
+        commandService.registerCommand(AppendRowCommand);
+        commandService.registerCommand(ClearSelectionAllCommand);
+        commandService.registerCommand(ClearSelectionContentCommand);
+        commandService.registerCommand(ClearSelectionFormatCommand);
+        commandService.registerCommand(SetWorksheetDefaultStyleCommand);
+        commandService.registerCommand(SetWorksheetDefaultStyleMutation);
+        commandService.registerCommand(SetWorksheetRowCountCommand);
+        commandService.registerCommand(SetWorksheetRowCountMutation);
+        commandService.registerCommand(SetWorksheetColumnCountCommand);
+        commandService.registerCommand(SetWorksheetColumnCountMutation);
+        commandService.registerCommand(SetWorksheetHideCommand);
+        commandService.registerCommand(SetWorksheetHideMutation);
+        commandService.registerCommand(SetWorksheetShowCommand);
+        commandService.registerCommand(SetWorksheetActiveOperation);
+        commandService.registerCommand(SetWorksheetNameCommand);
+        commandService.registerCommand(SetWorksheetNameMutation);
+        get(SheetSkeletonService).ensureSkeleton('test', 'sheet1');
 
         // row
         commandService.registerCommand(InsertRowCommand);
@@ -129,6 +224,21 @@ describe('Test FWorksheet', () => {
         expect(activeSheet?.getSheetName()).toBe('sheet1');
     });
 
+    it('allows a case-only rename and rejects names taken by another sheet', () => {
+        const workbook = univerAPI.getActiveWorkbook()!;
+        const sheet = workbook.getActiveSheet();
+        const model = get(IUniverInstanceService).getUnit<Workbook>(workbook.getId(), UniverInstanceType.UNIVER_SHEET)!;
+        model.addWorksheet('report', 1, { name: 'Report', hidden: WorksheetHiddenState.HIDDEN });
+        const changedNames: string[] = [];
+        univerAPI.addEvent(univerAPI.Event.SheetNameChanged, ({ newName }) => changedNames.push(newName));
+
+        expect(sheet.setName('SHEET1').getSheetName()).toBe('SHEET1');
+        expect(() => sheet.setName('Report')).toThrow();
+        expect(() => sheet.setName('REPORT')).toThrow();
+        expect(workbook.getSheets().map((s) => s.getSheetName())).toEqual(['SHEET1', 'Report']);
+        expect(changedNames).toEqual(['SHEET1']);
+    });
+
     it('Worksheet getSelection', () => {
         setSelection(0, 0, 0, 0);
         const activeSheet = univerAPI.getActiveWorkbook()?.getSheetByName('sheet1');
@@ -140,6 +250,40 @@ describe('Test FWorksheet', () => {
         const activeSheet = univerAPI.getActiveWorkbook()?.getSheetByName('sheet1');
         const range = activeSheet?.getRange(0, 3, 1, 1);
         expect(range).toBeDefined();
+    });
+
+    it('Worksheet manages sheet-level styles and clears content or formats independently', () => {
+        const activeSheet = univerAPI.getActiveWorkbook()!.getSheetByName('sheet1')!;
+
+        expect(activeSheet.getSheet().getSheetId()).toBe('sheet1');
+        expect(activeSheet.getWorkbook().getUnitId()).toBe('test');
+        expect(activeSheet.getInject()).toBe(get(Injector));
+
+        activeSheet.setDefaultStyle({ ff: 'Inter', fs: 13 });
+        activeSheet.setRowDefaultStyle(4, { fs: 16, bg: { rgb: '#fff2cc' } });
+        activeSheet.setColumnDefaultStyle(2, { ff: 'Mono', cl: { rgb: '#3366ff' } });
+
+        expect(activeSheet.getDefaultStyle()).toMatchObject({ ff: 'Inter', fs: 13 });
+        expect(activeSheet.getRowDefaultStyle(4)).toMatchObject({ fs: 16, bg: { rgb: '#fff2cc' } });
+        expect(activeSheet.getColumnDefaultStyle(2)).toMatchObject({ ff: 'Mono', cl: { rgb: '#3366ff' } });
+        expect(activeSheet.getRowDefaultStyle(4, true)).toMatchObject({ fs: 16, bg: { rgb: '#fff2cc' } });
+        expect(activeSheet.getColumnDefaultStyle(2, true)).toMatchObject({ ff: 'Mono', cl: { rgb: '#3366ff' } });
+
+        const cell = activeSheet.getRange('A1');
+        cell.setValue('Budget').setBackground('#ddeeff');
+        activeSheet.clear({ contentsOnly: true });
+        expect(cell.getValue()).toBeNull();
+        expect(cell.getBackground()).toBe('#ddeeff');
+
+        cell.setValue('Budget');
+        activeSheet.clear({ formatOnly: true });
+        expect(cell.getValue()).toBe('Budget');
+        expect(cell.getBackground()).not.toBe('#ddeeff');
+
+        cell.setValue('Budget').setBackground('#ddeeff');
+        activeSheet.clear();
+        expect(cell.getValue()).toBeNull();
+        expect(cell.getBackground()).not.toBe('#ddeeff');
     });
 
     it('Worksheet getMaxColumns', async () => {
@@ -194,6 +338,42 @@ describe('Test FWorksheet', () => {
         expect(sheet?.getMaxRows()).toBe(102);
     });
 
+    it('Worksheet inserts rows after the last valid row index', () => {
+        const activeSheet = univerAPI.getActiveWorkbook()!.getSheetByName('sheet1')!;
+        const rowCount = activeSheet.getMaxRows();
+
+        activeSheet.insertRowsAfter(rowCount - 1, 30);
+
+        expect(activeSheet.getMaxRows()).toBe(rowCount + 30);
+    });
+
+    it('Worksheet rejects invalid row insertion indexes with actionable errors', () => {
+        const activeSheet = univerAPI.getActiveWorkbook()!.getSheetByName('sheet1')!;
+        const rowCount = activeSheet.getMaxRows();
+        const executeCommand = vi.spyOn(commandService, 'syncExecuteCommand');
+
+        expect(() => activeSheet.insertRows(rowCount, 30)).toThrowError(
+            `insertRows(): row index ${rowCount} is out of bounds. ` +
+            `The worksheet has ${rowCount} rows; expected an integer from 0 to ${rowCount - 1}. ` +
+            `To insert 30 row(s) at the bottom, use insertRowsAfter(${rowCount - 1}, 30). ` +
+            `To resize the worksheet directly, use setRowCount(${rowCount + 30}).`
+        );
+        expect(() => activeSheet.insertRowsAfter(-1, 1)).toThrowError(/expected an integer from 0 to 99/);
+        expect(() => activeSheet.insertRowAfter(rowCount)).toThrowError(/insertRowsAfter\(\): row index 100/);
+        expect(() => activeSheet.insertRowBefore(-1)).toThrowError(/insertRowsBefore\(\): row index -1/);
+        expect(executeCommand).not.toHaveBeenCalled();
+    });
+
+    it('Worksheet rejects invalid row insertion counts', () => {
+        const activeSheet = univerAPI.getActiveWorkbook()!.getSheetByName('sheet1')!;
+        const executeCommand = vi.spyOn(commandService, 'syncExecuteCommand');
+
+        expect(() => activeSheet.insertRows(0, 0)).toThrowError('insertRows(): row count 0 must be a positive integer.');
+        expect(() => activeSheet.insertRowsBefore(0, -1)).toThrowError('insertRowsBefore(): row count -1 must be a positive integer.');
+        expect(() => activeSheet.insertRowsAfter(0, 1.5)).toThrowError('insertRowsAfter(): row count 1.5 must be a positive integer.');
+        expect(executeCommand).not.toHaveBeenCalled();
+    });
+
     it('Worksheet deleteRow', async () => {
         const activeSheet = univerAPI.getActiveWorkbook()?.getSheetByName('sheet1');
 
@@ -230,7 +410,7 @@ describe('Test FWorksheet', () => {
         const sheet = await activeSheet?.hideRow(range);
         expect(sheet).toBeDefined();
 
-        const currentWorksheet = get(IUniverInstanceService).getCurrentUnitForType<Workbook>(UniverInstanceType.UNIVER_SHEET)?.getActiveSheet();
+        const currentWorksheet = get(IUniverInstanceService).getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET)?.getActiveSheet();
         const hiddenRows = currentWorksheet?.getHiddenRows();
         expect(hiddenRows).toStrictEqual([{
             startRow: 0,
@@ -253,7 +433,7 @@ describe('Test FWorksheet', () => {
         const sheet = await activeSheet?.hideRows(0, 2);
         expect(sheet).toBeDefined();
 
-        const currentWorksheet = get(IUniverInstanceService).getCurrentUnitForType<Workbook>(UniverInstanceType.UNIVER_SHEET)?.getActiveSheet();
+        const currentWorksheet = get(IUniverInstanceService).getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET)?.getActiveSheet();
         const hiddenRows = currentWorksheet?.getHiddenRows();
         expect(hiddenRows).toStrictEqual([{
             startRow: 0,
@@ -276,7 +456,7 @@ describe('Test FWorksheet', () => {
         const sheet = await activeSheet?.setRowHeight(0, 100);
         expect(sheet).toBeDefined();
 
-        const currentWorksheet = get(IUniverInstanceService).getCurrentUnitForType<Workbook>(UniverInstanceType.UNIVER_SHEET)?.getActiveSheet();
+        const currentWorksheet = get(IUniverInstanceService).getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET)?.getActiveSheet();
         const currentRowHeight = currentWorksheet?.getRowManager().getRowHeight(0);
         expect(currentRowHeight).toBe(100);
     });
@@ -287,7 +467,7 @@ describe('Test FWorksheet', () => {
         const sheet = await activeSheet?.setRowHeights(0, 2, 100);
         expect(sheet).toBeDefined();
 
-        const currentWorksheet = get(IUniverInstanceService).getCurrentUnitForType<Workbook>(UniverInstanceType.UNIVER_SHEET)?.getActiveSheet();
+        const currentWorksheet = get(IUniverInstanceService).getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET)?.getActiveSheet();
         const currentRowHeight = currentWorksheet?.getRowManager().getRowHeight(0, 2);
         expect(currentRowHeight).toBe(200);
     });
@@ -298,7 +478,7 @@ describe('Test FWorksheet', () => {
         const sheet = await activeSheet?.setRowHeightsForced(0, 2, 100);
         expect(sheet).toBeDefined();
 
-        const currentWorksheet = get(IUniverInstanceService).getCurrentUnitForType<Workbook>(UniverInstanceType.UNIVER_SHEET)?.getActiveSheet();
+        const currentWorksheet = get(IUniverInstanceService).getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET)?.getActiveSheet();
         const currentRowHeight = currentWorksheet?.getRowManager().getRowHeight(0, 2);
         expect(currentRowHeight).toBe(200);
     });
@@ -313,7 +493,7 @@ describe('Test FWorksheet', () => {
         });
         expect(sheet).toBeDefined();
 
-        const currentWorksheet = get(IUniverInstanceService).getCurrentUnitForType<Workbook>(UniverInstanceType.UNIVER_SHEET)?.getActiveSheet();
+        const currentWorksheet = get(IUniverInstanceService).getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET)?.getActiveSheet();
         const currentRowCustom = currentWorksheet?.getRowManager().getRow(0)?.custom;
         expect(currentRowCustom).toEqual({ color: 'red' });
     });
@@ -398,7 +578,7 @@ describe('Test FWorksheet', () => {
         const sheet = await activeSheet?.hideColumn(range);
         expect(sheet).toBeDefined();
 
-        const currentWorksheet = get(IUniverInstanceService).getCurrentUnitForType<Workbook>(UniverInstanceType.UNIVER_SHEET)?.getActiveSheet();
+        const currentWorksheet = get(IUniverInstanceService).getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET)?.getActiveSheet();
         const hiddenCols = currentWorksheet?.getHiddenCols();
         expect(hiddenCols).toStrictEqual([{
             startRow: 0,
@@ -421,7 +601,7 @@ describe('Test FWorksheet', () => {
         const sheet = await activeSheet?.hideColumns(0, 2);
         expect(sheet).toBeDefined();
 
-        const currentWorksheet = get(IUniverInstanceService).getCurrentUnitForType<Workbook>(UniverInstanceType.UNIVER_SHEET)?.getActiveSheet();
+        const currentWorksheet = get(IUniverInstanceService).getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET)?.getActiveSheet();
         const hiddenCols = currentWorksheet?.getHiddenCols();
         expect(hiddenCols).toStrictEqual([{
             startRow: 0,
@@ -444,7 +624,7 @@ describe('Test FWorksheet', () => {
         const sheet = await activeSheet?.setColumnWidth(0, 100);
         expect(sheet).toBeDefined();
 
-        const currentWorksheet = get(IUniverInstanceService).getCurrentUnitForType<Workbook>(UniverInstanceType.UNIVER_SHEET)?.getActiveSheet();
+        const currentWorksheet = get(IUniverInstanceService).getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET)?.getActiveSheet();
         const currentColWidth = currentWorksheet?.getColumnManager().getColumnWidth(0);
         expect(currentColWidth).toBe(100);
     });
@@ -455,7 +635,7 @@ describe('Test FWorksheet', () => {
         const sheet = await activeSheet?.setColumnWidths(0, 2, 100);
         expect(sheet).toBeDefined();
 
-        const currentWorksheet = get(IUniverInstanceService).getCurrentUnitForType<Workbook>(UniverInstanceType.UNIVER_SHEET)?.getActiveSheet();
+        const currentWorksheet = get(IUniverInstanceService).getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET)?.getActiveSheet();
         const currentColWidth = currentWorksheet?.getColumnManager().getColumnWidth(0);
         expect(currentColWidth).toBe(100);
         const currentColWidth2 = currentWorksheet?.getColumnManager().getColumnWidth(1);
@@ -472,9 +652,93 @@ describe('Test FWorksheet', () => {
         });
         expect(sheet).toBeDefined();
 
-        const currentWorksheet = get(IUniverInstanceService).getCurrentUnitForType<Workbook>(UniverInstanceType.UNIVER_SHEET)?.getActiveSheet();
+        const currentWorksheet = get(IUniverInstanceService).getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET)?.getActiveSheet();
         const currentColCustom = currentWorksheet?.getColumnManager().getColumn(0)?.custom;
         expect(currentColCustom).toEqual({ color: 'red' });
+    });
+
+    it('Worksheet custom APIs should warn about custom field usage', () => {
+        const logService = get(ILogService);
+        Object.defineProperty(logService, 'warn', { configurable: true, value: vi.fn() });
+        const warnSpy = vi.spyOn(logService, 'warn');
+        const activeSheet = univerAPI.getActiveWorkbook()?.getSheetByName('sheet1');
+
+        activeSheet?.setRowCustom({ 0: { color: 'red' } });
+        activeSheet?.setColumnCustom({ 0: { color: 'blue' } });
+        activeSheet?.setCustomMetadata({ sheet: 'metadata' });
+        activeSheet?.getCustomMetadata();
+        activeSheet?.setRowCustomMetadata(1, { row: 'metadata' });
+        activeSheet?.getRowCustomMetadata(1);
+        activeSheet?.setColumnCustomMetadata(1, { column: 'metadata' });
+        activeSheet?.getColumnCustomMetadata(1);
+
+        expect(warnSpy).toHaveBeenCalledTimes(8);
+        for (let index = 1; index <= 8; index++) {
+            expect(warnSpy).toHaveBeenNthCalledWith(index, SHEETS_CUSTOM_FIELD_WARNING_MESSAGE);
+        }
+
+        warnSpy.mockRestore();
+    });
+
+    it('Worksheet appends rows and updates sheet dimensions through facade APIs', () => {
+        const activeSheet = univerAPI.getActiveWorkbook()!.getActiveSheet();
+
+        const initialMaxRows = activeSheet.getMaxRows();
+        const initialLastRow = activeSheet.getLastRow();
+        activeSheet.appendRow(['North', 100, true]);
+        expect(activeSheet.getRange(initialLastRow + 1, 0, 1, 3).getValues()).toEqual([['North', 100, true]]);
+        expect(activeSheet.getDataRange().getA1Notation()).toBe(`A1:C${initialLastRow + 2}`);
+        expect(activeSheet.getMaxRows()).toBe(initialMaxRows);
+
+        activeSheet.getRange(initialMaxRows - 1, 0).setValue('at capacity');
+        activeSheet.appendRow(['expanded']);
+        expect(activeSheet.getMaxRows()).toBe(initialMaxRows + 1);
+        expect(activeSheet.getRange(initialMaxRows, 0).getValue()).toBe('expanded');
+
+        activeSheet.setRowCount(120);
+        activeSheet.setColumnCount(80);
+        expect(activeSheet.getMaxRows()).toBe(120);
+        expect(activeSheet.getMaxColumns()).toBe(80);
+    });
+
+    it('Worksheet exposes merge, active range, visibility, name, and equality state', () => {
+        const workbook = univerAPI.getActiveWorkbook()!;
+        const activeSheet = workbook.getActiveSheet();
+        const sameSheet = workbook.getSheetByName(activeSheet.getSheetName())!;
+
+        expect(activeSheet.equalTo(sameSheet)).toBe(true);
+        activeSheet.getRange('J1:K2').merge();
+        expect(activeSheet.getMergeData().map((range) => range.getA1Notation())).toContain('J1:K2');
+        expect(activeSheet.getMergedRanges().map((range) => range.getA1Notation())).toContain('J1:K2');
+        expect(activeSheet.getCellMergeData(0, 9)?.getA1Notation()).toBe('J1:K2');
+
+        activeSheet.setActiveRange(activeSheet.getRange('C3:D4'));
+        expect(activeSheet.getActiveRange()?.getA1Notation()).toBe('C3:D4');
+        expect(activeSheet.getActiveCell()?.getA1Notation()).toBe('C3');
+
+        expect(() => activeSheet.hideSheet()).toThrow('Cannot hide the only visible sheet');
+        expect(() => activeSheet.setHiddenState(WorksheetHiddenState.VERY_HIDDEN)).toThrow('Cannot hide the only visible sheet');
+        expect(activeSheet.isSheetHidden()).toBe(false);
+
+        const workbookModel = get(IUniverInstanceService).getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET)!;
+        workbookModel.addWorksheet('sheet2', 1, { id: 'sheet2', name: 'Second' });
+        expect(univerAPI.Enum.WorksheetHiddenState.VERY_HIDDEN).toBe(2);
+        activeSheet.setHiddenState(univerAPI.Enum.WorksheetHiddenState.VERY_HIDDEN);
+        expect(activeSheet.isSheetHidden()).toBe(true);
+        expect(activeSheet.getHiddenState()).toBe(WorksheetHiddenState.VERY_HIDDEN);
+        expect(workbookModel.getSheetBySheetId(activeSheet.getSheetId())!.getSnapshot()).toMatchObject({ hidden: 2 });
+        activeSheet.hideSheet();
+        expect(activeSheet.getHiddenState()).toBe(WorksheetHiddenState.VERY_HIDDEN);
+        activeSheet.showSheet();
+        expect(activeSheet.getHiddenState()).toBe(WorksheetHiddenState.VISIBLE);
+        activeSheet.setHiddenState(WorksheetHiddenState.HIDDEN);
+        expect(activeSheet.getHiddenState()).toBe(WorksheetHiddenState.HIDDEN);
+        activeSheet.setHiddenState(WorksheetHiddenState.VISIBLE);
+        expect(activeSheet.isSheetHidden()).toBe(false);
+
+        activeSheet.setName('Renamed');
+        expect(activeSheet.getSheetName()).toBe('Renamed');
+        expect(activeSheet.getIndex()).toBe(0);
     });
 
     // #endregion

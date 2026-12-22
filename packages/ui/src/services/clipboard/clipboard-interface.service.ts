@@ -15,6 +15,7 @@
  */
 
 import { createIdentifier, Disposable, ILogService, Inject, LocaleService, Optional } from '@univerjs/core';
+import type { LocaleKey } from '../../locale/types';
 import { sanitizeParsedHtml } from '../../utils/html';
 import { INotificationService } from '../notification/notification.service';
 import { supportClipboardAPI } from './clipboard-utils';
@@ -148,7 +149,7 @@ export interface IClipboardInterfaceService {
      * @param text
      * @param html
      */
-    write(text: string, html: string): Promise<void>;
+    write(text: string, html: string, customData?: Record<string, string>): Promise<void>;
 
     /**
      * Read plain text from clipboard. Use read() to read both plain text and html.
@@ -184,9 +185,9 @@ export class BrowserClipboardService extends Disposable implements IClipboardInt
         super();
     }
 
-    async write(text: string, html: string): Promise<void> {
-        if (!this.supportClipboard) {
-            return this._legacyCopyHtml(html);
+    async write(text: string, html: string, customData?: Record<string, string>): Promise<void> {
+        if (!this.supportClipboard || typeof ClipboardItem === 'undefined' || typeof navigator.clipboard.write !== 'function') {
+            return this._legacyCopyHtml(text, html);
         }
 
         try {
@@ -195,9 +196,24 @@ export class BrowserClipboardService extends Disposable implements IClipboardInt
                 new ClipboardItem({
                     [PLAIN_TEXT_CLIPBOARD_MIME_TYPE]: new Blob([text], { type: PLAIN_TEXT_CLIPBOARD_MIME_TYPE }),
                     [HTML_CLIPBOARD_MIME_TYPE]: new Blob([html], { type: HTML_CLIPBOARD_MIME_TYPE }),
+                    ...Object.fromEntries(Object.entries(customData ?? {}).map(([type, value]) => [type, new Blob([value], { type })])),
                 }),
             ]);
         } catch (error) {
+            if (customData && Object.keys(customData).length) {
+                try {
+                    return await navigator.clipboard.write([
+                        new ClipboardItem({
+                            [PLAIN_TEXT_CLIPBOARD_MIME_TYPE]: new Blob([text], { type: PLAIN_TEXT_CLIPBOARD_MIME_TYPE }),
+                            [HTML_CLIPBOARD_MIME_TYPE]: new Blob([html], { type: HTML_CLIPBOARD_MIME_TYPE }),
+                        }),
+                    ]);
+                } catch (fallbackError) {
+                    this._logService.error('[BrowserClipboardService]', fallbackError);
+                    this._showClipboardAuthenticationNotification();
+                    return;
+                }
+            }
             this._logService.error('[BrowserClipboardService]', error);
             this._showClipboardAuthenticationNotification();
         }
@@ -223,7 +239,7 @@ export class BrowserClipboardService extends Disposable implements IClipboardInt
         }
 
         try {
-            return navigator.clipboard.read();
+            return await navigator.clipboard.read();
         } catch (e) {
             this._logService.error('[BrowserClipboardService]', e);
             this._showClipboardAuthenticationNotification();
@@ -245,21 +261,45 @@ export class BrowserClipboardService extends Disposable implements IClipboardInt
         }
     }
 
-    private _legacyCopyHtml(html: string): void {
+    private _legacyCopyHtml(text: string, html: string): void {
         const activeElement = document.activeElement;
-        const container = createCopyHtmlContainer();
-        document.body.appendChild(container);
-        container.replaceChildren(sanitizeHtmlForClipboard(html));
+        const sanitizedHtml = serializeSanitizedHtmlForClipboard(html);
+        let handledByClipboardEvent = false;
+
+        const onCopy = (event: ClipboardEvent) => {
+            if (!event.clipboardData) {
+                return;
+            }
+
+            event.preventDefault();
+            event.clipboardData.setData(PLAIN_TEXT_CLIPBOARD_MIME_TYPE, text);
+            event.clipboardData.setData(HTML_CLIPBOARD_MIME_TYPE, sanitizedHtml);
+            handledByClipboardEvent = true;
+        };
+
+        document.addEventListener('copy', onCopy);
 
         try {
-            select(container);
             document.execCommand('copy');
+
+            if (!handledByClipboardEvent) {
+                const container = createCopyHtmlContainer();
+                document.body.appendChild(container);
+                container.innerHTML = sanitizedHtml;
+
+                try {
+                    select(container);
+                    document.execCommand('copy');
+                } finally {
+                    document.body.removeChild(container);
+                }
+            }
         } finally {
+            document.removeEventListener('copy', onCopy);
+
             if (activeElement instanceof HTMLElement) {
                 activeElement.focus();
             }
-
-            document.body.removeChild(container);
         }
     }
 
@@ -285,8 +325,8 @@ export class BrowserClipboardService extends Disposable implements IClipboardInt
     private _showClipboardAuthenticationNotification(): void {
         this._notificationService?.show({
             type: 'warning',
-            title: this._localeService.t('clipboard.authentication.title'),
-            content: this._localeService.t('clipboard.authentication.content'),
+            title: this._localeService.t<LocaleKey>('ui.clipboard.authentication.title'),
+            content: this._localeService.t<LocaleKey>('ui.clipboard.authentication.content'),
         });
     }
 }
@@ -328,6 +368,22 @@ function sanitizeHtmlForClipboard(html: string): DocumentFragment {
     });
 
     return fragment;
+}
+
+function serializeSanitizedHtmlForClipboard(html: string): string {
+    const container = document.createElement('div');
+    container.appendChild(sanitizeHtmlForClipboard(html));
+    const sanitizedHtml = container.innerHTML;
+    const isUniverExcelHtml = html.includes('xmlns:x="urn:schemas-microsoft-com:office:excel"')
+        && html.includes('<meta name="ProgId" content="Excel.Sheet">')
+        && html.includes('<meta name="Generator" content="Univer">');
+
+    if (!isUniverExcelHtml) {
+        return sanitizedHtml;
+    }
+
+    // Restore the fixed Excel line-break rule after the sanitizer removes the original head.
+    return `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40"><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8"><meta name="ProgId" content="Excel.Sheet"><meta name="Generator" content="Univer"><style>br { mso-data-placement: same-cell; }</style></head><body><!--StartFragment-->${sanitizedHtml}<!--EndFragment--></body></html>`;
 }
 
 function sanitizeHtmlNode(node: Node): Node | null {

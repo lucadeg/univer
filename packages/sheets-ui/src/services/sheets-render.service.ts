@@ -34,6 +34,7 @@ const SHEET_MAIN_CANVAS_ID = 'univer-sheet-main-canvas';
  */
 export class SheetsRenderService extends RxDisposable {
     private _skeletonChangeMutations = new Set<string>();
+    private readonly _selfRenderingMutations = new Map<string, number>();
 
     constructor(
         @IContextService private readonly _contextService: IContextService,
@@ -69,6 +70,23 @@ export class SheetsRenderService extends RxDisposable {
         return this._skeletonChangeMutations.has(id);
     }
 
+    /** The owning plugin must invalidate the affected sheets when its derived view changes. */
+    registerSelfRenderingMutations(mutationId: string): IDisposable {
+        this._selfRenderingMutations.set(mutationId, (this._selfRenderingMutations.get(mutationId) ?? 0) + 1);
+        return toDisposable(() => {
+            const remaining = (this._selfRenderingMutations.get(mutationId) ?? 1) - 1;
+            if (remaining) {
+                this._selfRenderingMutations.set(mutationId, remaining);
+            } else {
+                this._selfRenderingMutations.delete(mutationId);
+            }
+        });
+    }
+
+    shouldAutomaticallyRenderMutation(mutationId: string): boolean {
+        return !this._selfRenderingMutations.has(mutationId);
+    }
+
     private _init() {
         this._initWorkbookListener();
         this._initContextListener();
@@ -79,22 +97,23 @@ export class SheetsRenderService extends RxDisposable {
             .pipe(takeUntil(this.dispose$))
             .subscribe((event) => this._createRenderer(event.unit, event.options));
         this._instanceSrv.getAllUnitsForType<Workbook>(UniverInstanceType.UNIVER_SHEET)
-            .forEach((workbook) => this._createRenderer(workbook));
+            .forEach((workbook) => this._createRenderer(workbook, this._instanceSrv.getUnitCreateOptions(workbook.getUnitId()) ?? undefined));
         this._instanceSrv.getTypeOfUnitDisposed$<Workbook>(UniverInstanceType.UNIVER_SHEET)
             .pipe(takeUntil(this.dispose$))
             .subscribe((workbook) => this._disposeRenderer(workbook));
     }
 
     private _createRenderer(workbook: Workbook, createUnitOptions?: ICreateUnitOptions): void {
-        const unitId = workbook.getUnitId();
-        this._renderManagerService.created$.subscribe((renderer) => {
-            if (renderer.unitId === unitId) {
-                renderer.engine.getCanvas().setId(`${SHEET_MAIN_CANVAS_ID}_${unitId}`);
-                renderer.engine.getCanvas().getContext().setId(`${SHEET_MAIN_CANVAS_ID}_${unitId}`);
-            }
-        });
+        if (createUnitOptions?.skipAutoRender) {
+            return;
+        }
 
-        this._renderManagerService.createRender(unitId, createUnitOptions);
+        const unitId = workbook.getUnitId();
+        const renderer = this._renderManagerService.createRender(unitId, createUnitOptions);
+        const canvas = renderer.engine.getCanvas();
+        canvas.setId(`${SHEET_MAIN_CANVAS_ID}_${unitId}`);
+        canvas.getCanvasEle().dataset.uUnitId = unitId;
+        canvas.getContext().setId(`${SHEET_MAIN_CANVAS_ID}_${unitId}`);
     }
 
     private _disposeRenderer(workbook: Workbook): void {

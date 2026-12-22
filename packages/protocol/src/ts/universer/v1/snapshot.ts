@@ -25,6 +25,12 @@ import type { ISnapshot, ITableInfo } from '../../univer/snapshot';
 import type { ICustomCellTemplate } from '../../univer/unit-template';
 import type { IUnit } from '../../univer/univer-file';
 import type { ISheetBlock, ISheetBlockMeta } from '../../univer/workbook';
+import type {
+    ICompareAndSwapPdfReviewCheckpointRequest,
+    ICompareAndSwapPdfReviewCheckpointResponse,
+    IReadPdfReviewCheckpointRequest,
+    IReadPdfReviewCheckpointResponse,
+} from './pdf-review-checkpoint';
 
 interface IGetSnapshotMetaWithPreCalculatedRequest {
     /** The id of the unit to be computed. */
@@ -51,6 +57,24 @@ interface IGetUnitMetaRequest {
 
 interface IGetUnitMetaResponse {
     error: IError | undefined;
+    unitId: string;
+    name: string;
+    creator: string;
+    type: UniverType;
+    createTime: string;
+    updateTime: string;
+}
+
+export interface IMGetUnitMetaRequest {
+    unitIds: string[];
+}
+
+export interface IMGetUnitMetaResponse {
+    error: IError | undefined;
+    metas: { [key: string]: IUnitMeta };
+}
+
+export interface IUnitMeta {
     unitId: string;
     name: string;
     creator: string;
@@ -93,6 +117,7 @@ export interface IForkUnitResponse {
 
 export interface ICopyFileMetaRequest {
     fileMetaId: string;
+    assign: string;
 }
 
 export interface ICopyFileMetaResponse {
@@ -150,6 +175,8 @@ export interface ICreateUnitRequest {
     table?:
     | ISheetTable
     | undefined;
+    /** two types: traditional and modern, default is modern */
+    docType?: string | undefined;
     /** used for integration with customer system */
     idempotencyKey?:
     | string
@@ -168,6 +195,8 @@ export interface ISaveChangesetRequest {
     changeset: IChangeset | undefined;
     type: UniverType;
     originChangeset: IChangeset | undefined;
+    /** Persist the prepared PDF snapshot in the same transaction as the changeset. */
+    pdfSnapshot?: ISnapshot | undefined;
 }
 
 export interface ISaveChangesetResponse {
@@ -176,6 +205,9 @@ export interface ISaveChangesetResponse {
     | undefined;
     /** concurrent is the changesets need to follow up. */
     concurrent: IChangeset[];
+    /** An atomic PDF save is confirmed only when the server returns true. */
+    pdfSnapshotPersisted?: boolean;
+    pdfSnapshotDigest?: string;
 }
 
 export interface IGetLatestCsReqIdBySidRequest {
@@ -204,6 +236,16 @@ export interface IFetchMissingChangesetsResponse {
     error: IError | undefined;
     changesets: IChangeset[];
     latestRevision?: number | undefined;
+}
+
+export interface IMGetChangesetsByRevisionRequest {
+    unitId: string;
+    revisions: number[];
+}
+
+export interface IMGetChangesetsByRevisionResponse {
+    error: IError | undefined;
+    changesets: IChangeset[];
 }
 
 export interface ISaveSnapshotRequest {
@@ -294,22 +336,32 @@ export interface IGetResourcesResponse {
     resources: { [key: string]: IResource };
 }
 
-interface IListUnitsRequest {
+export interface IListUnitsRequest {
     type: UniverType;
     nextCursor: string;
 }
 
-interface IListUnitsResponse {
+export interface IListUnitsResponse {
     error: IError | undefined;
     units: IUnit[];
     nextCursor: string;
 }
 
-interface IDeleteUnitsRequest {
+export interface IDeleteUnitsRequest {
+    unitIds: string[];
+    /** if true, delete the unit permanently, otherwise just mark as deleted */
+    hardDelete: boolean;
+}
+
+export interface IDeleteUnitsResponse {
+    error: IError | undefined;
+}
+
+export interface IRecoverUnitsRequest {
     unitIds: string[];
 }
 
-interface IDeleteUnitsResponse {
+export interface IRecoverUnitsResponse {
     error: IError | undefined;
 }
 
@@ -336,10 +388,19 @@ export interface IReportUnitRoutingStatsResponse {
 }
 
 export interface ISnapshotService {
+    ReadPdfReviewCheckpoint?(
+        request: IReadPdfReviewCheckpointRequest,
+        metadata?: Metadata,
+    ): Observable<IReadPdfReviewCheckpointResponse>;
+    CompareAndSwapPdfReviewCheckpoint?(
+        request: ICompareAndSwapPdfReviewCheckpointRequest,
+        metadata?: Metadata,
+    ): Observable<ICompareAndSwapPdfReviewCheckpointResponse>;
     ICreateUnit(request: ICreateUnitRequest, metadata?: Metadata): Observable<ICreateUnitResponse>;
     UpdateUnit(request: IUpdateUnitRequest, metadata?: Metadata): Observable<IUpdateUnitResponse>;
     ListUnits(request: IListUnitsRequest, metadata?: Metadata): Observable<IListUnitsResponse>;
     DeleteUnits(request: IDeleteUnitsRequest, metadata?: Metadata): Observable<IDeleteUnitsResponse>;
+    RecoverUnits(request: IRecoverUnitsRequest, metadata?: Metadata): Observable<IRecoverUnitsResponse>;
     SaveChangeset(request: ISaveChangesetRequest, metadata?: Metadata): Observable<ISaveChangesetResponse>;
     GetLatestCsReqIdBySid(
         request: IGetLatestCsReqIdBySidRequest,
@@ -385,4 +446,12 @@ export interface ISnapshotService {
         request: IReportUnitRoutingStatsRequest,
         metadata?: Metadata,
     ): Observable<IReportUnitRoutingStatsResponse>;
+    MGetChangesetsByRevision(
+        request: IMGetChangesetsByRevisionRequest,
+        metadata?: Metadata,
+    ): Observable<IMGetChangesetsByRevisionResponse>;
+    MGetUnitMeta(
+        request: IMGetUnitMetaRequest,
+        metadata?: Metadata,
+    ): Observable<IMGetUnitMetaResponse>;
 }

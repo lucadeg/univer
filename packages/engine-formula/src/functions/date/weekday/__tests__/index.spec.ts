@@ -14,16 +14,22 @@
  * limitations under the License.
  */
 
-import { describe, expect, it } from 'vitest';
+import { DateSystem } from '@univerjs/core';
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { Weekday } from '../index';
+import { getRegisteredFunction } from '../../../__tests__/registered-function-case';
 import { ErrorType } from '../../../../basics/error-type';
 import { ArrayValueObject, transformToValue, transformToValueObject } from '../../../../engine/value-object/array-value-object';
 import { ErrorValueObject } from '../../../../engine/value-object/base-value-object';
 import { BooleanValueObject, NullValueObject, NumberValueObject, StringValueObject } from '../../../../engine/value-object/primitive-object';
 import { FUNCTION_NAMES_DATE } from '../../function-names';
-import { Weekday } from '../index';
 
 describe('Test weekday function', () => {
-    const testFunction = new Weekday(FUNCTION_NAMES_DATE.WEEKDAY);
+    let testFunction: Weekday;
+
+    beforeEach(() => {
+        testFunction = getRegisteredFunction(FUNCTION_NAMES_DATE.WEEKDAY);
+    });
 
     describe('Weekday', () => {
         it('Value is all normal', () => {
@@ -36,6 +42,18 @@ describe('Test weekday function', () => {
             const returnType2 = NumberValueObject.create(1);
             const result2 = testFunction.calculate(serialNumber2, returnType2);
             expect(result2.getValue()).toStrictEqual(4);
+        });
+
+        it('uses the configured Excel date system', () => {
+            testFunction.setDateSystem(DateSystem.Date1900);
+            expect(testFunction.calculate(NumberValueObject.create(0)).getValue()).toStrictEqual(7);
+            expect(testFunction.calculate(NumberValueObject.create(59)).getValue()).toStrictEqual(3);
+            expect(testFunction.calculate(NumberValueObject.create(60)).getValue()).toStrictEqual(4);
+            testFunction.setDateSystem(DateSystem.Date1904);
+            expect(testFunction.calculate(NumberValueObject.create(0)).getValue()).toStrictEqual(6);
+            expect(testFunction.calculate(NumberValueObject.create(59)).getValue()).toStrictEqual(2);
+            expect(testFunction.calculate(NumberValueObject.create(60)).getValue()).toStrictEqual(3);
+            testFunction.setDateSystem(DateSystem.Date1900);
         });
 
         it('Value is error', () => {
@@ -113,6 +131,18 @@ describe('Test weekday function', () => {
                 [ErrorType.NUM, ErrorType.NUM, ErrorType.NUM],
                 [ErrorType.NUM, ErrorType.NUM, ErrorType.NUM],
             ]);
+        });
+        it('checks the serial-zero boundary in both date systems', () => {
+            const date = NumberValueObject.create(0);
+            const returnType = NumberValueObject.create(1);
+
+            testFunction.setDateSystem(DateSystem.Date1900);
+            expect(testFunction.calculate(date, returnType).getValue()).toBe(7);
+
+            testFunction.setDateSystem(DateSystem.Date1904);
+            expect(testFunction.calculate(date, returnType).getValue()).toBe(6);
+
+            testFunction.setDateSystem(DateSystem.Date1900);
         });
     });
 });

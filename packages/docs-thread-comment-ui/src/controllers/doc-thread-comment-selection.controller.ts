@@ -14,17 +14,25 @@
  * limitations under the License.
  */
 
-import type { DocumentDataModel, ITextRange } from '@univerjs/core';
+import type { DocumentDataModel, ICustomDecoration, ITextRange } from '@univerjs/core';
 import type { ISetTextSelectionsOperationParams } from '@univerjs/docs';
 import type { ITextRangeWithStyle } from '@univerjs/engine-render';
-import { Disposable, ICommandService, Inject, isInternalEditorID, IUniverInstanceService, UniverInstanceType } from '@univerjs/core';
+import {
+    CustomDecorationType,
+    Disposable,
+    ICommandService,
+    Inject,
+    isInternalEditorID,
+    IUniverInstanceService,
+    UniverInstanceType,
+} from '@univerjs/core';
 import { SetTextSelectionsOperation } from '@univerjs/docs';
+import { DEFAULT_DOC_SUBUNIT_ID } from '@univerjs/docs-thread-comment';
 import { DocBackScrollRenderController } from '@univerjs/docs-ui';
 import { IRenderManagerService } from '@univerjs/engine-render';
 import { ThreadCommentModel } from '@univerjs/thread-comment';
 import { SetActiveCommentOperation, ThreadCommentPanelService } from '@univerjs/thread-comment-ui';
 import { ShowCommentPanelOperation } from '../commands/operations/show-comment-panel.operation';
-import { DEFAULT_DOC_SUBUNIT_ID } from '../common/const';
 import { DocThreadCommentService } from '../services/doc-thread-comment.service';
 
 export class DocThreadCommentSelectionController extends Disposable {
@@ -58,30 +66,36 @@ export class DocThreadCommentSelectionController extends Disposable {
                     lastSelection = primary;
                     if (primary && doc) {
                         const { startOffset, endOffset, collapsed } = primary;
-                        let customRange;
-
-                        if (collapsed) { // cursor
-                            customRange = doc.getBody()?.customDecorations?.find((value) => value.startIndex <= startOffset && value.endIndex >= (endOffset - 1));
-                        } else { // range
-                            customRange = doc.getBody()?.customDecorations?.find((value) => value.startIndex <= startOffset && value.endIndex >= (endOffset - 1));
-                        }
+                        const selectionEnd = collapsed ? startOffset : endOffset - 1;
+                        const customRange = this._findActiveCommentDecoration(doc, unitId, startOffset, selectionEnd);
 
                         if (customRange) {
-                            const comment = this._threadCommentModel.getComment(unitId, DEFAULT_DOC_SUBUNIT_ID, customRange.id);
-                            if (comment && !comment.resolved) {
-                                this._commandService.executeCommand(ShowCommentPanelOperation.id, {
-                                    activeComment: {
-                                        unitId,
-                                        subUnitId: DEFAULT_DOC_SUBUNIT_ID,
-                                        commentId: customRange.id,
-                                    },
-                                });
-                            }
+                            // Arrow keys can move the caret into a comment while the user is typing.
+                            // Show the thread without sending the next keystroke to the sidebar.
+                            this._commandService.executeCommand(ShowCommentPanelOperation.id, {
+                                autoFocus: false,
+                                activeComment: {
+                                    unitId,
+                                    subUnitId: DEFAULT_DOC_SUBUNIT_ID,
+                                    commentId: customRange.id,
+                                },
+                            });
                             return;
                         }
                     }
 
                     if (!this._threadCommentPanelService.activeCommentId) {
+                        return;
+                    }
+
+                    const addingComment = this._docThreadCommentService.addingComment;
+                    const activeComment = this._threadCommentPanelService.activeCommentId;
+                    if (
+                        addingComment &&
+                        activeComment?.unitId === addingComment.unitId &&
+                        activeComment?.subUnitId === DEFAULT_DOC_SUBUNIT_ID &&
+                        activeComment?.commentId === addingComment.id
+                    ) {
                         return;
                     }
 
@@ -91,12 +105,30 @@ export class DocThreadCommentSelectionController extends Disposable {
         );
     }
 
+    private _findActiveCommentDecoration(
+        doc: DocumentDataModel,
+        unitId: string,
+        selectionStart: number,
+        selectionEnd: number
+    ): ICustomDecoration | undefined {
+        return [...(doc.getBody()?.customDecorations ?? [])]
+            .reverse()
+            .filter((decoration) => decoration.type === CustomDecorationType.COMMENT
+                && decoration.startIndex <= selectionStart
+                && decoration.endIndex >= selectionEnd)
+            .sort((left, right) => (left.endIndex - left.startIndex) - (right.endIndex - right.startIndex))
+            .find((decoration) => {
+                const comment = this._threadCommentModel.getComment(unitId, DEFAULT_DOC_SUBUNIT_ID, decoration.id);
+                return comment && !comment.resolved;
+            });
+    }
+
     private _initActiveCommandChange() {
         this.disposeWithMe(this._threadCommentPanelService.activeCommentId$.subscribe((activeComment) => {
             if (activeComment) {
                 const doc = this._univerInstanceService.getUnit<DocumentDataModel>(activeComment.unitId);
                 if (doc) {
-                    const backScrollController = this._renderManagerService.getRenderById(activeComment.unitId)?.with(DocBackScrollRenderController);
+                    const backScrollController = this._renderManagerService.getRenderUnitById(activeComment.unitId)?.with(DocBackScrollRenderController);
                     const customRange = doc.getBody()?.customDecorations?.find((range) => range.id === activeComment.commentId);
                     if (customRange && backScrollController) {
                         backScrollController.scrollToRange({

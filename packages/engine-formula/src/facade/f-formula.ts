@@ -27,17 +27,26 @@ import type {
     ISequenceNode,
     ISetCellFormulaDependencyCalculationResultMutation,
     ISetFormulaCalculationNotificationMutation,
+    ISetFormulaCalculationResultMutation,
     ISetFormulaCalculationStartMutation,
     ISetFormulaDependencyCalculationResultMutation,
     ISetFormulaStringBatchCalculationResultMutation,
     ISetQueryFormulaDependencyAllResultMutation,
 } from '@univerjs/engine-formula';
-import { ICommandService, IConfigService, Inject, Injector } from '@univerjs/core';
+import {
+    ICommandService,
+    IConfigService,
+    Inject,
+    Injector,
+    LifecycleService,
+    LifecycleStages,
+    Optional,
+    RegionService,
+} from '@univerjs/core';
 import { FBase } from '@univerjs/core/facade';
 import {
-    ENGINE_FORMULA_CYCLE_REFERENCE_COUNT,
     ENGINE_FORMULA_RETURN_DEPENDENCY_TREE,
-    GlobalComputingStatusService,
+    FormulaCalculationSessionService,
     IDefinedNamesService,
     IFunctionService,
     ISuperTableService,
@@ -57,7 +66,6 @@ import {
     SetQueryFormulaDependencyResultMutation,
     SetTriggerFormulaCalculationStartMutation,
 } from '@univerjs/engine-formula';
-import { filter, firstValueFrom, map, race, timer } from 'rxjs';
 
 /**
  * This interface class provides methods to modify the behavior of the operation formula.
@@ -71,7 +79,8 @@ export class FFormula extends FBase {
         @IConfigService protected readonly _configService: IConfigService,
         @IFunctionService private readonly _functionService: IFunctionService,
         @IDefinedNamesService private readonly _definedNamesService: IDefinedNamesService,
-        @ISuperTableService private readonly _superTableService: ISuperTableService
+        @ISuperTableService private readonly _superTableService: ISuperTableService,
+        @Optional(RegionService) private readonly _regionService?: RegionService
 
     ) {
         super();
@@ -129,7 +138,12 @@ export class FFormula extends FBase {
     }
 
     /**
-     * Start the calculation of the formula.
+     * Forces formula calculation explicitly.
+     *
+     * Normal facade mutations such as `range.setFormula()` already mark formula
+     * data dirty and schedule calculation automatically. Use this method only when
+     * an external data change did not produce a dirty command or an explicit full
+     * recalculation is required.
      *
      * @example
      * ```ts
@@ -138,7 +152,18 @@ export class FFormula extends FBase {
      * ```
      */
     executeCalculation(): void {
-        this._commandService.executeCommand(SetTriggerFormulaCalculationStartMutation.id, { commands: [], forceCalculation: true }, { onlyLocal: true });
+        const submit = (): Promise<boolean> => this._commandService.executeCommand(
+            SetTriggerFormulaCalculationStartMutation.id,
+            { commands: [], forceCalculation: true },
+            { onlyLocal: true }
+        );
+        // An early Ready observer may run before the engine has registered its commands.
+        const request = this._commandService.hasCommand(SetTriggerFormulaCalculationStartMutation.id)
+            ? submit()
+            : this._injector.get(LifecycleService).onStage(LifecycleStages.Ready).then(() => {
+                if (!this._disposed) return submit();
+            });
+        this._injector.get(FormulaCalculationSessionService).trackCalculationPreparation(request);
     }
 
     /**
@@ -204,35 +229,44 @@ export class FFormula extends FBase {
     }
 
     /**
-     * @deprecated Use `onCalculationEnd` instead.
+     * Listens for formula results after every affected model has applied them.
+     * @param {(result: ISetFormulaCalculationResultMutation) => void} callback Receives each applied formula result asynchronously.
+     * @returns {IDisposable} A disposable that unsubscribes from future result notifications.
      */
-    whenComputingCompleteAsync(timeout?: number): Promise<boolean> {
-        const gcss = this._injector.get(GlobalComputingStatusService);
-        if (gcss.computingStatus) return Promise.resolve(true);
+    calculationResultApplied(callback: (result: ISetFormulaCalculationResultMutation) => void): IDisposable {
+        const subscription = this._injector.get(FormulaCalculationSessionService).resultApplied$.subscribe((result) => {
+            if (typeof requestIdleCallback === 'function') {
+                requestIdleCallback(() => callback(result));
+                return;
+            }
 
-        return firstValueFrom(race(
-            gcss.computingStatus$.pipe(filter((computing) => computing)),
-            timer(timeout ?? 30_000).pipe(map(() => false))
-        ));
+            queueMicrotask(() => callback(result));
+        });
+
+        return { dispose: () => subscription.unsubscribe() };
     }
 
     /**
-     * Waits for the formula calculation to complete.
-     * @returns {Promise<void>} This method returns a promise that resolves when the calculation is complete.
+     * Waits until pending formula work, including restarts and model writes, has settled.
+     * Call after loading a document or editing it. An idle engine resolves immediately.
+     * Further edits before the engine becomes idle can extend the wait. This does not force recalculation.
+     * @param {number} [timeout] Maximum wait in milliseconds. Omit to wait without an overall timeout.
+     * @returns {Promise<void>} Resolves when pending work settles or the runtime is disposed. Only an explicit
+     * timeout rejects the wait. Internal failures are logged and may leave previously cached values in place.
+     *
+     * @example
+     * ```ts
+     * const sheet = univerAPI.getActiveWorkbook()!.getActiveSheet();
+     * const resultCell = sheet.getRange('B1');
+     * sheet.getRange('A1').setValue(3);
+     * resultCell.setFormula('=A1*2');
+     *
+     * await univerAPI.getFormula().onCalculationResultApplied();
+     * console.log(resultCell.getValue()); // 6
+     * ```
      */
-    onCalculationEnd(): Promise<void> {
-        return new Promise((resolve, reject) => {
-            const timer = setTimeout(() => {
-                reject(new Error('Calculation end timeout'));
-            }, 30_000);
-
-            const disposable = this.calculationEnd(() => {
-                clearTimeout(timer);
-                disposable.dispose();
-
-                resolve();
-            });
-        });
+    onCalculationResultApplied(timeout?: number): Promise<void> {
+        return this._injector.get(FormulaCalculationSessionService).waitForLatestApplied(timeout);
     }
 
     /**
@@ -260,22 +294,6 @@ export class FFormula extends FBase {
                 callback(params.stageInfo);
             }
         });
-    }
-
-    /**
-     * When a formula contains a circular reference, set the maximum number of iterations for the formula calculation.
-     * @param {number} maxIteration The maximum number of iterations. The default value is 1.
-     *
-     * @example
-     * ```ts
-     * // Set the maximum number of iterations for the formula calculation to 5.
-     * // The default value is 1.
-     * const formulaEngine = univerAPI.getFormula();
-     * formulaEngine.setMaxIteration(5);
-     * ```
-     */
-    setMaxIteration(maxIteration: number): void {
-        this._configService.setConfig(ENGINE_FORMULA_CYCLE_REFERENCE_COUNT, maxIteration);
     }
 
     /**
@@ -374,9 +392,10 @@ export class FFormula extends FBase {
                 reject(new Error('Formula batch calculation timeout'));
             }, timeout);
 
+            const region = this._regionService?.getCurrentRegion();
             this._commandService.executeCommand(
                 SetFormulaStringBatchCalculationMutation.id,
-                { formulas },
+                { formulas, ...(region === undefined ? {} : { region }) },
                 { onlyLocal: true }
             );
         });
@@ -440,11 +459,11 @@ export class FFormula extends FBase {
      * dependency-calculation command for the given unit, sheet, and cell location,
      * and returns the computed dependency tree when the calculation is completed.
      *
-     * @param param The target cell location:
-     *   - `unitId`  The workbook ID.
-     *   - `sheetId` The sheet ID.
-     *   - `row`     The zero-based row index.
-     *   - `column`  The zero-based column index.
+     * @param {object} param The target cell location.
+     * @param {string} param.unitId The workbook ID.
+     * @param {string} param.sheetId The sheet ID.
+     * @param {number} param.row The zero-based row index.
+     * @param {number} param.column The zero-based column index.
      *
      * @param {number} [timeout]
      *        Optional timeout in milliseconds. If no result is received within this
@@ -750,6 +769,7 @@ export class FFormula extends FBase {
      * ```
      *
      * @param formulaString The formula string to parse (with or without leading `=`)
+     * @param unitId The workbook unit id used to resolve defined names and tables.
      * @returns A formula expression tree describing the hierarchical structure of the formula
      */
     getFormulaExpressTree(formulaString: string, unitId: string): IExprTreeNode | null {

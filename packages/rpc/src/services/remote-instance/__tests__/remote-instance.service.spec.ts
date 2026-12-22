@@ -14,19 +14,22 @@
  * limitations under the License.
  */
 
-import type { ICommandService, ILogService, IUniverInstanceService } from '@univerjs/core';
-import { UniverInstanceType } from '@univerjs/core';
+import { ICommandService, ILogService, Injector, IUniverInstanceService, LifecycleService, LifecycleStages, UniverInstanceType } from '@univerjs/core';
 import { describe, expect, it, vi } from 'vitest';
-import { RemoteSyncPrimaryService, WebWorkerRemoteInstanceService } from '../remote-instance.service';
+import { IRemoteInstanceService, IRemoteSyncService, RemoteSyncPrimaryService, WebWorkerRemoteInstanceService } from '../remote-instance.service';
+import { SHEET_ROW_JSON_CODEC_ID } from '../snapshot-chunk.codec';
 
 describe('remote-instance.service', () => {
     it('RemoteSyncPrimaryService should sync mutation with normalized options', async () => {
         const syncExecuteCommand = vi.fn(async () => true);
-        const commandService = {
-            syncExecuteCommand,
-        } as unknown as ICommandService;
+        class TestCommandService {
+            syncExecuteCommand = syncExecuteCommand;
+        }
 
-        const service = new RemoteSyncPrimaryService(commandService);
+        const injector = new Injector();
+        injector.add([ICommandService, { useClass: TestCommandService as never }]);
+        injector.add([IRemoteSyncService, { useClass: RemoteSyncPrimaryService }]);
+        const service = injector.get(IRemoteSyncService);
         await expect(service.syncMutation(
             {
                 mutationInfo: {
@@ -64,20 +67,34 @@ describe('remote-instance.service', () => {
         const syncExecuteCommand = vi.fn(() => true);
         const debug = vi.fn();
 
-        const univerInstanceService = {
-            createUnit,
-            disposeUnit,
-        } as unknown as IUniverInstanceService;
-        const commandService = {
-            syncExecuteCommand,
-        } as unknown as ICommandService;
-        const logService = {
-            debug,
-        } as unknown as ILogService;
+        class TestUniverInstanceService {
+            createUnit = createUnit;
+            disposeUnit = disposeUnit;
+        }
 
-        const service = new WebWorkerRemoteInstanceService(univerInstanceService, commandService, logService);
+        class TestCommandService {
+            syncExecuteCommand = syncExecuteCommand;
+        }
 
-        await expect(service.whenReady()).resolves.toBe(true);
+        class TestLogService {
+            debug = debug;
+        }
+
+        const injector = new Injector();
+        injector.add([IUniverInstanceService, { useClass: TestUniverInstanceService as never }]);
+        injector.add([ICommandService, { useClass: TestCommandService as never }]);
+        injector.add([ILogService, { useClass: TestLogService as never }]);
+        injector.add([LifecycleService]);
+        injector.add([IRemoteInstanceService, { useClass: WebWorkerRemoteInstanceService }]);
+        const service = injector.get(IRemoteInstanceService);
+
+        const ready = service.whenReady();
+        let readyResolved = false;
+        ready.then(() => readyResolved = true);
+        await Promise.resolve();
+        expect(readyResolved).toBe(false);
+        injector.get(LifecycleService).stage = LifecycleStages.Ready;
+        await expect(ready).resolves.toBe(true);
 
         await expect(service.syncMutation(
             {
@@ -115,6 +132,13 @@ describe('remote-instance.service', () => {
         })).resolves.toBe(true);
         expect(createUnit).toHaveBeenCalledWith(UniverInstanceType.UNIVER_SHEET, { id: 'snapshot' });
 
+        await expect(service.createInstance({
+            unitID: 'base-1',
+            type: UniverInstanceType.UNIVER_BASE,
+            snapshot: { id: 'base-snapshot' } as never,
+        })).resolves.toBe(true);
+        expect(createUnit).toHaveBeenCalledWith(UniverInstanceType.UNIVER_BASE, { id: 'base-snapshot' });
+
         await expect(service.disposeInstance({ unitID: 'sheet-1' })).resolves.toBe(true);
         expect(disposeUnit).toHaveBeenCalledWith('sheet-1');
         expect(debug).toHaveBeenCalled();
@@ -143,5 +167,93 @@ describe('remote-instance.service', () => {
             type: UniverInstanceType.UNIVER_SHEET,
             snapshot: {} as never,
         })).rejects.toThrow('bad-value');
+
+        await expect(service.beginCreateInstance!({
+            token: 'chunk-1',
+            codecId: SHEET_ROW_JSON_CODEC_ID,
+            params: {
+                unitID: 'sheet-chunked',
+                type: UniverInstanceType.UNIVER_SHEET,
+                snapshot: {
+                    id: 'sheet-chunked',
+                    sheetOrder: ['s1'],
+                    sheets: { s1: { id: 's1', cellData: {} } },
+                } as never,
+            },
+        })).resolves.toBe(true);
+        await expect(service.putInstanceChunk!({
+            token: 'chunk-1',
+            index: 0,
+            payload: { sheetId: 's1', json: JSON.stringify({ 0: { 0: { v: 42 } } }), cellCount: 1 },
+        })).resolves.toBe(true);
+        await expect(service.commitCreateInstance!({
+            token: 'chunk-1',
+            parts: 1,
+        })).resolves.toBe(true);
+        expect(createUnit).toHaveBeenLastCalledWith(
+            UniverInstanceType.UNIVER_SHEET,
+            expect.objectContaining({
+                id: 'sheet-chunked',
+                sheets: expect.objectContaining({
+                    s1: expect.objectContaining({
+                        cellData: expect.objectContaining({
+                            0: { 0: { v: 42 } },
+                        }),
+                    }),
+                }),
+            })
+        );
+
+        await expect(service.abortCreateInstance!({ token: 'chunk-1' })).resolves.toBe(true);
+
+        // Late chunked commit superseded by a newer createInstance must pass { makeCurrent: false }
+        await expect(service.beginCreateInstance!({
+            token: 'late-a',
+            codecId: SHEET_ROW_JSON_CODEC_ID,
+            params: {
+                unitID: 'sheet-a',
+                type: UniverInstanceType.UNIVER_SHEET,
+                snapshot: {
+                    id: 'sheet-a',
+                    sheetOrder: ['sa'],
+                    sheets: { sa: { id: 'sa', cellData: {} } },
+                } as never,
+            },
+        })).resolves.toBe(true);
+        await expect(service.createInstance({
+            unitID: 'sheet-b',
+            type: UniverInstanceType.UNIVER_SHEET,
+            snapshot: { id: 'sheet-b' } as never,
+        })).resolves.toBe(true);
+        expect(createUnit).toHaveBeenLastCalledWith(UniverInstanceType.UNIVER_SHEET, { id: 'sheet-b' });
+
+        await expect(service.commitCreateInstance!({
+            token: 'late-a',
+            parts: 0,
+        })).resolves.toBe(true);
+        expect(createUnit).toHaveBeenLastCalledWith(
+            UniverInstanceType.UNIVER_SHEET,
+            expect.objectContaining({ id: 'sheet-a' }),
+            { makeCurrent: false }
+        );
+
+        // disposeInstance aborts any in-flight receiver session for that unit
+        await expect(service.beginCreateInstance!({
+            token: 'pending-c',
+            codecId: SHEET_ROW_JSON_CODEC_ID,
+            params: {
+                unitID: 'sheet-c',
+                type: UniverInstanceType.UNIVER_SHEET,
+                snapshot: {
+                    id: 'sheet-c',
+                    sheetOrder: ['sc'],
+                    sheets: { sc: { id: 'sc', cellData: {} } },
+                } as never,
+            },
+        })).resolves.toBe(true);
+        await expect(service.disposeInstance({ unitID: 'sheet-c' })).resolves.toBe(true);
+        await expect(service.commitCreateInstance!({ token: 'pending-c', parts: 0 })).rejects.toThrow(/session/i);
+
+        (service as WebWorkerRemoteInstanceService).dispose();
     });
 });

@@ -15,15 +15,31 @@
  */
 
 import type { IDisposable, IRange, ISelectionCell, Nullable } from '@univerjs/core';
-import type { IColumnsHeaderCfgParam, IRowsHeaderCfgParam, RenderComponentType, RenderManagerService, SpreadsheetColumnHeader, SpreadsheetRowHeader, SpreadsheetSkeleton } from '@univerjs/engine-render';
-
+import type {
+    IColumnsHeaderCfgParam,
+    IRowsHeaderCfgParam,
+    RenderComponentType,
+    SpreadsheetColumnHeader,
+    SpreadsheetRowHeader,
+    SpreadsheetSkeleton,
+} from '@univerjs/engine-render';
 import type { ISelectionStyle } from '@univerjs/sheets';
-import type { IScrollState, IViewportScrollState } from '@univerjs/sheets-ui';
+import type { IScrollState } from '@univerjs/sheets-ui';
 import type { FRange } from '@univerjs/sheets/facade';
 import { ICommandService, toDisposable } from '@univerjs/core';
 import { IRenderManagerService, SHEET_VIEWPORT_KEY } from '@univerjs/engine-render';
 import { SetWorksheetRowIsAutoHeightCommand } from '@univerjs/sheets';
-import { IMarkSelectionService, SetColumnHeaderHeightCommand, SetRowHeaderWidthCommand, SetWorksheetColAutoWidthCommand, SetZoomRatioCommand, SHEET_VIEW_KEY, SheetScrollManagerService, SheetSkeletonManagerService, SheetsScrollRenderController } from '@univerjs/sheets-ui';
+import {
+    IMarkSelectionService,
+    SetColumnHeaderHeightCommand,
+    SetRowHeaderWidthCommand,
+    SetWorksheetColAutoWidthCommand,
+    SetZoomRatioCommand,
+    SHEET_VIEW_KEY,
+    SheetScrollManagerService,
+    SheetSkeletonManagerService,
+    SheetsScrollRenderController,
+} from '@univerjs/sheets-ui';
 import { FWorksheet } from '@univerjs/sheets/facade';
 
 /**
@@ -36,7 +52,8 @@ export interface IFWorksheetUIMixin {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * fWorksheet.refreshCanvas();
      * ```
      */
@@ -45,13 +62,14 @@ export interface IFWorksheetUIMixin {
     /**
      * Highlight multiple ranges on the worksheet.
      * @param {FRange[]} ranges  The ranges to highlight.
-     * @param {Nullable<Partial<ISelectionStyle>>} style - style for highlight ranges.
-     * @param {Nullable<ISelectionCell>} primary - primary cell for highlight ranges.
+     * @param {Nullable<Partial<ISelectionStyle>>} [style] - style for highlight ranges.
+     * @param {Nullable<ISelectionCell>} [primary] - primary cell for highlight ranges.
      * @return {IDisposable} An IDisposable to remove the highlights.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const ranges = [fWorksheet.getRange('A1:B2'), fWorksheet.getRange('D4:E5')];
      * const disposable = fWorksheet.highlightRanges(ranges, { fill: 'yellow' });
      *
@@ -68,7 +86,8 @@ export interface IFWorksheetUIMixin {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Set zoom ratio to 200%
      * fWorksheet.zoom(2);
@@ -84,7 +103,8 @@ export interface IFWorksheetUIMixin {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const zoomRatio = fWorksheet.getZoom();
      * console.log(zoomRatio);
      * ```
@@ -93,29 +113,35 @@ export interface IFWorksheetUIMixin {
 
     /**
      * Get visible range of main viewport.
-     * @returns {IRange} - visible range
+     * @returns {IRange | null} The visible range of the main viewport, or `null` if no sheet skeleton is available.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const visibleRange = fWorksheet.getVisibleRange();
      * console.log(visibleRange);
-     * console.log(fWorksheet.getRange(visibleRange).getA1Notation());
+     * if (visibleRange) {
+     *   console.log(fWorksheet.getRange(visibleRange).getA1Notation());
+     * }
      * ```
      */
     getVisibleRange(): IRange | null;
 
     /**
      * Get visible ranges of all viewports.
-     * @returns {Record<SHEET_VIEWPORT_KEY, IRange>} - visible ranges of all viewports
+     * @returns {Map<SHEET_VIEWPORT_KEY, IRange> | null} Visible ranges keyed by viewport in a `Map`, or `null` if no sheet skeleton is available.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const visibleRanges = fWorksheet.getVisibleRangesOfAllViewports();
      * console.log(visibleRanges);
      * const mainLeftTopViewportRange = visibleRanges?.get(univerAPI.Enum.SHEET_VIEWPORT_KEY.VIEW_MAIN_LEFT_TOP);
-     * console.log(fWorksheet.getRange(mainLeftTopViewportRange).getA1Notation());
+     * if (mainLeftTopViewportRange) {
+     *   console.log(fWorksheet.getRange(mainLeftTopViewportRange).getA1Notation());
+     * }
      * ```
      */
     getVisibleRangesOfAllViewports(): Map<SHEET_VIEWPORT_KEY, IRange> | null;
@@ -130,7 +156,8 @@ export interface IFWorksheetUIMixin {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Scroll to cell D10
      * const fRange = fWorksheet.getRange('D10');
@@ -147,7 +174,8 @@ export interface IFWorksheetUIMixin {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Scroll to cell D10
      * const fRange = fWorksheet.getRange('D10');
@@ -169,7 +197,8 @@ export interface IFWorksheetUIMixin {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const skeleton = fWorksheet.getSkeleton();
      * console.log(skeleton);
      * ```
@@ -177,64 +206,46 @@ export interface IFWorksheetUIMixin {
     getSkeleton(): Nullable<SpreadsheetSkeleton>;
 
     /**
-     * Sets the width of the given column to fit its contents.
-     * @param {number} columnPosition - The position of the given column to resize. index starts at 0.
-     * @returns {FWorksheet} - The FWorksheet instance for chaining.
-     * @example
-     * ```ts
-     * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
-     *
-     * // Set the long text value in cell A1
-     * const fRange = fWorksheet.getRange('A1');
-     * fRange.setValue('Whenever it is a damp, drizzly November in my soul...');
-     *
-     * // Set the column A to a width which fits the text
-     * fWorksheet.autoResizeColumn(0);
-     * ```
-     */
-    autoResizeColumn(columnPosition: number): FWorksheet;
-
-    /**
      * Sets the width of all columns starting at the given column position to fit their contents.
+     *
+     * To resize multiple consecutive columns, pass the full `numColumns` in one call
+     * instead of repeatedly calling this method with the default count of one.
+     *
      * @param {number} startColumn - The position of the first column to resize. index starts at 0.
-     * @param {number} numColumns - The number of columns to auto-resize.
+     * @param {number} [numColumns] - The number of columns to auto-resize. Default is 1.
      * @returns {FWorksheet} - The FWorksheet instance for chaining.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Set the A:C columns to a width that fits their text.
      * fWorksheet.autoResizeColumns(0, 3);
      * ```
      */
-    autoResizeColumns(startColumn: number, numColumns: number): FWorksheet;
-
-    /**
-     * Sets the width of all columns starting at the given column position to fit their contents.
-     * @deprecated use `autoResizeColumns` instead
-     * @param {number} columnPosition - The position of the first column to resize. index starts at 0.
-     * @param {number} numColumn - The number of columns to auto-resize.
-     * @returns {FWorksheet} - The FWorksheet instance for chaining.
-     */
-    setColumnAutoWidth(columnPosition: number, numColumn: number): FWorksheet;
+    autoResizeColumns(startColumn: number, numColumns?: number): FWorksheet;
 
     /**
      * Sets the height of all rows starting at the given row position to fit their contents.
+     *
+     * To resize multiple consecutive rows, pass the full `numRows` in one call
+     * instead of repeatedly calling this method with the default count of one.
+     *
      * @param {number} startRow - The position of the first row to resize. index starts at 0.
-     * @param {number} numRows - The number of rows to auto-resize.
+     * @param {number} [numRows] - The number of rows to auto-resize. Default is 1.
      * @returns {FWorksheet} - The FWorksheet instance for chaining.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Set the first 3 rows to a height that fits their text.
      * fWorksheet.autoResizeRows(0, 3);
      * ```
      */
-    autoResizeRows(startRow: number, numRows: number): FWorksheet;
+    autoResizeRows(startRow: number, numRows?: number): FWorksheet;
 
     /**
      * Customize the column header of the worksheet.
@@ -242,7 +253,8 @@ export interface IFWorksheetUIMixin {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * fWorksheet.customizeColumnHeader({
      *   headerStyle: {
      *     fontColor: '#fff',
@@ -272,7 +284,8 @@ export interface IFWorksheetUIMixin {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * fWorksheet.customizeRowHeader({
      *   headerStyle: {
      *     backgroundColor: 'pink',
@@ -291,42 +304,39 @@ export interface IFWorksheetUIMixin {
     customizeRowHeader(cfg: IRowsHeaderCfgParam): void;
 
     /**
-     * Set column height for column header.
+     * Sets the height of the column header in pixels.
      * @param {number} height - The height to set.
      * @returns {FWorksheet} - The FWorksheet instance for chaining.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * fWorksheet.setColumnHeaderHeight(100);
      * ```
      */
     setColumnHeaderHeight(height: number): FWorksheet;
 
     /**
-     * Set column height for column header.
+     * Sets the width of the row header in pixels.
      * @param {number} width - The width to set.
      * @returns {FWorksheet} - The FWorksheet instance for chaining.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * fWorksheet.setRowHeaderWidth(100);
      * ```
      */
     setRowHeaderWidth(width: number): FWorksheet;
-
-    /**
-     * @deprecated use `univerAPI.addEvent(univerAPI.Event.Scroll, (params) => {})` instead
-     */
-    onScroll(callback: (params: Nullable<IViewportScrollState>) => void): IDisposable;
 }
 
 export class FWorksheetUIMixin extends FWorksheet implements IFWorksheetUIMixin {
     override refreshCanvas(): FWorksheet {
         const renderManagerService = this._injector.get(IRenderManagerService);
         const unitId = this._fWorkbook.id;
-        const render = renderManagerService.getRenderById(unitId);
+        const render = renderManagerService.getRenderUnitById(unitId);
 
         if (!render) {
             throw new Error(`Render Unit with unitId ${unitId} not found`);
@@ -381,7 +391,7 @@ export class FWorksheetUIMixin extends FWorksheet implements IFWorksheetUIMixin 
     override getVisibleRange(): IRange | null {
         const unitId = this._workbook.getUnitId();
         const renderManagerService = this._injector.get(IRenderManagerService);
-        const render = renderManagerService.getRenderById(unitId);
+        const render = renderManagerService.getRenderUnitById(unitId);
         if (!render) return null;
         const skm = render.with(SheetSkeletonManagerService);
         const sk = skm.getCurrentSkeleton();
@@ -392,7 +402,7 @@ export class FWorksheetUIMixin extends FWorksheet implements IFWorksheetUIMixin 
     override getVisibleRangesOfAllViewports(): Map<SHEET_VIEWPORT_KEY, IRange> | null {
         const unitId = this._workbook.getUnitId();
         const renderManagerService = this._injector.get(IRenderManagerService);
-        const render = renderManagerService.getRenderById(unitId);
+        const render = renderManagerService.getRenderUnitById(unitId);
         if (!render) return null;
         const skm = render.with(SheetSkeletonManagerService);
         const sk = skm.getCurrentSkeleton();
@@ -403,7 +413,7 @@ export class FWorksheetUIMixin extends FWorksheet implements IFWorksheetUIMixin 
     override scrollToCell(row: number, column: number, duration?: number): FWorksheet {
         const unitId = this._workbook.getUnitId();
         const renderManagerService = this._injector.get(IRenderManagerService);
-        const render = renderManagerService.getRenderById(unitId);
+        const render = renderManagerService.getRenderUnitById(unitId);
         if (render) {
             const scrollRenderController = render?.with(SheetsScrollRenderController);
             scrollRenderController.scrollToCell(row, column, duration);
@@ -421,36 +431,19 @@ export class FWorksheetUIMixin extends FWorksheet implements IFWorksheetUIMixin 
         const unitId = this._workbook.getUnitId();
         const sheetId = this._worksheet.getSheetId();
         const renderManagerService = this._injector.get(IRenderManagerService);
-        const render = renderManagerService.getRenderById(unitId);
+        const render = renderManagerService.getRenderUnitById(unitId);
         if (!render) return emptyScrollState;
         const sheetScrollManagerService = render.with(SheetScrollManagerService);
         const scrollState = sheetScrollManagerService.getScrollStateByParam({ unitId, sheetId });
         return scrollState || emptyScrollState;
     }
 
-    override onScroll(callback: (params: Nullable<IViewportScrollState>) => void): IDisposable {
-        const unitId = this._workbook.getUnitId();
-        const renderManagerService = this._injector.get(IRenderManagerService) as RenderManagerService;
-        const scrollManagerService = renderManagerService.getRenderById(unitId)?.with(SheetScrollManagerService);
-        if (scrollManagerService) {
-            const sub = scrollManagerService.validViewportScrollInfo$.subscribe((params: Nullable<IViewportScrollState>) => {
-                callback(params);
-            });
-            return toDisposable(sub);
-        }
-        return toDisposable(() => { });
-    }
-
     override getSkeleton(): Nullable<SpreadsheetSkeleton> {
-        const service = this._injector.get(IRenderManagerService).getRenderById(this._workbook.getUnitId())?.with(SheetSkeletonManagerService);
+        const service = this._injector.get(IRenderManagerService).getRenderUnitById(this._workbook.getUnitId())?.with(SheetSkeletonManagerService);
         return service?.getSkeleton(this._worksheet.getSheetId());
     }
 
-    override autoResizeColumn(columnPosition: number): FWorksheet {
-        return this.autoResizeColumns(columnPosition, 1);
-    }
-
-    override autoResizeColumns(startColumn: number, numColumns: number): FWorksheet {
+    override autoResizeColumns(startColumn: number, numColumns: number = 1): FWorksheet {
         const unitId = this._workbook.getUnitId();
         const subUnitId = this._worksheet.getSheetId();
         const ranges = [
@@ -471,11 +464,7 @@ export class FWorksheetUIMixin extends FWorksheet implements IFWorksheetUIMixin 
         return this;
     }
 
-    override setColumnAutoWidth(columnPosition: number, numColumn: number): FWorksheet {
-        return this.autoResizeColumns(columnPosition, numColumn);
-    }
-
-    override autoResizeRows(startRow: number, numRows: number): FWorksheet {
+    override autoResizeRows(startRow: number, numRows: number = 1): FWorksheet {
         const unitId = this._workbook.getUnitId();
         const subUnitId = this._worksheet.getSheetId();
         const ranges = [
@@ -501,7 +490,7 @@ export class FWorksheetUIMixin extends FWorksheet implements IFWorksheetUIMixin 
         const subUnitId = this._worksheet.getSheetId();
 
         const renderManagerService = this._injector.get(IRenderManagerService);
-        const render = renderManagerService.getRenderById(unitId);
+        const render = renderManagerService.getRenderUnitById(unitId);
         if (render && cfg.headerStyle?.size) {
             const skm = render.with(SheetSkeletonManagerService);
             skm.setColumnHeaderSize(render, subUnitId, cfg.headerStyle?.size);
@@ -516,7 +505,7 @@ export class FWorksheetUIMixin extends FWorksheet implements IFWorksheetUIMixin 
         const subUnitId = this._worksheet.getSheetId();
 
         const renderManagerService = this._injector.get(IRenderManagerService);
-        const render = renderManagerService.getRenderById(unitId);
+        const render = renderManagerService.getRenderUnitById(unitId);
         if (render && cfg.headerStyle?.size) {
             const skm = render.with(SheetSkeletonManagerService);
             skm.setRowHeaderSize(render, subUnitId, cfg.headerStyle?.size);
@@ -559,7 +548,7 @@ export class FWorksheetUIMixin extends FWorksheet implements IFWorksheetUIMixin 
      */
     private _getSheetRenderComponent(unitId: string, viewKey: SHEET_VIEW_KEY): Nullable<RenderComponentType> {
         const renderManagerService = this._injector.get(IRenderManagerService);
-        const render = renderManagerService.getRenderById(unitId);
+        const render = renderManagerService.getRenderUnitById(unitId);
         if (!render) {
             throw new Error(`Render Unit with unitId ${unitId} not found`);
         }
@@ -576,6 +565,5 @@ export class FWorksheetUIMixin extends FWorksheet implements IFWorksheetUIMixin 
 
 FWorksheet.extend(FWorksheetUIMixin);
 declare module '@univerjs/sheets/facade' {
-    // eslint-disable-next-line ts/naming-convention
     interface FWorksheet extends IFWorksheetUIMixin { }
 }

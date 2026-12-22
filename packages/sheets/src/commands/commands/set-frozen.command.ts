@@ -15,8 +15,8 @@
  */
 
 import type { IAccessor, ICommand } from '@univerjs/core';
-import type { ISetFrozenMutationParams } from '../mutations/set-frozen.mutation';
 import { CommandType, ICommandService, IUndoRedoService, IUniverInstanceService } from '@univerjs/core';
+import type { ISetFrozenMutationParams } from '../mutations/set-frozen.mutation';
 import { SetFrozenMutation, SetFrozenMutationFactory } from '../mutations/set-frozen.mutation';
 import { getSheetCommandTarget } from './utils/target-util';
 
@@ -44,6 +44,12 @@ export const SetFrozenCommand: ICommand = {
         const { startColumn, startRow, xSplit, ySplit } = params;
 
         if (
+            !Number.isInteger(startRow) ||
+            !Number.isInteger(startColumn) ||
+            !Number.isInteger(xSplit) ||
+            !Number.isInteger(ySplit) ||
+            xSplit < 0 ||
+            ySplit < 0 ||
             startRow >= worksheet.getRowCount() ||
             startColumn >= worksheet.getColumnCount() ||
             xSplit >= worksheet.getColumnCount() ||
@@ -108,6 +114,6 @@ export const CancelFrozenCommand: ICommand<ICancelFrozenCommandParams> = {
             });
             return true;
         }
-        return true;
+        return false;
     },
 };

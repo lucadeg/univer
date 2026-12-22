@@ -19,6 +19,20 @@
 import type { ICustomRange, IDocumentBody, IDocumentData, IStyleData, ITextRun, ITextStyle, Nullable } from '@univerjs/core';
 import type { SpreadsheetSkeleton } from '@univerjs/engine-render';
 import type { ISheetSkeletonManagerParam } from '@univerjs/sheets';
+import {
+    createDocumentModelWithStyle,
+    createParagraphId,
+    CustomRangeType,
+    DEFAULT_WORKSHEET_ROW_HEIGHT,
+    generateRandomId,
+    getNumfmtParseValueFilter,
+    isDefaultFormat,
+    isSafeUrl,
+    numfmt,
+    ObjectMatrix,
+    skipParseTagNames,
+} from '@univerjs/core';
+import { handleStringToStyle, textTrim } from '@univerjs/ui';
 import type {
     ICellDataWithSpanInfo,
     IClipboardPropertyItem,
@@ -26,8 +40,6 @@ import type {
     IUniverSheetCopyDataModel,
 } from '../type';
 import type { IAfterProcessRule, IPastePlugin } from './paste-plugins/type';
-import { CustomRangeType, DEFAULT_WORKSHEET_ROW_HEIGHT, generateRandomId, getNumfmtParseValueFilter, numfmt, ObjectMatrix, skipParseTagNames } from '@univerjs/core';
-import { handleStringToStyle, textTrim } from '@univerjs/ui';
 import { extractNodeStyle } from './parse-node-style';
 import parseToDom, { convertToCellStyle, generateParagraphs } from './utils';
 
@@ -63,6 +75,12 @@ const sheetStyleRules: string[] =
         '--data-rotate',
     ];
 
+const DEFAULT_WINDOW_TEXT_COLOR = '#000000';
+
+function normalizeLegacySystemColors(cssText: string) {
+    return cssText.replace(/\bwindowtext\b/gi, DEFAULT_WINDOW_TEXT_COLOR);
+}
+
 function matchFilter(node: HTMLElement, filter: IStyleRule['filter']) {
     const tagName = node.tagName.toLowerCase();
 
@@ -79,6 +97,7 @@ function matchFilter(node: HTMLElement, filter: IStyleRule['filter']) {
 
 interface IHtmlToUSMServiceProps {
     getCurrentSkeleton: () => Nullable<ISheetSkeletonManagerParam>;
+    getNumfmtParseOptions?: () => Parameters<typeof getNumfmtParseValueFilter>[1];
 }
 
 export class HtmlToUSMService {
@@ -94,6 +113,14 @@ export class HtmlToUSMService {
 
     private _styleMap = new Map<string, CSSStyleDeclaration>();
 
+    private _selectorStyleValueCache = new Map<string, string>();
+
+    private _styleObjectCache = new Map<string, Record<string, string>>();
+
+    private _computedStyleStringCache = new Map<string, string>();
+
+    private _cellStyleDataCache = new Map<string, IStyleData>();
+
     private _styleCache: Map<ChildNode, ITextStyle> = new Map();
 
     private _styleRules: IStyleRule[] = [];
@@ -106,13 +133,18 @@ export class HtmlToUSMService {
     private _msoNumfmtMap = new Map<string, string>();
 
     private _getCurrentSkeleton: () => Nullable<ISheetSkeletonManagerParam>;
+    private _getNumfmtParseOptions?: () => Parameters<typeof getNumfmtParseValueFilter>[1];
+    private _numfmtParseOptions?: Parameters<typeof getNumfmtParseValueFilter>[1];
 
     constructor(props: IHtmlToUSMServiceProps) {
         this._getCurrentSkeleton = props.getCurrentSkeleton;
+        this._getNumfmtParseOptions = props.getNumfmtParseOptions;
     }
 
     // eslint-disable-next-line max-lines-per-function
     convert(html: string): IUniverSheetCopyDataModel {
+        // This service outlives the active workbook, so resolve locale and date system for every paste operation.
+        this._numfmtParseOptions = this._getNumfmtParseOptions?.();
         const pastePlugin = HtmlToUSMService._pluginList.find((plugin) => plugin.checkPasteType(html));
         if (pastePlugin) {
             this._styleRules = [...pastePlugin.stylesRules];
@@ -124,7 +156,12 @@ export class HtmlToUSMService {
         const style = this._dom.querySelector('style');
         if (style) {
             // Must read textContent BEFORE shadow DOM moves the element, because browsers discard mso-* properties during CSS parsing.
-            this._parseMsoNumfmtFromCssText(style.textContent ?? '');
+            const rawStyleText = style.textContent ?? '';
+            this._parseMsoNumfmtFromCssText(rawStyleText);
+
+            // Excel emits the deprecated `windowtext` system color, which CSSOM may discard with its border declaration.
+            // Normalize it before reading cssRules so imported borders retain a stable workbook color.
+            style.textContent = normalizeLegacySystemColors(rawStyleText);
 
             const shadowHost = document.createElement('div');
             const shadowRoot = shadowHost.attachShadow({ mode: 'open' });
@@ -165,9 +202,10 @@ export class HtmlToUSMService {
                 } else {
                     cellDataStream = `${dataStream.substring(starts[i], starts[i + 1] - 1)}\r\n`;
                 }
+                const end = starts[i + 1] ?? dataStream.length;
                 const cellTextRuns: ITextRun[] = [];
                 textRuns?.forEach((t) => {
-                    if (t.st >= starts[i] && t.ed <= starts[i + 1]) {
+                    if (t.st >= starts[i] && t.ed <= end) {
                         cellTextRuns.push({
                             st: t.st - starts[i],
                             ed: t.ed - starts[i],
@@ -177,7 +215,7 @@ export class HtmlToUSMService {
                 });
                 const cellCustomRanges: ICustomRange[] = [];
                 customRanges?.forEach((c) => {
-                    if (c.startIndex >= starts[i] && c.endIndex <= starts[i + 1]) {
+                    if (c.startIndex >= starts[i] && c.endIndex <= end) {
                         cellCustomRanges.push({
                             ...c,
                             startIndex: c.startIndex - starts[i],
@@ -196,7 +234,8 @@ export class HtmlToUSMService {
                 });
                 const isEmptyMatrix = Object.keys(valueMatrix.getMatrix()).length === 0;
                 valueMatrix.setValue(isEmptyMatrix ? 0 : valueMatrix.getLength(), 0, {
-                    v: cellDataStream,
+                    // The document needs its terminal paragraph/section markers; the plain cell value does not.
+                    v: cellDataStream.slice(0, -2),
                     p,
                 });
                 rowProperties.push({}); // TODO@yuhongz
@@ -212,14 +251,13 @@ export class HtmlToUSMService {
                     customRanges,
                 };
 
-                if (!customRanges?.length) {
-                    valueMatrix.setValue(0, 0, convertToCellStyle({ v: dataStream }, dataStream, textRuns));
-                } else {
-                    const p = this._generateDocumentDataModelSnapshot({
+                const cell: ICellDataWithSpanInfo = { v: dataStream };
+                if (textRuns?.length || customRanges?.length) {
+                    cell.p = this._generateDocumentDataModelSnapshot({
                         body: singleDocBody,
                     });
-                    valueMatrix.setValue(0, 0, convertToCellStyle({ v: dataStream, p }, dataStream, textRuns));
                 }
+                valueMatrix.setValue(0, 0, convertToCellStyle(cell, dataStream, textRuns));
 
                 rowProperties.push({}); // TODO@yuhongz
             }
@@ -267,6 +305,11 @@ export class HtmlToUSMService {
                 value = value.slice(1, -1);
             }
             const decoded = decodeMsoNumberFormat(value);
+            // Excel can emit named formats such as `Percent` that are not valid Univer numfmt patterns.
+            // Skip them so the external paste flow can infer a valid pattern from the displayed value.
+            if (!numfmt.isValidFormat(decoded)) {
+                continue;
+            }
             // A rule can have multiple comma-separated selectors
             selectors.split(',').forEach((sel) => {
                 this._msoNumfmtMap.set(sel.trim(), decoded);
@@ -291,15 +334,36 @@ export class HtmlToUSMService {
     }
 
     private _getStyleBySelectorText(selectorText: string, cssText: string) {
+        const cacheKey = `${selectorText}\0${cssText}`;
+        if (this._selectorStyleValueCache.has(cacheKey)) {
+            return this._selectorStyleValueCache.get(cacheKey)!;
+        }
+
         const css = this._styleMap.get(selectorText)?.getPropertyValue(cssText);
         if (!css) {
+            this._selectorStyleValueCache.set(cacheKey, '');
             return '';
         }
+        this._selectorStyleValueCache.set(cacheKey, css);
         return css;
     }
 
+    private _getStyleObject(styleStr: string) {
+        let styleObject = this._styleObjectCache.get(styleStr);
+        if (!styleObject) {
+            styleObject = turnToStyleObject(styleStr);
+            this._styleObjectCache.set(styleStr, styleObject);
+        }
+        return styleObject;
+    }
+
     private _getStyle(node: HTMLElement, styleStr: string) {
-        const recordStyle: Record<string, string> = turnToStyleObject(styleStr);
+        const styleCacheKey = `${styleStr}\0${node.nodeName}\0${node.id}\0${node.className}\0${node.style.cssText}`;
+        if (this._computedStyleStringCache.has(styleCacheKey)) {
+            return this._computedStyleStringCache.get(styleCacheKey)!;
+        }
+
+        const recordStyle: Record<string, string> = this._getStyleObject(styleStr);
         const style = node.style;
         // style represents inline styles with the highest priority, followed by selectorText which corresponds to stylesheet rules, and recordStyle pertains to inherited styles with the lowest priority.
         let newStyleStr = '';
@@ -344,7 +408,17 @@ export class HtmlToUSMService {
                 '';
             value && (newStyleStr += `${key}:${value};`);
         }
+        this._computedStyleStringCache.set(styleCacheKey, newStyleStr);
         return newStyleStr;
+    }
+
+    private _getCellStyleData(styleStr = '') {
+        let style = this._cellStyleDataCache.get(styleStr);
+        if (!style) {
+            style = handleStringToStyle(undefined, styleStr);
+            this._cellStyleDataCache.set(styleStr, style);
+        }
+        return style;
     }
 
     private _parseTable(html: string, tableElIndex: number) {
@@ -354,7 +428,7 @@ export class HtmlToUSMService {
         const parsedCellMatrix = this._parseTableByHtml(this._dom!, tableElIndex, this._getCurrentSkeleton()?.skeleton);
         parsedCellMatrix &&
             parsedCellMatrix.forValue((row, col, value) => {
-                let style = handleStringToStyle(undefined, value.style);
+                let style = this._getCellStyleData(value.style);
                 if (value?.richTextParma?.p?.body?.textRuns?.length) {
                     const textLen = value?.richTextParma?.v?.length;
                     for (let i = 0; i < value?.richTextParma?.p?.body?.textRuns?.length; i++) {
@@ -365,7 +439,12 @@ export class HtmlToUSMService {
                             i--;
                         }
                     }
-                    if (value?.richTextParma?.p?.body?.textRuns?.length === 0) {
+                    if (
+                        value?.richTextParma?.p?.body?.textRuns?.length === 0 &&
+                        (value.richTextParma.p.body.paragraphs?.length ?? 0) < 2 &&
+                        !value.richTextParma.p.body.customRanges?.length &&
+                        !value.richTextParma.p.body.customBlocks?.length
+                    ) {
                         value.content = value?.richTextParma?.v;
                         delete value.richTextParma;
                     }
@@ -426,6 +505,7 @@ export class HtmlToUSMService {
                 let cellStyle = '';
                 const rowSpan = Number(cell.getAttribute('rowSpan')) || 1;
                 const colSpan = Number(cell.getAttribute('colSpan')) || 1;
+                const ignoreColSpan = isIgnoredColSpan(cell);
 
                 cellStyle = this._getStyle(cell as HTMLElement, rowStyle);
 
@@ -459,19 +539,19 @@ export class HtmlToUSMService {
                 let numfmtPattern: string | undefined;
 
                 const pattern = this._getMsoNumfmtForNode(cell as HTMLElement);
-                if (pattern) {
-                    cellText = cell.innerHTML;
+                if (!isDefaultFormat(pattern)) {
+                    cellText = cell.childElementCount === 0 ? normalizePlainCellText(cell.textContent ?? '') : cell.innerHTML;
                     if (cellText.includes('mso-spacerun:yes')) {
                         cellText = cleanMsoSpaceRun(cellText);
                     }
 
-                    const parseData = getNumfmtParseValueFilter(cellText);
+                    const parseData = getNumfmtParseValueFilter(cellText, this._numfmtParseOptions);
 
                     if (
                         typeof parseData?.v === 'number' &&
                         (
                             parseData.z === pattern ||
-                            numfmt.format(pattern, parseData.v) === cellText
+                            numfmt.format(pattern, parseData.v, this._numfmtParseOptions) === cellText
                         )
                     ) {
                         cellText = parseData.v.toString();
@@ -482,7 +562,7 @@ export class HtmlToUSMService {
                     } else if (!parseData) {
                         const extractedNumber = extractNumber(cellText);
 
-                        if (extractedNumber !== null && !Number.isNaN(extractedNumber) && numfmt.format(pattern, extractedNumber) === cellText) {
+                        if (extractedNumber !== null && !Number.isNaN(extractedNumber) && numfmt.format(pattern, extractedNumber, this._numfmtParseOptions) === cellText) {
                             cellText = extractedNumber.toString();
                             numfmtPattern = pattern;
                         }
@@ -498,7 +578,8 @@ export class HtmlToUSMService {
 
                 const cellValue = {
                     rowSpan,
-                    colSpan,
+                    // Excel uses ignored spans for text overflow. Keep their layout width without creating a merge.
+                    colSpan: ignoreColSpan ? 1 : colSpan,
                     content: cellText,
                     style: cellStyle,
                     richTextParma: {
@@ -526,7 +607,9 @@ export class HtmlToUSMService {
         return cellMatrix;
     }
 
-    private _parseCellHtml(parent: Nullable<ChildNode>, nodes: NodeListOf<ChildNode>, doc: IDocumentBody, styleCache: Map<ChildNode, ITextStyle> = new Map(), styleStr: string) {
+    private _parseCellHtml(parent: Nullable<ChildNode>, nodes: NodeListOf<ChildNode>, doc: IDocumentBody, styleCache: Map<ChildNode, ITextStyle> = new Map(), styleStr: string): boolean {
+        let hasTrailingPluginParagraph = false;
+
         for (const node of nodes) {
             if (node.nodeType === Node.TEXT_NODE) {
                 const text = node.nodeValue?.replace(/[\r\n]/g, '');
@@ -537,6 +620,9 @@ export class HtmlToUSMService {
                 }
 
                 doc.dataStream += text;
+                if (text) {
+                    hasTrailingPluginParagraph = false;
+                }
 
                 if (style && Object.getOwnPropertyNames(style).length) {
                     doc.textRuns!.push({
@@ -551,31 +637,61 @@ export class HtmlToUSMService {
                 if (!doc.paragraphs) {
                     doc.paragraphs = [];
                 }
-                doc.paragraphs.push({ startIndex: doc.dataStream.length });
+                doc.paragraphs.push({
+                    startIndex: doc.dataStream.length,
+                    paragraphId: createParagraphId(new Set(doc.paragraphs.map((paragraph) => paragraph.paragraphId))),
+                });
                 doc.dataStream += '\r';
+                hasTrailingPluginParagraph = false;
             } else if (node.nodeType === Node.ELEMENT_NODE) {
                 const currentNodeStyle = this._getStyle(node as HTMLElement, styleStr);
                 const parentStyles = parent ? styleCache.get(parent) : {};
-                const predefinedStyles = turnToStyleObject(currentNodeStyle);
+                const predefinedStyles = this._getStyleObject(currentNodeStyle);
                 const nodeStyles = extractNodeStyle(node as HTMLElement, predefinedStyles);
 
                 styleCache.set(node, { ...parentStyles, ...nodeStyles });
                 const { childNodes } = node;
-                this._parseCellHtml(node, childNodes, doc, styleCache, currentNodeStyle);
+                const dataStreamLengthBeforeChildren = doc.dataStream.length;
+                const childHasTrailingPluginParagraph = this._parseCellHtml(node, childNodes, doc, styleCache, currentNodeStyle);
+                if (doc.dataStream.length > dataStreamLengthBeforeChildren) {
+                    hasTrailingPluginParagraph = childHasTrailingPluginParagraph;
+                }
+
+                const afterProcessRule = this._afterProcessRules.find(({ filter }) =>
+                    matchFilter(node as HTMLElement, filter)
+                );
+
+                if (afterProcessRule) {
+                    const dataStreamLengthBeforeRule = doc.dataStream.length;
+                    afterProcessRule.handler(doc, node as HTMLElement);
+                    if (doc.dataStream.length > dataStreamLengthBeforeRule) {
+                        hasTrailingPluginParagraph = doc.dataStream.endsWith('\r');
+                    }
+                }
             }
         }
+
+        return hasTrailingPluginParagraph;
     }
 
     private _getCellTextAndRichText(cell: Element, styleStr: string, skeleton?: SpreadsheetSkeleton) {
+        if (cell.childElementCount === 0) {
+            return {
+                cellText: normalizePlainCellText(cell.textContent ?? ''),
+                cellRichStyle: undefined,
+            };
+        }
+
+        const cellHtml = cell.innerHTML;
         /**
          * mso-spacerun:yes is used to force spaces in html copied from excel.
          * if the remaining text is a number or parse to a number, return the remaining text directly.
          * e.g. excel cell value is 1234.567, and cell format is "#,##0.00", then the copied html is:
          * "<span style="mso-spacerun:yes">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; </span>1,234.57 "
          */
-        if (cell.innerHTML.includes('mso-spacerun:yes')) {
-            const cellText = cleanMsoSpaceRun(cell.innerHTML);
-            const parseInfo = getNumfmtParseValueFilter(cellText);
+        if (cellHtml.includes('mso-spacerun:yes')) {
+            const cellText = cleanMsoSpaceRun(cellHtml);
+            const parseInfo = getNumfmtParseValueFilter(cellText, this._numfmtParseOptions);
 
             if (parseInfo && parseInfo.z && typeof parseInfo.v === 'number') {
                 return {
@@ -587,17 +703,20 @@ export class HtmlToUSMService {
 
         let cellText = '';
         let cellRichStyle;
-        const isRichText = /<[^>]+>/.test(cell.innerHTML);
-        if (isRichText && skeleton) {
+        const isRichText = /<[^>]+>/.test(cellHtml);
+        if (isRichText && (skeleton || /<br\b/i.test(cellHtml))) {
             const newDocBody: IDocumentBody = {
                 dataStream: '',
                 textRuns: [],
             };
             // Rich text parsing method, refer to the doc
-            this._parseCellHtml(null, cell.childNodes, newDocBody, undefined, styleStr);
-            const documentModel = skeleton.getBlankCellDocumentModel()?.documentModel;
+            const hasTrailingPluginParagraph = this._parseCellHtml(null, cell.childNodes, newDocBody, undefined, styleStr);
+            const cellDataStream = hasTrailingPluginParagraph
+                ? newDocBody.dataStream.slice(0, -1)
+                : newDocBody.dataStream;
+            const documentModel = createDocumentModelWithStyle('', {});
             const p = documentModel?.getSnapshot();
-            const singleDataStream = `${newDocBody.dataStream}\r\n`;
+            const singleDataStream = `${cellDataStream}\r\n`;
             const documentData = {
                 ...p,
                 ...{
@@ -610,9 +729,9 @@ export class HtmlToUSMService {
             };
             documentModel?.reset(documentData);
             cellRichStyle = documentModel?.getSnapshot();
-            cellText = newDocBody.dataStream;
+            cellText = cellDataStream;
         } else {
-            cellText = decodeHTMLEntities(cell.innerHTML.replace(/[\r\n]/g, ''));
+            cellText = decodeHTMLEntities(cellHtml.replace(/[\r\n]/g, ''));
         }
         return {
             cellText,
@@ -625,8 +744,7 @@ export class HtmlToUSMService {
         if (currentSkeleton == null) {
             return null;
         }
-        const { skeleton } = currentSkeleton;
-        const documentModel = skeleton.getBlankCellDocumentModel()?.documentModel;
+        const documentModel = createDocumentModelWithStyle('', {});
         const p = documentModel?.getSnapshot();
         const documentData = { ...p, ...snapshot };
         documentModel?.reset(documentData);
@@ -681,7 +799,10 @@ export class HtmlToUSMService {
                 if (!doc.paragraphs) {
                     doc.paragraphs = [];
                 }
-                doc.paragraphs.push({ startIndex: doc.dataStream.length });
+                doc.paragraphs.push({
+                    startIndex: doc.dataStream.length,
+                    paragraphId: createParagraphId(new Set(doc.paragraphs.map((paragraph) => paragraph.paragraphId))),
+                });
                 doc.dataStream += '\r';
             } else if (node.nodeType === Node.ELEMENT_NODE) {
                 if (node.nodeName === 'STYLE') {
@@ -723,13 +844,17 @@ export class HtmlToUSMService {
         const element = node as HTMLElement;
 
         if (element.tagName.toUpperCase() === 'A') {
+            const href = (element as HTMLAnchorElement).href;
+            if (!isSafeUrl(href)) {
+                return;
+            }
             body.customRanges = body.customRanges ?? [];
             body.customRanges.push({
                 startIndex: start,
                 endIndex: body.dataStream.length - 1,
                 rangeId: element.dataset.rangeid ?? generateRandomId(),
                 rangeType: CustomRangeType.HYPERLINK,
-                properties: { url: (element as HTMLAnchorElement).href },
+                properties: { url: href },
             });
         }
     }
@@ -738,6 +863,10 @@ export class HtmlToUSMService {
         this._dom = null;
         this._styleCache.clear();
         this._styleMap.clear();
+        this._selectorStyleValueCache.clear();
+        this._styleObjectCache.clear();
+        this._computedStyleStringCache.clear();
+        this._cellStyleDataCache.clear();
         this._msoNumfmtMap.clear();
     }
 }
@@ -846,12 +975,6 @@ function parseColGroup(raw: string): IClipboardPropertyItem[] | null {
     return colProperties;
 }
 
-function childNodeToHTML(node: ChildNode) {
-    const serializer = new XMLSerializer();
-    const htmlString = serializer.serializeToString(node);
-    return htmlString;
-}
-
 function decodeHTMLEntities(input: string): string {
     const entities: { [key: string]: string } = {
         '&lt;': '<',
@@ -862,7 +985,45 @@ function decodeHTMLEntities(input: string): string {
         '&nbsp;': ' ',
     };
 
-    return input.replace(/&lt;|&gt;|&amp;|&quot;|&#39;|&nbsp;|<br>/g, (match) => entities[match]);
+    return input.replace(/&lt;|&gt;|&amp;|&quot;|&#39;|&nbsp;|<br\s*\/?>/gi, (match) => {
+        if (/^<br/i.test(match)) {
+            return '\r';
+        }
+        return entities[match];
+    });
+}
+
+function normalizePlainCellText(input: string): string {
+    return input.replace(/[\r\n]/g, '').replace(/\u00A0/g, ' ');
+}
+
+/**
+ * Excel marks text-overflow spans with `mso-ignore:colspan`, meaning the span only keeps the
+ * visual width and must not become a merged range. `mso-*` declarations are dropped by CSSOM,
+ * so the raw attribute is the only place the marker survives.
+ */
+function isIgnoredColSpan(cell: Element): boolean {
+    const style = cell.getAttribute('style');
+    if (!style) {
+        return false;
+    }
+
+    return style.split(';').some((declaration) => {
+        const separator = declaration.indexOf(':');
+        if (separator === -1) {
+            return false;
+        }
+
+        // Compare the whole name so the `--mso-ignore` custom property does not match.
+        if (textTrim(declaration.slice(0, separator)).toLowerCase() !== 'mso-ignore') {
+            return false;
+        }
+
+        return textTrim(declaration.slice(separator + 1))
+            .toLowerCase()
+            .split(/[,\s]+/)
+            .some((property) => property === 'colspan');
+    });
 }
 
 function extractStyleProperty(styleString?: string, propertyName?: string) {

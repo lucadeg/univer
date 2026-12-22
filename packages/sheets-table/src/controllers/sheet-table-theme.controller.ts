@@ -14,13 +14,12 @@
  * limitations under the License.
  */
 
-import type { ITableDefaultThemeStyle, IUniverSheetsTableConfig } from '../config/config';
-
 import { Disposable, IConfigService, Inject } from '@univerjs/core';
-
 import { RangeThemeStyle, SheetRangeThemeModel, SheetRangeThemeService } from '@univerjs/sheets';
+import type { ITableDefaultThemeStyle, IUniverSheetsTableConfig } from '../config/config';
 import { SHEETS_TABLE_PLUGIN_CONFIG_KEY } from '../config/config';
-import { TableManager } from '../model/table-manager';
+import { isImportedTableWithoutTheme } from '../models/table-dxf';
+import { TableManager } from '../models/table-manager';
 import { tableThemeConfig } from './table-theme.factory';
 
 export class SheetsTableThemeController extends Disposable {
@@ -44,6 +43,10 @@ export class SheetsTableThemeController extends Disposable {
             this._tableManager.tableAdd$.subscribe((event) => {
                 const { range, tableId, unitId, subUnitId, tableStyleId } = event;
                 const table = this._tableManager.getTable(unitId, tableId)!;
+                if (!tableStyleId && isImportedTableWithoutTheme(table)) {
+                    table.setTableStyleId('');
+                    return;
+                }
                 // If the tableStyleId is not set or is empty string, use the default theme
                 const _tableStyleId = tableStyleId || this._allThemes[this._defaultThemeIndex].name;
                 table.setTableStyleId(_tableStyleId);
@@ -57,23 +60,30 @@ export class SheetsTableThemeController extends Disposable {
 
         this.disposeWithMe(
             this._tableManager.tableRangeChanged$.subscribe((event) => {
-                const { range, oldRange, tableId, unitId, subUnitId } = event;
+                const { range, oldRange, tableId, unitId, subUnitId, oldSubUnitId = subUnitId } = event;
                 const table = this._tableManager.getTable(unitId, tableId)!;
                 let tableStyleId = table.getTableStyleId();
+                if (!tableStyleId && isImportedTableWithoutTheme(table)) {
+                    return;
+                }
                 if (!tableStyleId) {
                     tableStyleId = this._allThemes[this._defaultThemeIndex].name;
                     table.setTableStyleId(tableStyleId);
                 }
-                this._sheetRangeThemeService.removeRangeThemeRule(tableStyleId, {
-                    unitId,
-                    subUnitId,
-                    range: { ...oldRange },
-                });
-                this._sheetRangeThemeService.registerRangeThemeStyle(tableStyleId, {
-                    unitId,
-                    subUnitId,
-                    range: { ...range },
-                });
+                this._sheetRangeThemeModel.replaceRangeThemeRule(
+                    tableStyleId,
+                    tableStyleId,
+                    {
+                        unitId,
+                        subUnitId,
+                        range: { ...range },
+                    },
+                    {
+                        unitId,
+                        subUnitId: oldSubUnitId,
+                        range: { ...oldRange },
+                    }
+                );
             })
         );
 
@@ -82,12 +92,7 @@ export class SheetsTableThemeController extends Disposable {
                 const { theme, oldTheme, tableId, unitId, subUnitId } = event;
                 const table = this._tableManager.getTable(unitId, tableId)!;
                 const range = table.getRange();
-                this._sheetRangeThemeService.removeRangeThemeRule(oldTheme, {
-                    unitId,
-                    subUnitId,
-                    range: { ...range },
-                });
-                this._sheetRangeThemeService.registerRangeThemeStyle(theme, {
+                this._sheetRangeThemeModel.replaceRangeThemeRule(oldTheme, theme, {
                     unitId,
                     subUnitId,
                     range: { ...range },

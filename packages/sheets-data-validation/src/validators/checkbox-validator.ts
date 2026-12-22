@@ -14,12 +14,20 @@
  * limitations under the License.
  */
 
-import type { CellValue, DataValidationOperator, IDataValidationRule, IDataValidationRuleBase, ISheetDataValidationRule, LocaleService, Nullable } from '@univerjs/core';
+import type {
+    CellValue,
+    DataValidationOperator,
+    IDataValidationRule,
+    IDataValidationRuleBase,
+    ISheetDataValidationRule,
+    Nullable,
+} from '@univerjs/core';
 import type { IFormulaResult, IFormulaValidResult, IValidatorCellInfo } from '@univerjs/data-validation';
 import { DataValidationType, isFormulaString, Tools, WrapStrategy } from '@univerjs/core';
-import { BaseDataValidator } from '@univerjs/data-validation';
+import type { LocaleKey } from '../locale/types';
 import { DataValidationFormulaService } from '../services/dv-formula.service';
 import { getFormulaResult, isLegalFormulaResult } from '../utils/formula';
+import { BaseSheetValidator } from './base-sheet-validator';
 
 export const CHECKBOX_FORMULA_1 = 1;
 export const CHECKBOX_FORMULA_2 = 0;
@@ -29,18 +37,6 @@ interface ICheckboxFormulaResult extends IFormulaResult {
     originFormula2: Nullable<CellValue>;
 }
 
-function getFailMessage(formula: string | undefined, localeService: LocaleService) {
-    if (Tools.isBlank(formula)) {
-        return localeService.t('dataValidation.validFail.value');
-    }
-
-    if (isFormulaString(formula)) {
-        return localeService.t('dataValidation.validFail.primitive');
-    }
-
-    return '';
-}
-
 export const transformCheckboxValue = (value: Nullable<CellValue>) =>
     Tools.isDefine(value) && String(value).toLowerCase() === 'true'
         ? '1'
@@ -48,9 +44,9 @@ export const transformCheckboxValue = (value: Nullable<CellValue>) =>
             ? '0'
             : value;
 
-export class CheckboxValidator extends BaseDataValidator {
+export class CheckboxValidator extends BaseSheetValidator {
     override id: string = DataValidationType.CHECKBOX;
-    override title: string = 'dataValidation.checkbox.title';
+    override title: string = 'sheets-data-validation.checkbox.title';
     override operators: DataValidationOperator[] = [];
     override scopes: string | string[] = ['sheet'];
     order = 41;
@@ -68,6 +64,18 @@ export class CheckboxValidator extends BaseDataValidator {
         return res;
     };
 
+    private _getFailMessage(formula: string | undefined) {
+        if (Tools.isBlank(formula)) {
+            return this.localeService.t<LocaleKey>('sheets-data-validation.validFail.value');
+        }
+
+        if (isFormulaString(formula)) {
+            return this.localeService.t<LocaleKey>('sheets-data-validation.validFail.primitive');
+        }
+
+        return '';
+    }
+
     override validatorFormula(rule: IDataValidationRule, unitId: string, subUnitId: string): IFormulaValidResult {
         const { formula1, formula2 } = rule;
         const isEqual = formula1 === formula2;
@@ -81,13 +89,13 @@ export class CheckboxValidator extends BaseDataValidator {
         if (isEqual) {
             return {
                 success: false,
-                formula1: this.localeService.t('dataValidation.validFail.checkboxEqual'),
-                formula2: this.localeService.t('dataValidation.validFail.checkboxEqual'),
+                formula1: this.localeService.t<LocaleKey>('sheets-data-validation.validFail.checkboxEqual'),
+                formula2: this.localeService.t<LocaleKey>('sheets-data-validation.validFail.checkboxEqual'),
             };
         }
 
-        const error1 = getFailMessage(formula1, this.localeService);
-        const error2 = getFailMessage(formula2, this.localeService);
+        const error1 = this._getFailMessage(formula1);
+        const error2 = this._getFailMessage(formula2);
 
         return {
             success: (!error1 && !error2),
@@ -151,7 +159,7 @@ export class CheckboxValidator extends BaseDataValidator {
     }
 
     override generateRuleErrorMessage(rule: IDataValidationRuleBase): string {
-        return this.localeService.t('dataValidation.checkbox.error');
+        return this.localeService.t<LocaleKey>('sheets-data-validation.checkbox.error');
     }
 
     override generateRuleName(rule: IDataValidationRuleBase): string {

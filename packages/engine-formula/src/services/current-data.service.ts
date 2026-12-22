@@ -14,15 +14,30 @@
  * limitations under the License.
  */
 
-import type { IUnitRange, LocaleType, Nullable, Workbook } from '@univerjs/core';
+import type { BaseDataModel, ITableSnapshot, IUnitRange, IWorkbookCalculationSettings, Nullable, Workbook } from '@univerjs/core';
+import {
+    createIdentifier,
+    DateSystem,
+    Disposable,
+    Inject,
+    IUniverInstanceService,
+    LocaleService,
+    ObjectMatrix,
+    Optional,
+    RegionService,
+    UniverInstanceType,
+} from '@univerjs/core';
 import type {
     IArrayFormulaRangeType,
+    IDirtyUnitDefinedNameMap,
     IDirtyUnitFeatureMap,
     IDirtyUnitOtherFormulaMap,
-    IDirtyUnitSheetDefinedNameMap,
     IDirtyUnitSheetNameMap,
+    IDirtyUnitSuperTableMap,
     IFormulaData,
     IFormulaDatasetConfig,
+    IFormulaExternalReferences,
+    IFormulaUnitNameMap,
     IRuntimeUnitDataType,
     IUnitData,
     IUnitExcludedCell,
@@ -31,27 +46,43 @@ import type {
     IUnitSheetNameMap,
     IUnitStylesData,
 } from '../basics/common';
-
-import { createIdentifier, Disposable, Inject, IUniverInstanceService, LocaleService, ObjectMatrix, UniverInstanceType } from '@univerjs/core';
-import { convertUnitDataToRuntime } from '../basics/runtime';
+import type { IFormulaDataSnapshot } from '../models/formula-data-snapshot';
+import { convertUnitDataToRuntime, copyUnitData } from '../basics/runtime';
 import { FormulaDataModel } from '../models/formula-data.model';
 import { ISheetRowFilteredService } from './sheet-row-filtered.service';
 
+const DEFERRED_FORMULA_DATA_SNAPSHOTS = new WeakSet<object>();
+
+/**
+ * Internal implementation bookkeeping, not an application integration API.
+ * Query deferred-input bookkeeping without observing service Proxy properties or getters.
+ */
+export function hasDeferredFormulaDataSnapshot(service: unknown): boolean {
+    return DEFERRED_FORMULA_DATA_SNAPSHOTS.has(service as object);
+}
+
 export interface IFormulaDirtyData {
+    dirtyReferenceUnits?: string[];
+    dirtyCalculationRegion?: boolean;
+    dirtyIterationUnits?: string[];
     forceCalculation: boolean;
     dirtyRanges: IUnitRange[];
     dirtyNameMap: IDirtyUnitSheetNameMap;
-    dirtyDefinedNameMap: IDirtyUnitSheetDefinedNameMap;
+    dirtyDefinedNameMap: IDirtyUnitDefinedNameMap;
+    dirtySuperTableMap?: IDirtyUnitSuperTableMap;
     dirtyUnitFeatureMap: IDirtyUnitFeatureMap;
     dirtyUnitOtherFormulaMap: IDirtyUnitOtherFormulaMap;
     clearDependencyTreeCache: IDirtyUnitSheetNameMap; // unitId -> sheetId
-    maxIteration?: number;
+    calculationSettings?: Record<string, IWorkbookCalculationSettings>;
     isCalculateTreeModel?: boolean; // whether to calculate the dependency tree model
     rowData?: IUnitRowData; // Include rows hidden by filters
+    externalReferences?: IFormulaExternalReferences;
 }
 
 export interface IFormulaCurrentConfigService {
     load(config: IFormulaDatasetConfig): void;
+    /** Internal engine capability to defer formula DTO materialization. */
+    loadWithFormulaDataSnapshot?(config: Omit<IFormulaDatasetConfig, 'formulaData'>, snapshot: IFormulaDataSnapshot): void;
 
     getUnitData(): IUnitData;
 
@@ -64,13 +95,22 @@ export interface IFormulaCurrentConfigService {
 
     getSheetNameMap(): IUnitSheetNameMap;
 
+    getUnitNameMap(): IFormulaUnitNameMap;
+
+    getExternalReferences(): IFormulaExternalReferences;
+
+    getCalculationGeneration(): number;
+    getCalculationTimestamp?(): number;
+
     isForceCalculate(): boolean;
 
     getDirtyRanges(): IUnitRange[];
 
     getDirtyNameMap(): IDirtyUnitSheetNameMap;
 
-    getDirtyDefinedNameMap(): IDirtyUnitSheetDefinedNameMap;
+    getDirtyDefinedNameMap(): IDirtyUnitDefinedNameMap;
+
+    getDirtySuperTableMap(): IDirtyUnitSuperTableMap;
 
     getDirtyUnitFeatureMap(): IDirtyUnitFeatureMap;
 
@@ -79,6 +119,8 @@ export interface IFormulaCurrentConfigService {
     registerFormulaData(formulaData: IFormulaData): void;
 
     registerSheetNameMap(sheetNameMap: IUnitSheetNameMap): void;
+
+    registerUnitNameMap(unitNameMap: IFormulaUnitNameMap): void;
 
     getExcludedRange(): Nullable<IUnitExcludedCell>;
 
@@ -98,85 +140,114 @@ export interface IFormulaCurrentConfigService {
     setExecuteUnitId(unitId: string): void;
     setExecuteSubUnitId(subUnitId: string): void;
 
-    getDirtyData(): IFormulaDirtyData;
+    getDirtyData(forFeatureCalculation?: boolean): IFormulaDirtyData;
 
     getClearDependencyTreeCache(): IDirtyUnitSheetNameMap;
 
-    getLocale(): LocaleType;
+    getLocale(): string;
+    readonly calculationRegionReadCount: number;
+    getCalculationRegion(): string;
+    getDateSystem(unitId?: string): DateSystem;
 
-    getSheetsInfo(): {
+    getSheetsInfo(unitId?: string): {
         sheetOrder: string[];
         sheetNameMap: { [sheetId: string]: string };
     };
 
     getSheetRowColumnCount(unitId: string, sheetId: string): { rowCount: number; columnCount: number };
 
-    getFilteredOutRows(unitId: string, sheetId: string, startRow: number, endRow: number): number[];
+    getFilteredOutRows(unitId: string, sheetId: string, startRow: number, endRow: number, forSubtotal?: boolean): number[];
 
     setSheetNameMap(sheetIdToNameMap: IUnitSheetIdToNameMap): void;
 
-    loadDataLite(rowData?: IUnitRowData): void;
+    loadDataLite(rowData?: IUnitRowData, region?: string): void;
 }
 
 export class FormulaCurrentConfigService extends Disposable implements IFormulaCurrentConfigService {
-    private _unitData: IUnitData = {};
+    private _dirtyReferenceUnits: string[] = [];
+    private _dirtyCalculationRegion = false;
+    private _dirtyIterationUnits: string[] = [];
+    private _unitData: IUnitData = Object.create(null);
 
-    private _unitStylesData: IUnitStylesData = {};
+    private _unitStylesData: IUnitStylesData = Object.create(null);
 
-    private _arrayFormulaCellData: IRuntimeUnitDataType = {};
+    private _arrayFormulaCellData: IRuntimeUnitDataType = Object.create(null);
 
-    private _arrayFormulaRange: IArrayFormulaRangeType = {};
+    private _arrayFormulaRange: IArrayFormulaRangeType = Object.create(null);
 
-    private _formulaData: IFormulaData = {};
+    private _formulaData: IFormulaData = Object.create(null);
+    private _formulaDataSnapshot: IFormulaDataSnapshot | undefined;
 
-    private _sheetNameMap: IUnitSheetNameMap = {};
+    private _sheetNameMap: IUnitSheetNameMap = Object.create(null);
+
+    private _unitNameMap: IFormulaUnitNameMap = Object.create(null);
+
+    private _externalReferences: IFormulaExternalReferences = Object.create(null);
+
+    private _calculationRowData: IUnitRowData = Object.create(null);
+
+    private readonly _filteredOutRows = new Map<string, Map<string, Set<number>>>();
+
+    private _calculationGeneration = 0;
+    private _calculationTimestamp: number | undefined;
 
     private _forceCalculate: boolean = false;
 
-    private _clearDependencyTreeCache: IDirtyUnitSheetNameMap = {};
+    private _clearDependencyTreeCache: IDirtyUnitSheetNameMap = Object.create(null);
 
     private _dirtyRanges: IUnitRange[] = [];
 
-    private _dirtyNameMap: IDirtyUnitSheetNameMap = {};
+    private _dirtyNameMap: IDirtyUnitSheetNameMap = Object.create(null);
 
-    private _dirtyDefinedNameMap: IDirtyUnitSheetDefinedNameMap = {};
+    private _dirtyDefinedNameMap: IDirtyUnitDefinedNameMap = Object.create(null);
 
-    private _dirtyUnitFeatureMap: IDirtyUnitFeatureMap = {};
+    private _dirtySuperTableMap: IDirtyUnitSuperTableMap = Object.create(null);
 
-    private _dirtyUnitOtherFormulaMap: IDirtyUnitOtherFormulaMap = {};
+    private _dirtyUnitFeatureMap: IDirtyUnitFeatureMap = Object.create(null);
+
+    private _dirtyUnitOtherFormulaMap: IDirtyUnitOtherFormulaMap = Object.create(null);
 
     private _excludedCell: Nullable<IUnitExcludedCell>;
 
-    private _sheetIdToNameMap: IUnitSheetIdToNameMap = {};
+    private _sheetIdToNameMap: IUnitSheetIdToNameMap = Object.create(null);
 
     private _executeUnitId: Nullable<string> = '';
     private _executeSubUnitId: Nullable<string> = '';
+    private _calculationRegion: string | undefined;
 
     constructor(
         @IUniverInstanceService private readonly _univerInstanceService: IUniverInstanceService,
         @Inject(LocaleService) private readonly _localeService: LocaleService,
         @Inject(FormulaDataModel) private readonly _formulaDataModel: FormulaDataModel,
-        @Inject(ISheetRowFilteredService) private readonly _sheetRowFilteredService: ISheetRowFilteredService
+        @Inject(ISheetRowFilteredService) private readonly _sheetRowFilteredService: ISheetRowFilteredService,
+        @Optional(RegionService) private readonly _regionService?: RegionService
     ) {
         super();
     }
 
     override dispose(): void {
         super.dispose();
-        this._unitData = {};
-        this._unitStylesData = {};
-        this._arrayFormulaCellData = {};
-        this._arrayFormulaRange = {};
-        this._formulaData = {};
-        this._sheetNameMap = {};
-        this._clearDependencyTreeCache = {};
+        this._unitData = Object.create(null);
+        this._unitStylesData = Object.create(null);
+        this._arrayFormulaCellData = Object.create(null);
+        this._arrayFormulaRange = Object.create(null);
+        this._formulaData = Object.create(null);
+        this._formulaDataSnapshot = undefined;
+        DEFERRED_FORMULA_DATA_SNAPSHOTS.delete(this);
+        this._sheetNameMap = Object.create(null);
+        this._unitNameMap = Object.create(null);
+        this._externalReferences = Object.create(null);
+        this._calculationRowData = Object.create(null);
+        this._filteredOutRows.clear();
+        this._clearDependencyTreeCache = Object.create(null);
         this._dirtyRanges = [];
-        this._dirtyNameMap = {};
-        this._dirtyDefinedNameMap = {};
-        this._dirtyUnitFeatureMap = {};
-        this._dirtyUnitOtherFormulaMap = {};
-        this._excludedCell = {};
-        this._sheetIdToNameMap = {};
+        this._dirtyNameMap = Object.create(null);
+        this._dirtyDefinedNameMap = Object.create(null);
+        this._dirtySuperTableMap = Object.create(null);
+        this._dirtyUnitFeatureMap = Object.create(null);
+        this._dirtyUnitOtherFormulaMap = Object.create(null);
+        this._excludedCell = Object.create(null);
+        this._sheetIdToNameMap = Object.create(null);
     }
 
     getExecuteUnitId() {
@@ -207,7 +278,13 @@ export class FormulaCurrentConfigService extends Disposable implements IFormulaC
         return this._unitStylesData;
     }
 
-    getFormulaData() {
+    getFormulaData(): IFormulaData {
+        if (this._formulaDataSnapshot) {
+            const data = this._formulaDataSnapshot.materialize();
+            this._formulaData = data;
+            this._formulaDataSnapshot = undefined;
+            DEFERRED_FORMULA_DATA_SNAPSHOTS.delete(this);
+        }
         return this._formulaData;
     }
 
@@ -221,6 +298,22 @@ export class FormulaCurrentConfigService extends Disposable implements IFormulaC
 
     getSheetNameMap() {
         return this._sheetNameMap;
+    }
+
+    getUnitNameMap() {
+        return this._unitNameMap;
+    }
+
+    getExternalReferences() {
+        return this._externalReferences;
+    }
+
+    getCalculationGeneration() {
+        return this._calculationGeneration;
+    }
+
+    getCalculationTimestamp(): number {
+        return this._calculationTimestamp ??= Date.now();
     }
 
     isForceCalculate() {
@@ -237,6 +330,10 @@ export class FormulaCurrentConfigService extends Disposable implements IFormulaC
 
     getDirtyDefinedNameMap() {
         return this._dirtyDefinedNameMap;
+    }
+
+    getDirtySuperTableMap() {
+        return this._dirtySuperTableMap;
     }
 
     getDirtyUnitFeatureMap() {
@@ -256,7 +353,7 @@ export class FormulaCurrentConfigService extends Disposable implements IFormulaC
     }
 
     setSheetNameMap(sheetIdToNameMap: IUnitSheetIdToNameMap) {
-        this._sheetIdToNameMap = sheetIdToNameMap;
+        this._sheetIdToNameMap = copyUnitData(sheetIdToNameMap);
     }
 
     getClearDependencyTreeCache() {
@@ -267,17 +364,45 @@ export class FormulaCurrentConfigService extends Disposable implements IFormulaC
         return this._localeService.getCurrentLocale();
     }
 
-    getSheetsInfo() {
-        const workbook = this._univerInstanceService.getCurrentUnitForType<Workbook>(UniverInstanceType.UNIVER_SHEET)!;
+    private _calculationRegionReadCount = 0;
+
+    get calculationRegionReadCount(): number {
+        return this._calculationRegionReadCount;
+    }
+
+    getCalculationRegion(): string {
+        this._calculationRegionReadCount++;
+        return this._calculationRegion ?? this._regionService?.getCurrentRegion() ?? this.getLocale();
+    }
+
+    getDateSystem(unitId = this._executeUnitId ?? undefined): DateSystem {
+        if (!unitId) return DateSystem.Date1900;
+        return this._univerInstanceService.getUnit<Workbook>(unitId, UniverInstanceType.UNIVER_SHEET)?.getDateSystem() ?? DateSystem.Date1900;
+    }
+
+    getSheetsInfo(unitId?: string) {
+        const workbook = unitId
+            ? this._univerInstanceService.getUnit<Workbook>(unitId, UniverInstanceType.UNIVER_SHEET)
+            : this._univerInstanceService.getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET);
+        if (!workbook) {
+            return {
+                sheetOrder: [],
+                sheetNameMap: {},
+            };
+        }
         const { id, sheetOrder } = workbook.getSnapshot();
 
         return {
             sheetOrder,
-            sheetNameMap: this._sheetIdToNameMap[id] as { [sheetId: string]: string },
+            sheetNameMap: this._sheetIdToNameMap[id] ?? {},
         };
     }
 
     getSheetRowColumnCount(unitId: string, sheetId: string) {
+        if (this._univerInstanceService.getUnitType(unitId) !== UniverInstanceType.UNIVER_SHEET) {
+            return { rowCount: 0, columnCount: 0 };
+        }
+
         const workbook = this._univerInstanceService.getUnit<Workbook>(unitId);
         const worksheet = workbook?.getSheetBySheetId(sheetId);
         const snapshot = worksheet?.getSnapshot();
@@ -291,11 +416,17 @@ export class FormulaCurrentConfigService extends Disposable implements IFormulaC
         return { rowCount, columnCount };
     }
 
-    getFilteredOutRows(unitId: string, sheetId: string, startRow: number, endRow: number) {
+    getFilteredOutRows(unitId: string, sheetId: string, startRow: number, endRow: number, forSubtotal?: boolean) {
         const filteredOutRows: number[] = [];
+        const override = this._filteredOutRows.get(unitId)?.get(sheetId);
 
         for (let r = startRow; r <= endRow; r++) {
-            if (this._sheetRowFilteredService.getRowFiltered(unitId, sheetId, r)) {
+            const row = this._calculationRowData[unitId]?.[sheetId]?.[r];
+            const filtered = override?.has(r) ?? (
+                row?.filtered || (forSubtotal && row?.subtotalFiltered)
+                || this._sheetRowFilteredService.getRowFiltered(unitId, sheetId, r, forSubtotal)
+            );
+            if (filtered) {
                 filteredOutRows.push(r);
             }
         }
@@ -304,18 +435,42 @@ export class FormulaCurrentConfigService extends Disposable implements IFormulaC
     }
 
     load(config: IFormulaDatasetConfig) {
-        if (config.allUnitData && config.unitSheetNameMap && config.unitStylesData) {
-            this._unitData = config.allUnitData;
-            this._unitStylesData = config.unitStylesData;
-            this._sheetNameMap = config.unitSheetNameMap;
-        } else {
-            const { allUnitData, unitSheetNameMap, unitStylesData } = this._loadSheetData();
+        this._loadFormulaDataset(config);
+    }
 
-            this._unitData = allUnitData;
+    /** Internal engine capability to defer formula DTO materialization. */
+    loadWithFormulaDataSnapshot(config: Omit<IFormulaDatasetConfig, 'formulaData'>, snapshot: IFormulaDataSnapshot): void {
+        this._loadFormulaDataset(config, snapshot);
+    }
+
+    private _loadFormulaDataset(config: IFormulaDatasetConfig | Omit<IFormulaDatasetConfig, 'formulaData'>, snapshot?: IFormulaDataSnapshot): void {
+        this._calculationGeneration++;
+        this._calculationTimestamp = undefined;
+        this._calculationRegion = config.region ?? this._regionService?.getCurrentRegion() ?? this.getLocale();
+        this._calculationRowData = Object.create(null);
+        this._filteredOutRows.clear();
+        for (const [unitId, sheets] of Object.entries(config.filteredOutRows ?? {})) {
+            const sheetRows = new Map<string, Set<number>>();
+            for (const [sheetId, rows] of Object.entries(sheets)) {
+                sheetRows.set(sheetId, new Set(rows));
+            }
+            this._filteredOutRows.set(unitId, sheetRows);
+        }
+        if (config.allUnitData && config.unitSheetNameMap && config.unitStylesData) {
+            this._unitData = copyUnitData(config.allUnitData);
+            this._unitStylesData = config.unitStylesData;
+            this._sheetNameMap = copyUnitData(config.unitSheetNameMap);
+            this._unitNameMap = config.unitNameMap || {};
+        } else {
+            const { allUnitData, unitNameMap, unitSheetNameMap, unitStylesData } = this._loadSheetData();
+
+            this._unitData = copyUnitData(allUnitData);
 
             this._unitStylesData = unitStylesData;
 
-            this._sheetNameMap = unitSheetNameMap;
+            this._sheetNameMap = copyUnitData(unitSheetNameMap);
+
+            this._unitNameMap = unitNameMap;
         }
 
         // apply row data, including rows hidden by filters
@@ -323,7 +478,13 @@ export class FormulaCurrentConfigService extends Disposable implements IFormulaC
             this._applyUnitRowData(config.rowData);
         }
 
-        this._formulaData = config.formulaData;
+        this._formulaData = snapshot ? Object.create(null) : (config as IFormulaDatasetConfig).formulaData;
+        this._formulaDataSnapshot = snapshot;
+        if (snapshot) DEFERRED_FORMULA_DATA_SNAPSHOTS.add(this);
+        else DEFERRED_FORMULA_DATA_SNAPSHOTS.delete(this);
+        this._dirtyCalculationRegion = Boolean(config.dirtyCalculationRegion);
+        this._dirtyIterationUnits = config.dirtyIterationUnits ?? [];
+        this._dirtyReferenceUnits = config.dirtyReferenceUnits ?? [];
 
         this._arrayFormulaCellData = convertUnitDataToRuntime(config.arrayFormulaCellData);
 
@@ -339,25 +500,35 @@ export class FormulaCurrentConfigService extends Disposable implements IFormulaC
 
         this._dirtyDefinedNameMap = config.dirtyDefinedNameMap;
 
+        this._dirtySuperTableMap = config.dirtySuperTableMap || {};
+
         this._dirtyUnitFeatureMap = config.dirtyUnitFeatureMap;
 
         this._dirtyUnitOtherFormulaMap = config.dirtyUnitOtherFormulaMap;
+
+        this._externalReferences = config.externalReferences ?? {};
 
         this._excludedCell = config.excludedCell;
 
         this._mergeNameMap(this._sheetNameMap, this._dirtyNameMap);
     }
 
-    loadDataLite(rowData?: IUnitRowData) {
-        const { allUnitData, unitSheetNameMap, unitStylesData } = this._loadSheetData();
+    loadDataLite(rowData?: IUnitRowData, region?: string) {
+        this._calculationRegion = region ?? this._regionService?.getCurrentRegion() ?? this.getLocale();
+        this._filteredOutRows.clear();
+        const { allUnitData, unitNameMap, unitSheetNameMap, unitStylesData } = this._loadSheetData();
 
-        this._unitData = allUnitData;
+        this._unitData = copyUnitData(allUnitData);
 
         this._unitStylesData = unitStylesData;
 
-        this._sheetNameMap = unitSheetNameMap;
+        this._sheetNameMap = copyUnitData(unitSheetNameMap);
+
+        this._unitNameMap = unitNameMap;
 
         this._formulaData = this._formulaDataModel.getFormulaData();
+        this._formulaDataSnapshot = undefined;
+        DEFERRED_FORMULA_DATA_SNAPSHOTS.delete(this);
         this._arrayFormulaCellData = convertUnitDataToRuntime(this._formulaDataModel.getArrayFormulaCellData());
         this._arrayFormulaRange = this._formulaDataModel.getArrayFormulaRange();
 
@@ -365,19 +536,28 @@ export class FormulaCurrentConfigService extends Disposable implements IFormulaC
         rowData && this._applyUnitRowData(rowData);
     }
 
-    getDirtyData(): IFormulaDirtyData {
+    // Feature callbacks expose no formula metadata; keep their conservative invalidation local.
+    getDirtyData(forFeatureCalculation = false): IFormulaDirtyData {
         return {
-            forceCalculation: this._forceCalculate,
+            ...(this._dirtyCalculationRegion && { dirtyCalculationRegion: true }),
+            dirtyIterationUnits: this._dirtyIterationUnits,
+            dirtyReferenceUnits: this._dirtyReferenceUnits,
+            forceCalculation: this._forceCalculate || (forFeatureCalculation && this._dirtyReferenceUnits.length > 0),
             dirtyRanges: this._dirtyRanges,
             dirtyNameMap: this._dirtyNameMap,
             dirtyDefinedNameMap: this._dirtyDefinedNameMap,
+            dirtySuperTableMap: this._dirtySuperTableMap,
             dirtyUnitFeatureMap: this._dirtyUnitFeatureMap,
             dirtyUnitOtherFormulaMap: this._dirtyUnitOtherFormulaMap,
             clearDependencyTreeCache: this._clearDependencyTreeCache,
+            externalReferences: this._externalReferences,
         };
     }
 
     loadDirtyRangesAndExcludedCell(dirtyRanges: IUnitRange[], excludedCell?: IUnitExcludedCell) {
+        this._dirtyCalculationRegion = false;
+        this._dirtyIterationUnits = [];
+        this._dirtyReferenceUnits = [];
         this._dirtyRanges = dirtyRanges;
 
         this._excludedCell = excludedCell;
@@ -385,116 +565,45 @@ export class FormulaCurrentConfigService extends Disposable implements IFormulaC
         /**
          * Mark dirty for expansion of array formulas, need to clear the worksheet's dirty flag.
          */
-        this._dirtyNameMap = {};
+        this._dirtyNameMap = Object.create(null);
     }
 
     registerUnitData(unitData: IUnitData) {
-        this._unitData = unitData;
+        this._unitData = copyUnitData(unitData);
     }
 
     registerFormulaData(formulaData: IFormulaData) {
         this._formulaData = formulaData;
+        this._formulaDataSnapshot = undefined;
+        DEFERRED_FORMULA_DATA_SNAPSHOTS.delete(this);
     }
 
     registerSheetNameMap(sheetNameMap: IUnitSheetNameMap) {
-        this._sheetNameMap = sheetNameMap;
+        this._sheetNameMap = copyUnitData(sheetNameMap);
     }
 
-    // private _loadOtherFormulaData() {
-    //     const unitAllDoc = this._univerInstanceService.getAllUniverDocsInstance();
-
-    //     const unitAllSlide = this._univerInstanceService.getAllUniverSlidesInstance();
-
-    //     const otherFormulaData: IOtherFormulaData = {};
-
-    //     for (const documentDataModel of unitAllDoc) {
-    //         const unitId = documentDataModel.getUnitId();
-
-    //         if (otherFormulaData[unitId] == null) {
-    //             otherFormulaData[unitId] = {};
-    //         }
-
-    //         if (otherFormulaData[unitId][DEFAULT_DOCUMENT_SUB_COMPONENT_ID] == null) {
-    //             otherFormulaData[unitId][DEFAULT_DOCUMENT_SUB_COMPONENT_ID] = {};
-    //         }
-
-    //         const subComponent = otherFormulaData[unitId][DEFAULT_DOCUMENT_SUB_COMPONENT_ID];
-
-    //         const customRanges = documentDataModel.getBody()?.customRanges;
-
-    //         if (customRanges == null) {
-    //             continue;
-    //         }
-
-    //         for (const customRange of customRanges) {
-    //             subComponent[customRange.rangeId] = {
-    //                 f: customRange.endIndex.toString(),
-    //             };
-    //         }
-    //     }
-
-    //     for (const slide of unitAllSlide) {
-    //         const unitId = slide.getUnitId();
-
-    //         if (otherFormulaData[unitId] == null) {
-    //             otherFormulaData[unitId] = {};
-    //         }
-
-    //         if (otherFormulaData[unitId][DEFAULT_DOCUMENT_SUB_COMPONENT_ID] == null) {
-    //             otherFormulaData[unitId][DEFAULT_DOCUMENT_SUB_COMPONENT_ID] = {};
-    //         }
-
-    //         const pages = slide.getPages();
-
-    //         if (pages == null) {
-    //             continue;
-    //         }
-
-    //         const pageIds = Object.keys(pages);
-
-    //         for (const pageId of pageIds) {
-    //             const page = pages[pageId];
-
-    //             const subComponent = otherFormulaData[unitId][pageId];
-
-    //             const pageElements = page.pageElements;
-
-    //             if (pageElements == null) {
-    //                 continue;
-    //             }
-
-    //             const pageElementIds = Object.keys(pageElements);
-
-    //             for (const pageElementId of pageElementIds) {
-    //                 const pageElement = pageElements[pageElementId];
-    //                 subComponent[pageElementId] = {
-    //                     f: pageElement.title,
-    //                 };
-    //             }
-    //         }
-    //     }
-
-    //     return otherFormulaData;
-    // }
+    registerUnitNameMap(unitNameMap: IFormulaUnitNameMap) {
+        this._unitNameMap = unitNameMap;
+    }
 
     private _mergeNameMap(unitSheetNameMap: IUnitSheetNameMap, dirtyNameMap: IDirtyUnitSheetNameMap) {
         Object.keys(dirtyNameMap).forEach((unitId) => {
             if (dirtyNameMap[unitId]) {
                 Object.keys(dirtyNameMap[unitId]!).forEach((sheetId) => {
                     if (unitSheetNameMap[unitId] == null) {
-                        unitSheetNameMap[unitId] = {};
+                        unitSheetNameMap[unitId] = Object.create(null);
                     }
                     unitSheetNameMap[unitId]![dirtyNameMap[unitId]![sheetId]] = sheetId;
                 });
             }
         });
 
-        this._sheetIdToNameMap = {};
+        this._sheetIdToNameMap = Object.create(null);
 
         Object.keys(unitSheetNameMap).forEach((unitId) => {
             Object.keys(unitSheetNameMap[unitId]!).forEach((sheetName) => {
                 if (this._sheetIdToNameMap[unitId] == null) {
-                    this._sheetIdToNameMap[unitId] = {};
+                    this._sheetIdToNameMap[unitId] = Object.create(null);
                 }
                 this._sheetIdToNameMap[unitId]![unitSheetNameMap[unitId]![sheetName]] = sheetName;
             });
@@ -502,11 +611,13 @@ export class FormulaCurrentConfigService extends Disposable implements IFormulaC
     }
 
     private _loadSheetData() {
-        const workbook = this._univerInstanceService.getCurrentUnitForType<Workbook>(UniverInstanceType.UNIVER_SHEET)!;
+        const workbook = this._univerInstanceService.getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET)!;
         const worksheet = workbook?.getActiveSheet();
+        const base = workbook ? null : this._univerInstanceService.getCurrentUnitOfType<BaseDataModel>(UniverInstanceType.UNIVER_BASE);
+        const table = base ? getFirstBaseTable(base.getSnapshot().tables, base.getSnapshot().tableOrder) : null;
 
-        this._executeUnitId = workbook?.getUnitId();
-        this._executeSubUnitId = worksheet?.getSheetId();
+        this._executeUnitId = workbook?.getUnitId() ?? base?.getUnitId();
+        this._executeSubUnitId = worksheet?.getSheetId() ?? table?.id;
 
         return this._formulaDataModel.getCalculateData();
     }
@@ -516,18 +627,19 @@ export class FormulaCurrentConfigService extends Disposable implements IFormulaC
      * @param rowData
      */
     private _applyUnitRowData(rowData: IUnitRowData) {
-        for (const unitId in rowData) {
+        this._calculationRowData = rowData;
+        for (const unitId of Object.keys(rowData)) {
             if (rowData[unitId] == null) {
                 continue;
             }
 
-            for (const sheetId in rowData[unitId]) {
+            for (const sheetId of Object.keys(rowData[unitId])) {
                 if (rowData[unitId][sheetId] == null) {
                     continue;
                 }
 
                 if (this._unitData[unitId] == null) {
-                    this._unitData[unitId] = {};
+                    this._unitData[unitId] = Object.create(null);
                 }
 
                 if (this._unitData[unitId][sheetId] == null) {
@@ -544,6 +656,17 @@ export class FormulaCurrentConfigService extends Disposable implements IFormulaC
             }
         }
     }
+}
+
+function getFirstBaseTable(tables: Record<string, ITableSnapshot>, tableOrder: string[]): ITableSnapshot | null {
+    for (const tableId of tableOrder) {
+        const table = tables[tableId];
+        if (table) {
+            return table;
+        }
+    }
+
+    return Object.values(tables)[0] ?? null;
 }
 
 export const IFormulaCurrentConfigService = createIdentifier<IFormulaCurrentConfigService>(

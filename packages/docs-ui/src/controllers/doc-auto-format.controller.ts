@@ -15,17 +15,30 @@
  */
 
 import type { Nullable } from '@univerjs/core';
-import type { ITabCommandParams } from '../commands/commands/auto-format.command';
-import { Disposable, Inject, QuickListTypeMap } from '@univerjs/core';
+import { Disposable, Inject, QuickListTypeMap, resolveDocumentParagraphBullet } from '@univerjs/core';
 import { DocSkeletonManagerService } from '@univerjs/docs';
 import { IRenderManagerService } from '@univerjs/engine-render';
+import type { ITabCommandParams } from '../commands/commands/auto-format.command';
 import { AfterSpaceCommand, EnterCommand, TabCommand } from '../commands/commands/auto-format.command';
 import { BreakLineCommand } from '../commands/commands/break-line.command';
-import { ChangeListNestingLevelCommand, ChangeListNestingLevelType, ListOperationCommand, QuickListCommand } from '../commands/commands/list.command';
+import {
+    ChangeListNestingLevelCommand,
+    ChangeListNestingLevelType,
+    ListOperationCommand,
+    QuickListCommand,
+} from '../commands/commands/list.command';
 import { QUICK_HEADING_MAP, QuickHeadingCommand } from '../commands/commands/set-heading.command';
 import { DocTableTabCommand } from '../commands/commands/table/doc-table-tab.command';
 import { DocAutoFormatService } from '../services/doc-auto-format.service';
 import { isInSameTableCellData } from '../services/selection/convert-rect-range';
+
+function hasQuickListType(text: string): text is keyof typeof QuickListTypeMap {
+    return Object.prototype.hasOwnProperty.call(QuickListTypeMap, text);
+}
+
+function hasQuickHeading(text: string): text is keyof typeof QUICK_HEADING_MAP {
+    return Object.prototype.hasOwnProperty.call(QUICK_HEADING_MAP, text);
+}
 
 export class DocAutoFormatController extends Disposable {
     constructor(
@@ -46,18 +59,20 @@ export class DocAutoFormatController extends Disposable {
                 id: TabCommand.id,
                 match: (context) => {
                     const { selection, paragraphs, unit } = context;
+                    const snapshot = unit.getSnapshot();
+                    const bullets = paragraphs.map((paragraph) => resolveDocumentParagraphBullet(snapshot, paragraph));
 
                     // 1. match 1 bullet paragraph, range.start == paragraph.start
-                    if (paragraphs.length === 1 && selection.startOffset === paragraphs[0].paragraphStart && paragraphs[0].bullet) {
+                    if (paragraphs.length === 1 && selection.startOffset === paragraphs[0].paragraphStart && bullets[0]) {
                         // 2. cross paragraphs, some paragraph is bullet
                         const allParagraphs = unit.getBody()?.paragraphs;
                         // 3. disable first bullet indent
-                        const bulletParagraphs = allParagraphs?.filter((p) => p.bullet?.listId === paragraphs[0].bullet!.listId);
+                        const bulletParagraphs = allParagraphs?.filter((p) => resolveDocumentParagraphBullet(snapshot, p)?.listId === bullets[0]!.listId);
                         if (bulletParagraphs?.findIndex((p) => p.startIndex === paragraphs[0].startIndex) === 0) {
                             return false;
                         }
                         return true;
-                    } else if (paragraphs.length > 1 && paragraphs.some((p) => p.bullet)) {
+                    } else if (paragraphs.length > 1 && bullets.some(Boolean)) {
                         return true;
                     }
                     return false;
@@ -84,7 +99,7 @@ export class DocAutoFormatController extends Disposable {
 
                     const { startNodePosition, endNodePosition } = selection;
 
-                    const renderObject = this._renderManagerService.getRenderById(unit.getUnitId());
+                    const renderObject = this._renderManagerService.getRenderUnitById(unit.getUnitId());
                     const skeleton = renderObject?.with(DocSkeletonManagerService).getSkeleton();
 
                     if (skeleton == null) {
@@ -132,7 +147,7 @@ export class DocAutoFormatController extends Disposable {
                         return false;
                     }
                     const text = unit.getBody()?.dataStream.slice(paragraphs[0].paragraphStart, selection.startOffset - 1);
-                    if (text && (Object.keys(QuickListTypeMap).includes(text) || Object.keys(QUICK_HEADING_MAP).includes(text))) {
+                    if (text && (hasQuickListType(text) || hasQuickHeading(text))) {
                         return true;
                     }
                     return false;
@@ -140,8 +155,8 @@ export class DocAutoFormatController extends Disposable {
                 getMutations(context) {
                     const { paragraphs, unit, selection } = context;
                     const text = unit.getBody()?.dataStream.slice(paragraphs[0].paragraphStart, selection.startOffset - 1);
-                    if (text && Object.keys(QuickListTypeMap).includes(text)) {
-                        const type = QuickListTypeMap[text as keyof typeof QuickListTypeMap];
+                    if (text && hasQuickListType(text)) {
+                        const type = QuickListTypeMap[text];
                         return [{
                             id: QuickListCommand.id,
                             params: {
@@ -151,8 +166,8 @@ export class DocAutoFormatController extends Disposable {
                         }];
                     }
 
-                    if (text && Object.keys(QUICK_HEADING_MAP).includes(text)) {
-                        const type = QUICK_HEADING_MAP[text as keyof typeof QUICK_HEADING_MAP];
+                    if (text && hasQuickHeading(text)) {
+                        const type = QUICK_HEADING_MAP[text];
                         return [{
                             id: QuickHeadingCommand.id,
                             params: {
@@ -171,15 +186,15 @@ export class DocAutoFormatController extends Disposable {
             this._docAutoFormatService.registerAutoFormat({
                 id: EnterCommand.id,
                 match: (context) => {
-                    const { paragraphs } = context;
+                    const { paragraphs, unit } = context;
                     // selection at empty bullet paragraph
-                    if (paragraphs.length === 1 && paragraphs[0].bullet && paragraphs[0].paragraphStart === paragraphs[0].paragraphEnd) {
+                    if (paragraphs.length === 1 && resolveDocumentParagraphBullet(unit.getSnapshot(), paragraphs[0]) && paragraphs[0].paragraphStart === paragraphs[0].paragraphEnd) {
                         return true;
                     }
                     return false;
                 },
                 getMutations: (context) => {
-                    const bullet = context.paragraphs[0].bullet;
+                    const bullet = resolveDocumentParagraphBullet(context.unit.getSnapshot(), context.paragraphs[0]);
                     if (!bullet) {
                         return [];
                     }
@@ -196,7 +211,7 @@ export class DocAutoFormatController extends Disposable {
                     return [{
                         id: ListOperationCommand.id,
                         params: {
-                            listType: context.paragraphs[0].bullet!.listType,
+                            listType: bullet.listType,
                         },
                     }];
                 },

@@ -14,18 +14,133 @@
  * limitations under the License.
  */
 
-import { describe, expect, it } from 'vitest';
+import type { Injector, IWorkbookData } from '@univerjs/core';
+import { CellValueType, LocaleType } from '@univerjs/core';
+import { beforeEach, describe, expect, it, onTestFinished } from 'vitest';
+import type { LexerNode } from '../../../../engine/analysis/lexer-node';
+import type { BaseAstNode } from '../../../../engine/ast-node/base-ast-node';
+import type { Sumproduct } from '../index';
+import { getRegisteredFunction } from '../../../__tests__/registered-function-case';
 import { ErrorType } from '../../../../basics/error-type';
+import { Lexer } from '../../../../engine/analysis/lexer';
+import { AstTreeBuilder } from '../../../../engine/analysis/parser';
+import { Interpreter } from '../../../../engine/interpreter/interpreter';
+import { generateExecuteAstNodeData } from '../../../../engine/utils/ast-node-tool';
 import { ArrayValueObject, transformToValueObject } from '../../../../engine/value-object/array-value-object';
-import { BooleanValueObject, NullValueObject, NumberValueObject, StringValueObject } from '../../../../engine/value-object/primitive-object';
+import {
+    BooleanValueObject,
+    NullValueObject,
+    NumberValueObject,
+    StringValueObject,
+} from '../../../../engine/value-object/primitive-object';
+import { createIndexedFormulaTestBed } from '../../../../services/__tests__/create-indexed-formula-test-bed';
+import { IFormulaCurrentConfigService } from '../../../../services/current-data.service';
+import { IFormulaRuntimeService } from '../../../../services/runtime.service';
 import { getObjectValue } from '../../../util';
 import { FUNCTION_NAMES_MATH } from '../../function-names';
-import { Sumproduct } from '../index';
+
+const getTestWorkbookData = (): IWorkbookData => ({
+    id: 'test',
+    appVersion: '3.0.0-alpha',
+    sheets: {
+        sheet1: {
+            id: 'sheet1',
+            cellData: {
+                0: {
+                    0: { v: 10, t: CellValueType.NUMBER },
+                    1: { v: 100, t: CellValueType.NUMBER },
+                    2: { v: 0.1, t: CellValueType.NUMBER },
+                },
+                1: {
+                    0: { v: 20, t: CellValueType.NUMBER },
+                    1: { v: 200, t: CellValueType.NUMBER },
+                    2: { v: 0.2, t: CellValueType.NUMBER },
+                },
+                2: {
+                    0: { v: 30, t: CellValueType.NUMBER },
+                    1: { v: 300, t: CellValueType.NUMBER },
+                    2: { v: 0.3, t: CellValueType.NUMBER },
+                },
+            },
+        },
+    },
+    locale: LocaleType.ZH_CN,
+    name: '',
+    sheetOrder: [],
+    styles: {},
+});
 
 describe('Test sumproduct function', () => {
-    const testFunction = new Sumproduct(FUNCTION_NAMES_MATH.SUMPRODUCT);
+    let testFunction: Sumproduct;
+
+    beforeEach(() => {
+        testFunction = getRegisteredFunction(FUNCTION_NAMES_MATH.SUMPRODUCT);
+    });
+    let get: Injector['get'];
+    let lexer: Lexer;
+    let astTreeBuilder: AstTreeBuilder;
+    let interpreter: Interpreter;
+    let calculate: (formula: string) => (string | number | boolean | null)[][] | string | number | boolean;
+
+    beforeEach(() => {
+        const testBed = createIndexedFormulaTestBed(getTestWorkbookData());
+        onTestFinished(() => testBed.univer.dispose());
+
+        get = testBed.get;
+
+        lexer = get(Lexer);
+        astTreeBuilder = get(AstTreeBuilder);
+        interpreter = get(Interpreter);
+
+        const formulaCurrentConfigService = get(IFormulaCurrentConfigService);
+        const formulaRuntimeService = get(IFormulaRuntimeService);
+
+        formulaCurrentConfigService.load({
+            formulaData: {},
+            arrayFormulaCellData: {},
+            arrayFormulaRange: {},
+            forceCalculate: false,
+            dirtyRanges: [],
+            dirtyNameMap: {},
+            dirtyDefinedNameMap: {},
+            dirtyUnitFeatureMap: {},
+            dirtyUnitOtherFormulaMap: {},
+            excludedCell: {},
+            allUnitData: {
+                [testBed.unitId]: testBed.sheetData,
+            },
+        });
+
+        const sheetItem = testBed.sheetData[testBed.sheetId];
+
+        formulaRuntimeService.setCurrent(
+            0,
+            0,
+            sheetItem.rowCount,
+            sheetItem.columnCount,
+            testBed.sheetId,
+            testBed.unitId
+        );
+
+        calculate = (formula: string) => {
+            const lexerNode = lexer.treeBuilder(formula);
+            const astNode = astTreeBuilder.parse(lexerNode as LexerNode);
+            const result = interpreter.execute(generateExecuteAstNodeData(astNode as BaseAstNode));
+
+            return getObjectValue(result);
+        };
+    });
 
     describe('Sumproduct', () => {
+        it.each([
+            '=SUMPRODUCT({1;2},{1;2;3})',
+            '=SUMPRODUCT({1;2;3},{1;2})',
+            '=SUMPRODUCT({1,2},{1,2,3})',
+            '=SUMPRODUCT({1,2,3},{1,2})',
+        ])('rejects different dimensions: %s', (formula) => {
+            expect(calculate(formula)).toBe(ErrorType.VALUE);
+        });
+
         it('Array1 is array, not includes error', () => {
             const array1 = ArrayValueObject.create({
                 calculateValueList: [
@@ -186,6 +301,13 @@ describe('Test sumproduct function', () => {
             });
             const result = testFunction.calculate(array1, array2);
             expect(getObjectValue(result, true)).toBe(1209.32171126296);
+        });
+
+        it('uses the formula row for legacy implicit intersection of derived arrays passed to SUM', () => {
+            get(IFormulaRuntimeService).setCurrent(1, 0, 3, 3, 'sheet1', 'test');
+            const result = calculate('=SUMPRODUCT(C1:C3,A1:A3+B1:B3)/SUM(A1:A3+B1:B3)');
+
+            expect(result).toBeCloseTo((0.1 * 110 + 0.2 * 220 + 0.3 * 330) / 220, 12);
         });
     });
 });

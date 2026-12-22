@@ -44,6 +44,15 @@ describe('date-kit', () => {
         expect(dateKit('2024-01-01').week()).toBeGreaterThanOrEqual(1);
     });
 
+    it.each(['2026-03-08', '2026-11-01'])('counts calendar weeks across offset changes after %s', (start) => {
+        const sunday = dateKit(start);
+        const nextSunday = sunday.add(1, 'week');
+
+        expect(nextSunday.week()).toBe(sunday.week() + 1);
+        expect(sunday.week(nextSunday.week()).format('YYYY-MM-DD')).toBe(nextSunday.format('YYYY-MM-DD'));
+        expect(dateKit.utc(nextSunday.format('YYYY-MM-DD')).week()).toBe(nextSunday.week());
+    });
+
     it('should support localized and advanced format tokens', () => {
         const value = dateKit('2024-02-01 15:04:05');
         expect(value.format('L')).toBe('02/01/2024');
@@ -55,5 +64,22 @@ describe('date-kit', () => {
         expect(dateKit.utc('2024-01-01 00:00:00').format('Z')).toBe('+00:00');
         expect(dateKit.unix(1704067200).valueOf()).toBe(1704067200000);
         expect(dateKit.isDateKit(dateKit())).toBe(true);
+    });
+
+    it('should format dates with Intl locale options', () => {
+        const value = dateKit('2024-01-02 03:04:05');
+
+        expect(value.formatIntl('ar-SA-u-nu-arab', {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hour12: false,
+        })).toMatch(/[٠-٩]/);
+        expect(value.formatIntl('fa-IR-u-nu-arabext', {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hour12: false,
+        })).toMatch(/[۰-۹]/);
     });
 });

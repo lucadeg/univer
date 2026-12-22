@@ -17,9 +17,9 @@
 import type enUS from './en-US';
 
 const locale: typeof enUS = {
-    hyperLink: {
+    'sheets-hyper-link-ui': {
         form: {
-            editTitle: 'Edita l\'enllaç',
+            tooltip: 'Text d’ajuda',
             addTitle: 'Insereix enllaç',
             label: 'Etiqueta',
             type: 'Tipus',
@@ -38,6 +38,9 @@ const locale: typeof enUS = {
         menu: {
             add: 'Insereix enllaç',
         },
+        permission: {
+            editErr: 'L\'interval està protegit i no teniu permís d\'edició. Per editar, contacteu amb el creador.',
+        },
         message: {
             noSheet: 'El full de destinació ha estat eliminat',
             refError: 'Interval no vàlid',
@@ -45,6 +48,8 @@ const locale: typeof enUS = {
             coped: 'Enllaç copiat al porta-retalls',
         },
         popup: {
+            title: 'Enllaç',
+            open: 'Obre l\'enllaç',
             copy: 'Copia l\'enllaç',
             edit: 'Edita l\'enllaç',
             cancel: 'Cancel·la l\'enllaç',

@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import type { FC } from 'react';
+import type { LocaleKey } from '../../locale/types';
 import type { IBusinessComponentProps } from './interface';
 import { LocaleService } from '@univerjs/core';
 import { InputNumber, Select } from '@univerjs/design';
@@ -22,41 +22,34 @@ import { getCurrencyType, getDecimalFromPattern, setPatternDecimal } from '@univ
 import { useDependency } from '@univerjs/ui';
 import { useContext, useMemo, useState } from 'react';
 import { UserHabitCurrencyContext } from '../../controllers/user-habit.controller';
+import { usePanelPattern } from '../hooks/use-panel-pattern';
 
 export const isAccountingPanel = (pattern: string) => {
     const type = getCurrencyType(pattern);
     return !!type && pattern.startsWith('_(');
 };
 
-export const AccountingPanel: FC<IBusinessComponentProps> = (props) => {
-    const { defaultPattern, action, onChange } = props;
+export function AccountingPanel(props: IBusinessComponentProps) {
+    const { defaultPattern } = props;
 
     const [decimal, setDecimal] = useState(() => getDecimalFromPattern(defaultPattern || '', 2));
     const userHabitCurrency = useContext(UserHabitCurrencyContext);
-    const [suffix, setSuffix] = useState(() => getCurrencyType(defaultPattern) || userHabitCurrency[0]);
-    const options = useMemo(() => userHabitCurrency.map((key) => ({ label: key, value: key })), []);
+    const [selectedCurrency, setSelectedCurrency] = useState(() => getCurrencyType(defaultPattern));
+    const suffix = selectedCurrency ?? userHabitCurrency[0];
+    const options = useMemo(() => userHabitCurrency.map((key) => ({ label: key, value: key })), [userHabitCurrency]);
 
     const localeService = useDependency(LocaleService);
-    const t = localeService.t;
 
-    action.current = () => setPatternDecimal(`_("${suffix}"* #,##0${decimal > 0 ? '.0' : ''}_)`, decimal);
-
-    const handleSelect = (v: string) => {
-        setSuffix(v);
-        onChange(setPatternDecimal(`_("${v}"* #,##0${decimal > 0 ? '.0' : ''}_)`, decimal));
-    };
-
-    const handleDecimalChange = (v: number | null) => {
-        const decimal = v || 0;
-        setDecimal(decimal);
-        onChange(setPatternDecimal(`_("${suffix}"* #,##0${decimal > 0 ? '.0' : ''}_)`, decimal));
-    };
+    const pattern = setPatternDecimal(`_("${suffix}"* #,##0${decimal > 0 ? '.0' : ''}_)`, decimal);
+    usePanelPattern(pattern, props);
 
     return (
         <div>
             <div className="univer-mt-4 univer-flex univer-justify-between">
                 <div className="option">
-                    <div className="univer-text-sm univer-text-gray-400">{t('sheet.numfmt.decimalLength')}</div>
+                    <div className="univer-text-sm univer-text-gray-400">
+                        {localeService.t<LocaleKey>('sheets-numfmt-ui.decimalLength')}
+                    </div>
 
                     <div className="univer-mt-2 univer-w-32">
                         <InputNumber
@@ -65,24 +58,28 @@ export const AccountingPanel: FC<IBusinessComponentProps> = (props) => {
                             precision={0}
                             max={20}
                             min={0}
-                            onChange={handleDecimalChange}
+                            onChange={(value) => setDecimal(value || 0)}
                         />
                     </div>
                 </div>
                 <div className="option">
-                    <div className="univer-text-sm univer-text-gray-400">{t('sheet.numfmt.currencyType')}</div>
+                    <div className="univer-text-sm univer-text-gray-400">
+                        {localeService.t<LocaleKey>('sheets-numfmt-ui.currencyType')}
+                    </div>
 
                     <div className="univer-mt-2 univer-w-36">
                         <Select
                             options={options}
                             value={suffix}
-                            onChange={handleSelect}
+                            onChange={setSelectedCurrency}
                         />
                     </div>
                 </div>
             </div>
 
-            <div className="univer-mt-4 univer-text-sm univer-text-gray-400">{t('sheet.numfmt.accountingDes')}</div>
+            <div className="univer-mt-4 univer-text-sm univer-text-gray-400">
+                {localeService.t<LocaleKey>('sheets-numfmt-ui.accountingDes')}
+            </div>
         </div>
     );
 };

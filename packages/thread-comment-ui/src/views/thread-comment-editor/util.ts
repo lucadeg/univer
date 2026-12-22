@@ -14,9 +14,17 @@
  * limitations under the License.
  */
 
-import type { IDocumentBody } from '@univerjs/core';
+import type { ICustomRange, IDocumentBody } from '@univerjs/core';
 import type { IThreadCommentMention } from '@univerjs/thread-comment';
-import { CustomRangeType, getBodySlice } from '@univerjs/core';
+import { createParagraphId, createSectionId, CustomRangeType, getBodySlice } from '@univerjs/core';
+
+interface IThreadCommentEditorFocusService {
+    focus: (editorId: string) => void;
+}
+
+interface IFocusableThreadCommentEditor {
+    focus: () => void;
+}
 
 export type TextNode = {
     type: 'text';
@@ -24,6 +32,10 @@ export type TextNode = {
 } | {
     type: 'mention';
     content: IThreadCommentMention;
+} | {
+    type: 'hyperlink';
+    content: string;
+    range: ICustomRange;
 };
 
 const transformDocument2TextNodesInParagraph = (doc: IDocumentBody) => {
@@ -40,13 +52,14 @@ const transformDocument2TextNodesInParagraph = (doc: IDocumentBody) => {
                 content: dataStream.slice(lastIndex, range.startIndex),
             });
         }
-        textNodes.push({
-            type: 'mention',
-            content: {
-                label: dataStream.slice(range.startIndex, range.endIndex + 1),
-                id: range.rangeId,
-            },
-        });
+        const content = dataStream.slice(range.startIndex, range.endIndex + 1);
+        if (range.rangeType === CustomRangeType.MENTION) {
+            textNodes.push({ type: 'mention', content: { label: content, id: range.rangeId } });
+        } else if (range.rangeType === CustomRangeType.HYPERLINK) {
+            textNodes.push({ type: 'hyperlink', content, range });
+        } else {
+            textNodes.push({ type: 'text', content });
+        }
         lastIndex = range.endIndex + 1;
     });
 
@@ -63,6 +76,9 @@ export const transformDocument2TextNodes = (doc: IDocumentBody) => {
     }
     const { paragraphs = [] } = doc;
 
+    if (!paragraphs.length) {
+        return [transformDocument2TextNodesInParagraph(doc)];
+    }
     return paragraphs.map((paragraph, index) => {
         const lastIndex = index === 0 ? 0 : paragraphs[index - 1].startIndex + 1;
         const body = getBodySlice(doc, lastIndex, paragraph.startIndex);
@@ -93,6 +109,12 @@ export const transformTextNodes2Document = (nodes: TextNode[]): IDocumentBody =>
                 });
                 break;
             }
+            case 'hyperlink': {
+                const startIndex = str.length;
+                str += node.content;
+                customRanges.push({ ...node.range, startIndex, endIndex: str.length - 1 });
+                break;
+            }
 
             default:
                 break;
@@ -106,11 +128,13 @@ export const transformTextNodes2Document = (nodes: TextNode[]): IDocumentBody =>
         paragraphs: [
             {
                 startIndex: str.length - 2,
+                paragraphId: createParagraphId(new Set()),
                 paragraphStyle: {},
             },
         ],
         sectionBreaks: [
             {
+                sectionId: createSectionId(new Set()),
                 startIndex: str.length - 1,
             },
         ],
@@ -118,3 +142,12 @@ export const transformTextNodes2Document = (nodes: TextNode[]): IDocumentBody =>
         customRanges,
     };
 };
+
+export function focusThreadCommentEditor(
+    editorService: IThreadCommentEditorFocusService,
+    editorId: string,
+    editor?: IFocusableThreadCommentEditor | null
+) {
+    editorService.focus(editorId);
+    editor?.focus();
+}

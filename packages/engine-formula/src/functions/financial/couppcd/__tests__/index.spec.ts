@@ -14,16 +14,22 @@
  * limitations under the License.
  */
 
-import { describe, expect, it } from 'vitest';
+import { DateSystem } from '@univerjs/core';
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { Couppcd } from '../index';
+import { getRegisteredFunction } from '../../../__tests__/registered-function-case';
 import { ErrorType } from '../../../../basics/error-type';
 import { ArrayValueObject, transformToValueObject } from '../../../../engine/value-object/array-value-object';
 import { ErrorValueObject } from '../../../../engine/value-object/base-value-object';
 import { BooleanValueObject, NumberValueObject, StringValueObject } from '../../../../engine/value-object/primitive-object';
 import { FUNCTION_NAMES_FINANCIAL } from '../../function-names';
-import { Couppcd } from '../index';
 
 describe('Test couppcd function', () => {
-    const testFunction = new Couppcd(FUNCTION_NAMES_FINANCIAL.COUPPCD);
+    let testFunction: Couppcd;
+
+    beforeEach(() => {
+        testFunction = getRegisteredFunction(FUNCTION_NAMES_FINANCIAL.COUPPCD);
+    });
 
     describe('Couppcd', () => {
         it('Value is normal', () => {
@@ -33,6 +39,48 @@ describe('Test couppcd function', () => {
             const basis = NumberValueObject.create(1);
             const result = testFunction.calculate(settlement, maturity, frequency, basis);
             expect(result.getValue()).toStrictEqual(40497);
+        });
+
+        it('uses the configured Excel date system', () => {
+            testFunction.setDateSystem(DateSystem.Date1900);
+            const date1900Result = testFunction.calculate(
+                StringValueObject.create('2011-1-25'),
+                StringValueObject.create('2011-11-15'),
+                NumberValueObject.create(2),
+                NumberValueObject.create(1)
+            );
+            expect(date1900Result.getValue()).toStrictEqual(40497);
+
+            testFunction.setDateSystem(DateSystem.Date1904);
+            const result = testFunction.calculate(
+                StringValueObject.create('2011-1-25'),
+                StringValueObject.create('2011-11-15'),
+                NumberValueObject.create(2),
+                NumberValueObject.create(1)
+            );
+            expect(result.getValue()).toStrictEqual(37573);
+            testFunction.setDateSystem(DateSystem.Date1900);
+        });
+
+        it('matches Excel serial-zero boundary behavior', () => {
+            const args = [NumberValueObject.create(0), NumberValueObject.create(365), NumberValueObject.create(2), NumberValueObject.create(1)] as const;
+            testFunction.setDateSystem(DateSystem.Date1900);
+            expect(testFunction.calculate(...args).getValue()).toStrictEqual(0);
+            testFunction.setDateSystem(DateSystem.Date1904);
+            expect(testFunction.calculate(...args).getValue()).toStrictEqual(-1);
+            testFunction.setDateSystem(DateSystem.Date1900);
+        });
+
+        it('keeps DATE values on the normal 1904 serial path', () => {
+            testFunction.setDateSystem(DateSystem.Date1904);
+            const result = testFunction.calculate(
+                NumberValueObject.create(39106),
+                NumberValueObject.create(39400),
+                NumberValueObject.create(2),
+                NumberValueObject.create(1)
+            );
+            expect(result.getValue()).toStrictEqual(39035);
+            testFunction.setDateSystem(DateSystem.Date1900);
         });
 
         it('Value is normal, settlement and maturity test', () => {
@@ -127,7 +175,7 @@ describe('Test couppcd function', () => {
             expect(result3.getValue()).toStrictEqual(ErrorType.VALUE);
         });
 
-        it('Value is array', () => {
+        it('coerces each settlement date in the array', () => {
             const settlement = ArrayValueObject.create({
                 calculateValueList: transformToValueObject([
                     ['2012-3-29', 'test', true, false, ErrorType.NAME],
@@ -143,7 +191,10 @@ describe('Test couppcd function', () => {
             const frequency = NumberValueObject.create(2);
             const basis = NumberValueObject.create(1);
             const result = testFunction.calculate(settlement, maturity, frequency, basis);
-            expect(result.getValue()).toStrictEqual(ErrorType.VALUE);
+            expect(result.isArray()).toBe(true);
+            const array = result as ArrayValueObject;
+            expect(Array.from({ length: array.getColumnCount() }, (_, col) => array.get(0, col)?.getValue()))
+                .toStrictEqual([ErrorType.NUM, ErrorType.VALUE, ErrorType.VALUE, ErrorType.VALUE, ErrorType.NAME]);
         });
     });
 });

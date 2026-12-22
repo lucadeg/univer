@@ -8,9 +8,9 @@
 
 ## Package Overview
 
-| Package | UMD global | CSS | Locales | Facade entry |
-| --- | --- | :---: | :---: | :---: |
-| `@univerjs/docs-ui` | `UniverDocsUi` | Yes | Yes | Yes |
+| Package | UMD global | CSS | Locales | Facade entry | Worker entry |
+| --- | --- | :---: | :---: | :---: | :---: |
+| `@univerjs/docs-ui` | `UniverDocsUi` | Yes | Yes | Yes | No |
 
 ## Installation
 
@@ -20,9 +20,9 @@ pnpm add @univerjs/docs-ui
 npm install @univerjs/docs-ui
 ```
 
-Keep all `@univerjs/*` packages on the same version.
-
 ## Usage
+
+Start with the [integration setup](https://docs.univer.ai/) for your document type, including its required plugins, styles, and locale resources. The snippet below assumes that setup is complete.
 
 ```ts
 import '@univerjs/docs-ui/lib/index.css';
@@ -34,9 +34,12 @@ univer.registerPlugin(UniverDocsUIPlugin);
 // Merge EnUS into your Univer locale map when this package contributes UI text.
 ```
 
+## Integration Notes
+
+- Import `@univerjs/docs-ui/facade` when using this package through Univer Facade APIs.
+
 ## Resources
 
 - [Documentation](https://docs.univer.ai)
 - [NPM package](https://npmjs.com/package/@univerjs/docs-ui)
 - [GitHub repository](https://github.com/dream-num/univer)
-

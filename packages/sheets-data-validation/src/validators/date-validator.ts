@@ -14,20 +14,20 @@
  * limitations under the License.
  */
 
-import type { CellValue, IDataValidationRule, IDataValidationRuleBase, ISheetDataValidationRule, Nullable } from '@univerjs/core';
+import type { CellValue, IDataValidationRule, IDataValidationRuleBase, ISheetDataValidationRule, Nullable, ParseOptions, Workbook } from '@univerjs/core';
 import type { IFormulaResult, IFormulaValidResult, IValidatorCellInfo } from '@univerjs/data-validation';
 import type { ISheetLocationBase } from '@univerjs/sheets';
-import { DataValidationOperator, DataValidationType, dateKit, isFormulaString, numfmt, Tools } from '@univerjs/core';
-import { BaseDataValidator } from '@univerjs/data-validation';
+import { DataValidationOperator, DataValidationType, DateSystem, excelSerialToDateTimeParts, getNumfmtLocaleTag, isFormulaString, IUniverInstanceService, numfmt, Tools, UniverInstanceType } from '@univerjs/core';
 import { LexerTreeBuilder } from '@univerjs/engine-formula';
+import type { LocaleKey } from '../locale/types';
 import { DateOperatorErrorTitleMap, DateOperatorNameMap, DateOperatorTitleMap } from '../common/date-text-map';
 import { DataValidationCustomFormulaService } from '../services/dv-custom-formula.service';
 import { TWO_FORMULA_OPERATOR_COUNT } from '../types/const/two-formula-operators';
 import { isLegalFormulaResult } from '../utils/formula';
-import { FORMULA1, FORMULA2 } from './const';
+import { BaseSheetValidator } from './base-sheet-validator';
 import { getTransformedFormula } from './util';
 
-const transformDate2SerialNumber = (value: Nullable<CellValue>) => {
+const transformDate2SerialNumber = (value: Nullable<CellValue>, options: ParseOptions = {}): number | undefined => {
     if (value === undefined || value === null || typeof value === 'boolean') {
         return undefined;
     }
@@ -37,18 +37,16 @@ const transformDate2SerialNumber = (value: Nullable<CellValue>) => {
     }
 
     // transform date string to serial number
-    const v = numfmt.parseDate(value)?.v as number | undefined;
-    if (Tools.isDefine(v)) {
-        return v;
-    }
-
-    // support like 2020-11-11 locale date
-    return numfmt.parseDate(dateKit(value).format('YYYY-MM-DD HH:mm:ss'))?.v as number | undefined;
+    return numfmt.parseDate(value, options)?.v as number | undefined;
 };
 
-export class DateValidator extends BaseDataValidator {
+function pad(value: number): string {
+    return String(value).padStart(2, '0');
+}
+
+export class DateValidator extends BaseSheetValidator {
     id: string = DataValidationType.DATE;
-    title: string = 'dataValidation.date.title';
+    title: string = 'sheets-data-validation.date.title';
     order = 40;
     operators: DataValidationOperator[] = [
         DataValidationOperator.BETWEEN,
@@ -64,6 +62,16 @@ export class DateValidator extends BaseDataValidator {
     scopes: string | string[] = ['sheet'];
     private readonly _customFormulaService = this.injector.get(DataValidationCustomFormulaService);
     private readonly _lexerTreeBuilder = this.injector.get(LexerTreeBuilder);
+    private readonly _univerInstanceService = this.injector.get(IUniverInstanceService);
+
+    private _getParseOptions(unitId?: string, workbook?: Workbook): ParseOptions {
+        const targetWorkbook = workbook ?? (unitId
+            ? this._univerInstanceService.getUnit<Workbook>(unitId, UniverInstanceType.UNIVER_SHEET)
+            : undefined);
+        return targetWorkbook
+            ? { locale: getNumfmtLocaleTag(targetWorkbook.getSnapshot().locale), dateSystem: targetWorkbook.getDateSystem() }
+            : { dateSystem: DateSystem.Date1900 };
+    }
 
     override async parseFormula(rule: IDataValidationRule, unitId: string, subUnitId: string, row: number, column: number): Promise<IFormulaResult<number | undefined>> {
         const formulaResult1 = await this._customFormulaService.getCellFormulaValue(unitId, subUnitId, rule.uid, row, column);
@@ -73,31 +81,32 @@ export class DateValidator extends BaseDataValidator {
         const isFormulaValid = isLegalFormulaResult(String(formulaResult1?.v)) && isLegalFormulaResult(String(formulaResult2?.v));
 
         return {
-            formula1: transformDate2SerialNumber(isFormulaString(formula1) ? formulaResult1?.v : formula1),
-            formula2: transformDate2SerialNumber(isFormulaString(formula2) ? formulaResult2?.v : formula2),
+            formula1: transformDate2SerialNumber(isFormulaString(formula1) ? formulaResult1?.v : formula1, this._getParseOptions(unitId)),
+            formula2: transformDate2SerialNumber(isFormulaString(formula2) ? formulaResult2?.v : formula2, this._getParseOptions(unitId)),
             isFormulaValid,
         };
     }
 
     override async isValidType(info: IValidatorCellInfo): Promise<boolean> {
         const { interceptValue, value } = info;
+        const options = this._getParseOptions(info.unitId, info.workbook);
 
         if (typeof value === 'number' && typeof interceptValue === 'string') {
-            return Boolean(numfmt.parseDate(interceptValue));
+            return Boolean(numfmt.parseDate(interceptValue, options));
         }
 
         if (typeof interceptValue === 'string') {
-            return Boolean(numfmt.parseDate(interceptValue));
+            return Boolean(numfmt.parseDate(interceptValue, options));
         }
 
         return false;
     }
 
-    private _validatorSingleFormula(formula: string | undefined) {
-        return !Tools.isBlank(formula) && (isFormulaString(formula) || !Number.isNaN(+formula!) || Boolean(formula && numfmt.parseDate(formula)));
+    private _validatorSingleFormula(formula: string | undefined, options: ParseOptions) {
+        return !Tools.isBlank(formula) && (isFormulaString(formula) || !Number.isNaN(+formula!) || Boolean(formula && numfmt.parseDate(formula, options)));
     }
 
-    override validatorFormula(rule: IDataValidationRule, unitId: string, subUnitId: string): IFormulaValidResult {
+    override validatorFormula(rule: IDataValidationRule, unitId: string, _subUnitId: string): IFormulaValidResult {
         const operator = rule.operator;
         if (!operator) {
             return {
@@ -105,11 +114,12 @@ export class DateValidator extends BaseDataValidator {
             };
         }
 
-        const formula1Success = this._validatorSingleFormula(rule.formula1);
-        const errorMsg = this.localeService.t('dataValidation.validFail.date');
+        const options = this._getParseOptions(unitId);
+        const formula1Success = this._validatorSingleFormula(rule.formula1, options);
+        const errorMsg = this.localeService.t<LocaleKey>('sheets-data-validation.validFail.date');
         const isTwoFormula = TWO_FORMULA_OPERATOR_COUNT.includes(operator);
         if (isTwoFormula) {
-            const formula2Success = this._validatorSingleFormula(rule.formula2);
+            const formula2Success = this._validatorSingleFormula(rule.formula2, options);
             return {
                 success: formula1Success && formula2Success,
                 formula1: formula1Success ? undefined : errorMsg,
@@ -123,29 +133,31 @@ export class DateValidator extends BaseDataValidator {
         };
     }
 
-    override normalizeFormula(rule: IDataValidationRule, _unitId: string, _subUnitId: string): { formula1: string | undefined; formula2: string | undefined } {
+    override normalizeFormula(rule: IDataValidationRule, unitId: string, _subUnitId: string): { formula1: string | undefined; formula2: string | undefined } {
         const { formula1, formula2, bizInfo } = rule;
-        const normlizeSingleFormula = (formula: string | undefined) => {
+        const options = this._getParseOptions(unitId);
+        const normalizeSingleFormula = (formula: string | undefined) => {
             if (!formula) {
                 return formula;
             }
-            let date;
-            if (!Number.isNaN(+formula)) {
-                date = numfmt.dateFromSerial(+formula);
-            } else {
-                const res = numfmt.parseDate(formula)?.v as number;
-                if (res === undefined || res === null) {
-                    return '';
-                }
-                date = numfmt.dateFromSerial(res);
+            const serial = !Number.isNaN(+formula) ? +formula : numfmt.parseDate(formula, options)?.v;
+            if (typeof serial !== 'number') {
+                return '';
             }
+            const date = excelSerialToDateTimeParts(serial, { dateSystem: options.dateSystem ?? DateSystem.Date1900 });
+            if (!date) return '';
 
-            return dateKit(`${date[0]}/${date[1]}/${date[2]} ${date[3]}:${date[4]}:${date[5]}`).format(bizInfo?.showTime ? 'YYYY-MM-DD HH:mm:ss' : 'YYYY-MM-DD');
+            const dateText = `${String(date.year).padStart(4, '0')}-${pad(date.month)}-${pad(date.day)}`;
+            if (!bizInfo?.showTime) return dateText;
+
+            // A whole second can fall just below its boundary in a fractional Excel serial.
+            const [, , , hours, minutes, seconds] = numfmt.dateFromSerial(serial);
+            return `${dateText} ${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
         };
 
         return {
-            formula1: isFormulaString(formula1) ? formula1 : normlizeSingleFormula(`${formula1}`),
-            formula2: isFormulaString(formula2) ? formula2 : normlizeSingleFormula(`${formula2}`),
+            formula1: isFormulaString(formula1) ? formula1 : normalizeSingleFormula(`${formula1}`),
+            formula2: isFormulaString(formula2) ? formula2 : normalizeSingleFormula(`${formula2}`),
         };
     }
 
@@ -154,7 +166,7 @@ export class DateValidator extends BaseDataValidator {
 
         return {
             ...cellInfo,
-            value: transformDate2SerialNumber(value)!,
+            value: transformDate2SerialNumber(value, this._getParseOptions(cellInfo.unitId, cellInfo.workbook))!,
         };
     }
 
@@ -164,11 +176,15 @@ export class DateValidator extends BaseDataValidator {
 
     override generateRuleName(rule: IDataValidationRuleBase): string {
         if (!rule.operator) {
-            return this.localeService.t(DateOperatorTitleMap.NONE);
+            return this.localeService.t<LocaleKey>(DateOperatorTitleMap.NONE);
         }
 
-        const ruleName = this.localeService.t(DateOperatorTitleMap[rule.operator]).replace(FORMULA1, rule.formula1 ?? '').replace(FORMULA2, rule.formula2 ?? '');
-        return `${this.titleStr} ${ruleName}`;
+        return this.localeService.t<LocaleKey>(
+            DateOperatorTitleMap[rule.operator],
+            rule.formula1 ?? '',
+            rule.formula2 ?? '',
+            this.titleStr
+        );
     }
 
     override generateRuleErrorMessage(rule: IDataValidationRuleBase, pos: ISheetLocationBase) {
@@ -177,7 +193,6 @@ export class DateValidator extends BaseDataValidator {
         }
         const { transformedFormula1, transformedFormula2 } = getTransformedFormula(this._lexerTreeBuilder, rule as ISheetDataValidationRule, pos);
 
-        const errorMsg = this.localeService.t(DateOperatorErrorTitleMap[rule.operator]).replace(FORMULA1, transformedFormula1 ?? '').replace(FORMULA2, transformedFormula2 ?? '');
-        return `${errorMsg}`;
+        return this.localeService.t<LocaleKey>(DateOperatorErrorTitleMap[rule.operator], transformedFormula1 ?? '', transformedFormula2 ?? '');
     }
 }

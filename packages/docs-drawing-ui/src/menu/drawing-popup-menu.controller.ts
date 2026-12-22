@@ -14,35 +14,155 @@
  * limitations under the License.
  */
 
-import type { DocumentDataModel, IDisposable, Nullable } from '@univerjs/core';
+import type { DocumentDataModel, IDisposable, INeedCheckDisposable, Nullable } from '@univerjs/core';
+import type { IOlePreviewContext } from '@univerjs/drawing-ui';
 import type { BaseObject, Scene } from '@univerjs/engine-render';
-import { DrawingTypeEnum, FOCUSING_COMMON_DRAWINGS, IContextService, Inject, isInternalEditorID, IUniverInstanceService, RxDisposable, UniverInstanceType } from '@univerjs/core';
-import { DocCanvasPopManagerService } from '@univerjs/docs-ui';
+import {
+    DrawingTypeEnum,
+    FOCUSING_COMMON_DRAWINGS,
+    ICommandService,
+    IContextService,
+    Inject,
+    IPermissionService,
+    isInternalEditorID,
+    IUniverInstanceService,
+    RxDisposable,
+    toDisposable,
+    UniverInstanceType,
+} from '@univerjs/core';
+import {
+    canEditDocumentTargets,
+    getDocumentDrawingSegmentId,
+    getDocumentEntityParentPermissionObjectIds,
+    getDocumentEntityPermissionObjectId,
+    getDocumentPermissionValue,
+    setDocumentPermissionValue,
+    UniverDocsPlugin,
+} from '@univerjs/docs';
+import {
+    IDocDrawingAdapterService,
+    IDocDrawingService,
+    RemoveDocDrawingCommand,
+    UniverDocsDrawingPlugin,
+    UpdateDrawingDocTransformCommand,
+} from '@univerjs/docs-drawing';
+import { DocCanvasPopManagerService, DocPageLayoutService, UniverDocsUIPlugin } from '@univerjs/docs-ui';
 import { IDrawingManagerService } from '@univerjs/drawing';
-import { COMPONENT_IMAGE_POPUP_MENU, ImageCropperObject, ImageResetSizeOperation, OpenImageCropOperation } from '@univerjs/drawing-ui';
+import {
+    COMPONENT_IMAGE_POPUP_MENU,
+    createOlePreviewViewer,
+    ImageCropperObject,
+    ImageResetSizeOperation,
+    OleUIService,
+    OpenImageCropOperation,
+    registerOlePreviewRenderer,
+} from '@univerjs/drawing-ui';
 import { IRenderManagerService } from '@univerjs/engine-render';
+import { UnitAction } from '@univerjs/protocol';
+import {
+    ContextMenuPosition,
+    FloatingObjectToolbarPosition,
+    IContextMenuService,
+    IMenuManagerService,
+    MenuItemType,
+} from '@univerjs/ui';
 import { takeUntil } from 'rxjs';
-import { RemoveDocDrawingCommand } from '../commands/commands/remove-doc-drawing.command';
 import { EditDocDrawingOperation } from '../commands/operations/edit-doc-drawing.operation';
+import { SidebarDocDrawingOperation } from '../commands/operations/open-drawing-panel.operation';
+import { UniverDocsDrawingUIPlugin } from '../plugin';
+import { DocDrawingFloatingToolbarAdapterService } from '../services/doc-drawing-floating-toolbar-adapter.service';
+
+interface IDrawingPopupTarget {
+    unitId: string;
+    subUnitId: string;
+    drawingId: string;
+}
 
 export class DocDrawingPopupMenuController extends RxDisposable {
     private _initImagePopupMenu = new Set<string>();
-    private _disposePopups: IDisposable[] = [];
+    private _embeddedRenderUnits = new Set<string>();
+    private _popupMenuListeners = new Map<string, IDisposable>();
+    private _disposePopupsByUnit = new Map<string, INeedCheckDisposable[]>();
+    private _popupTargetsByUnit = new Map<string, IDrawingPopupTarget>();
+    private _isDrawingPanelOpen = false;
 
     constructor(
         @IDrawingManagerService private readonly _drawingManagerService: IDrawingManagerService,
         @Inject(DocCanvasPopManagerService) private readonly _canvasPopManagerService: DocCanvasPopManagerService,
         @IRenderManagerService private readonly _renderManagerService: IRenderManagerService,
         @IUniverInstanceService private readonly _univerInstanceService: IUniverInstanceService,
-        @IContextService private readonly _contextService: IContextService
-
+        @IContextService private readonly _contextService: IContextService,
+        @IDocDrawingAdapterService private readonly _drawingAdapterService: IDocDrawingAdapterService,
+        @IDocDrawingService private readonly _docDrawingService: IDocDrawingService,
+        @Inject(DocDrawingFloatingToolbarAdapterService) private readonly _floatingToolbarAdapterService: DocDrawingFloatingToolbarAdapterService,
+        @ICommandService private readonly _commandService: ICommandService,
+        @IMenuManagerService private readonly _menuManagerService: IMenuManagerService,
+        @IPermissionService private readonly _permissionService: IPermissionService,
+        @IContextMenuService private readonly _contextMenuService: IContextMenuService,
+        @Inject(OleUIService) private readonly _oleUI: OleUIService
     ) {
         super();
+
+        this.disposeWithMe(this._oleUI.registerHost(UniverInstanceType.UNIVER_DOC, {
+            isEditable: (drawing) => this._drawingManagerService.getDrawingEditable() && getDocumentPermissionValue(this._permissionService, drawing.unitId, drawing.unitId, UnitAction.Edit),
+            attach: (object, componentKey, extraProps, drawing, direction = 'top-center') => this._canvasPopManagerService.attachPopupToObject(object, { componentKey, extraProps, direction, portal: true, offset: direction === 'top-center' ? [0, 8] : [0, 0] }, drawing.unitId),
+            rename: (drawing, name) => this._commandService.executeCommand(UpdateDrawingDocTransformCommand.id, { unitId: drawing.unitId, subUnitId: drawing.subUnitId, drawings: [{ drawingId: drawing.drawingId, key: 'oleFileName', value: name }] }),
+            saveOnlineUnit: (drawing, online) => this._commandService.executeCommand(UpdateDrawingDocTransformCommand.id, { unitId: drawing.unitId, subUnitId: drawing.subUnitId, drawings: [{ drawingId: drawing.drawingId, key: 'oleOnlineUnit', value: online }] }),
+            remove: (drawing) => this._commandService.executeCommand(RemoveDocDrawingCommand.id, { unitId: drawing.unitId, drawings: [{ ...drawing, drawingType: DrawingTypeEnum.DRAWING_OLE }] }),
+        }));
 
         this._init();
     }
 
     private _init(): void {
+        this.disposeWithMe(
+            this._commandService.onCommandExecuted((command) => {
+                const opensDrawingEditor = [...this._popupTargetsByUnit.values()].some((target) => {
+                    const drawing = this._docDrawingService.getDrawingByParam(target);
+                    const edit = drawing && this._drawingAdapterService.getEditDrawingCommandInfo({ ...target, drawing });
+                    return edit?.commandId === command.id;
+                });
+                if (command.id === EditDocDrawingOperation.id || opensDrawingEditor) {
+                    this._clearPopups(undefined, true);
+                }
+                if (command.id === SidebarDocDrawingOperation.id) {
+                    const params = command.params as { value?: string } | undefined;
+                    this._isDrawingPanelOpen = params?.value === 'open';
+                    if (this._isDrawingPanelOpen) {
+                        this._clearPopups(undefined, true);
+                    }
+                }
+            })
+        );
+        this.disposeWithMe(
+            this._drawingManagerService.focus$.subscribe((params) => {
+                if (params.length === 0) {
+                    this._isDrawingPanelOpen = false;
+                }
+            })
+        );
+        this.disposeWithMe(this._drawingManagerService.remove$.subscribe((drawings) => {
+            for (const drawing of drawings) {
+                for (const [unitId, target] of this._popupTargetsByUnit) {
+                    if (
+                        target.unitId === drawing.unitId &&
+                        target.subUnitId === drawing.subUnitId &&
+                        target.drawingId === drawing.drawingId
+                    ) {
+                        this._clearPopups(unitId, true);
+                        this._renderManagerService.getRenderUnitById(unitId)?.scene.getTransformerByCreate().clearSelectedObjects();
+                    }
+                }
+            }
+        }));
+        this.disposeWithMe(this._permissionService.permissionPointUpdate$.subscribe(() => {
+            for (const [popupUnitId, drawing] of this._popupTargetsByUnit) {
+                if (!this._canEditDrawing(drawing.unitId, drawing.drawingId)) {
+                    this._clearPopups(popupUnitId, true);
+                }
+            }
+        }));
+
         this.disposeWithMe(
             this._univerInstanceService.getCurrentTypeOfUnit$<DocumentDataModel>(UniverInstanceType.UNIVER_DOC).pipe(takeUntil(this.dispose$)).subscribe((documentDataModel) => this._create(documentDataModel))
         );
@@ -51,16 +171,71 @@ export class DocDrawingPopupMenuController extends RxDisposable {
             this._univerInstanceService.getTypeOfUnitDisposed$<DocumentDataModel>(UniverInstanceType.UNIVER_DOC).pipe(takeUntil(this.dispose$)).subscribe((documentDataModel) => this._dispose(documentDataModel))
         );
 
+        this.disposeWithMe(
+            this._renderManagerService.created$.pipe(takeUntil(this.dispose$)).subscribe((render) => {
+                if (render.type !== UniverInstanceType.UNIVER_DOC || render.isMainScene) {
+                    return;
+                }
+
+                this._embeddedRenderUnits.add(render.unitId);
+                this._create(this._univerInstanceService.getUnit<DocumentDataModel>(render.unitId, UniverInstanceType.UNIVER_DOC));
+            })
+        );
+
+        this.disposeWithMe(
+            this._renderManagerService.disposed$.pipe(takeUntil(this.dispose$)).subscribe((unitId) => {
+                if (!this._embeddedRenderUnits.delete(unitId)) {
+                    return;
+                }
+
+                this._disposePopupMenuListener(unitId);
+            })
+        );
+
         this._univerInstanceService.getAllUnitsForType<DocumentDataModel>(UniverInstanceType.UNIVER_DOC).forEach((documentDataModel) => this._create(documentDataModel));
     }
 
     private _dispose(documentDataModel: DocumentDataModel) {
         const unitId = documentDataModel.getUnitId();
-        if (this._disposePopups.length) {
-            this._disposePopups.forEach((dispose) => dispose.dispose());
-            this._disposePopups.length = 0;
-        }
+        this._clearPopups(unitId, true);
+        this._disposePopupMenuListener(unitId);
         this._renderManagerService.removeRender(unitId);
+    }
+
+    private _clearPopups(unitId?: string, force = false) {
+        if (unitId == null) {
+            [...this._disposePopupsByUnit.keys()].forEach((popupUnitId) => this._clearPopups(popupUnitId, force));
+            return;
+        }
+
+        const popups = this._disposePopupsByUnit.get(unitId);
+        if (!popups) {
+            return;
+        }
+
+        for (let index = popups.length - 1; index >= 0; index -= 1) {
+            const popup = popups[index];
+            if (force || popup.canDispose()) {
+                popup.dispose();
+                popups.splice(index, 1);
+            }
+        }
+
+        if (popups.length === 0) {
+            this._disposePopupsByUnit.delete(unitId);
+            this._popupTargetsByUnit.delete(unitId);
+        }
+    }
+
+    private _getDisposePopups(unitId: string): INeedCheckDisposable[] {
+        const popups = this._disposePopupsByUnit.get(unitId);
+        if (popups) {
+            return popups;
+        }
+
+        const nextPopups: INeedCheckDisposable[] = [];
+        this._disposePopupsByUnit.set(unitId, nextPopups);
+        return nextPopups;
     }
 
     private _create(documentDataModel: Nullable<DocumentDataModel>) {
@@ -73,9 +248,19 @@ export class DocDrawingPopupMenuController extends RxDisposable {
             return;
         }
         if (this._renderManagerService.has(unitId) && !this._initImagePopupMenu.has(unitId)) {
-            this._popupMenuListener(unitId);
-            this._initImagePopupMenu.add(unitId);
+            const listener = this._popupMenuListener(unitId);
+            if (listener) {
+                this._popupMenuListeners.set(unitId, listener);
+                this._initImagePopupMenu.add(unitId);
+            }
         }
+    }
+
+    private _disposePopupMenuListener(unitId: string) {
+        this._popupMenuListeners.get(unitId)?.dispose();
+        this._popupMenuListeners.delete(unitId);
+        this._initImagePopupMenu.delete(unitId);
+        this._clearPopups(unitId, true);
     }
 
     private _hasCropObject(scene: Scene) {
@@ -90,131 +275,235 @@ export class DocDrawingPopupMenuController extends RxDisposable {
         return false;
     }
 
+    private _handleClearControl(
+        unitId: string,
+        transformer: ReturnType<Scene['getTransformerByCreate']>,
+        changeSelf: boolean
+    ): void {
+        this._clearPopups(unitId, changeSelf);
+        queueMicrotask(() => {
+            if (transformer.getSelectedObjectMap().size > 0) {
+                return;
+            }
+            this._contextService.setContextValue(FOCUSING_COMMON_DRAWINGS, false);
+            this._drawingManagerService.focusDrawing(null);
+        });
+    }
+
+    private _registerDrawingPopup(
+        unitId: string,
+        popup: INeedCheckDisposable,
+        drawing: IDrawingPopupTarget
+    ): void {
+        this.disposeWithMe(popup);
+        this._getDisposePopups(unitId).push(popup);
+        this._popupTargetsByUnit.set(unitId, drawing);
+
+        const focusDrawings = this._drawingManagerService.getFocusDrawings();
+        const alreadyFocused = focusDrawings.find((focusedDrawing) =>
+            focusedDrawing.unitId === drawing.unitId &&
+            focusedDrawing.subUnitId === drawing.subUnitId &&
+            focusedDrawing.drawingId === drawing.drawingId
+        );
+        if (!alreadyFocused) {
+            this._drawingManagerService.focusDrawing([drawing]);
+        }
+    }
+
+    private _isSamePopupTarget(previous: IDrawingPopupTarget | undefined, next: IDrawingPopupTarget): boolean {
+        return previous?.unitId === next.unitId &&
+            previous.subUnitId === next.subUnitId &&
+            previous.drawingId === next.drawingId;
+    }
+
     // eslint-disable-next-line max-lines-per-function
-    private _popupMenuListener(unitId: string) {
-        const scene = this._renderManagerService.getRenderById(unitId)?.scene;
+    private _popupMenuListener(unitId: string): IDisposable | undefined {
+        const scene = this._renderManagerService.getRenderUnitById(unitId)?.scene;
         if (!scene) {
             return;
         }
         const transformer = scene.getTransformerByCreate();
-        if (!transformer) {
-            return;
-        }
 
-        const disposePopups: IDisposable[] = this._disposePopups;
-
-        this.disposeWithMe(
+        const subscriptions = [
+            transformer.changeEnd$.subscribe(({ event }) => {
+                if (event.button !== 2) {
+                    return;
+                }
+                const drawings = [...transformer.getSelectedObjectMap().values()]
+                    .map((object) => this._drawingManagerService.getDrawingOKey(object.oKey));
+                if (drawings.length === 0 || (drawings.length === 1 && drawings[0]?.drawingType !== DrawingTypeEnum.DRAWING_GROUP)) {
+                    return;
+                }
+                if (drawings.some((drawing) => !drawing || !this._canEditDrawing(drawing.unitId, drawing.drawingId))) {
+                    return;
+                }
+                this._contextMenuService.triggerContextMenu(event, ContextMenuPosition.DRAWING);
+            }),
             transformer.createControl$.subscribe(() => {
                 if (this._hasCropObject(scene)) {
+                    this._clearPopups(unitId, true);
                     return;
                 }
 
                 const selectedObjects = transformer.getSelectedObjectMap();
-                disposePopups.forEach((dispose) => dispose.dispose());
-                disposePopups.length = 0;
-                if (selectedObjects.size > 1) {
+                if (this._isDrawingPanelOpen || selectedObjects.size > 1) {
+                    this._clearPopups(unitId, this._isDrawingPanelOpen);
                     return;
                 }
 
                 const object = selectedObjects.values().next().value as Nullable<BaseObject>;
                 if (!object) {
+                    this._clearPopups(unitId);
                     return;
                 }
 
-                const oKey = object.oKey;
-                const drawingParam = this._drawingManagerService.getDrawingOKey(oKey);
-                if (!drawingParam || drawingParam.drawingType === DrawingTypeEnum.DRAWING_DOM) {
+                const drawingParam = this._drawingManagerService.getDrawingOKey(object.oKey);
+                if (
+                    !drawingParam ||
+                    drawingParam.drawingType === DrawingTypeEnum.DRAWING_DOM ||
+                    drawingParam.drawingType === DrawingTypeEnum.DRAWING_OLE ||
+                    drawingParam.drawingType === DrawingTypeEnum.DRAWING_SHAPE
+                ) {
+                    this._clearPopups(unitId);
                     return;
                 }
 
-                const { unitId, subUnitId, drawingId, drawingType } = drawingParam;
+                const { unitId: drawingUnitId, subUnitId, drawingId, drawingType } = drawingParam;
+                if (!this._canEditDrawing(drawingUnitId, drawingId)) {
+                    this._clearPopups(unitId, true);
+                    return;
+                }
+                const disposePopups = this._disposePopupsByUnit.get(unitId);
+                const previousPopupTarget = this._popupTargetsByUnit.get(unitId);
+                const popupTarget = { unitId: drawingUnitId, subUnitId, drawingId };
+                if (this._isSamePopupTarget(previousPopupTarget, popupTarget) && disposePopups && disposePopups.length > 0) {
+                    return;
+                }
+
+                this._clearPopups(unitId, previousPopupTarget != null);
+                const isImage = drawingType === DrawingTypeEnum.DRAWING_IMAGE;
+                // Charts use the document toolbar placement, while retaining chart-specific actions and controls.
+                const isChart = drawingType === DrawingTypeEnum.DRAWING_CHART;
                 const popup = this._canvasPopManagerService.attachPopupToObject(
                     object,
                     {
                         componentKey: COMPONENT_IMAGE_POPUP_MENU,
-                        direction: 'horizontal',
-                        offset: [2, 0],
+                        requiresStableLayout: false,
+                        direction: isImage || isChart ? 'top-center' : 'horizontal',
+                        offset: isImage || isChart ? [0, 8] : [2, 0],
                         extraProps: {
-                            menuItems: this._getImageMenuItems(unitId, subUnitId, drawingId, drawingType),
+                            menuItems: this._getDrawingPopupMenuItems(drawingUnitId, subUnitId, drawingId, drawingType),
+                            variant: isImage ? 'doc-floating-toolbar' : isChart ? 'doc-chart-floating-toolbar' : undefined,
+                            unitId: drawingUnitId,
+                            subUnitId,
+                            drawingId,
                         },
                     },
-                    unitId
+                    drawingUnitId
                 );
 
-                disposePopups.push(this.disposeWithMe(popup));
-
-                const focusDrawings = this._drawingManagerService.getFocusDrawings();
-
-                const alreadyFocused = focusDrawings.find((drawing) => drawing.unitId === unitId && drawing.subUnitId === subUnitId && drawing.drawingId === drawingId);
-
-                if (alreadyFocused) {
-                    return;
-                }
-
-                this._drawingManagerService.focusDrawing([{
-                    unitId,
-                    subUnitId,
-                    drawingId,
-                }]);
-            }
-            )
-        );
-
-        this.disposeWithMe(
-            transformer.clearControl$.subscribe(() => {
-                disposePopups.forEach((dispose) => dispose.dispose());
-                disposePopups.length = 0;
-                this._contextService.setContextValue(FOCUSING_COMMON_DRAWINGS, false);
-                this._drawingManagerService.focusDrawing(null);
-            })
-        );
-        this.disposeWithMe(
+                this._registerDrawingPopup(unitId, popup, { unitId: drawingUnitId, subUnitId, drawingId });
+            }),
+            transformer.clearControl$.subscribe((changeSelf) => this._handleClearControl(unitId, transformer, changeSelf)),
             transformer.changing$.subscribe(() => {
-                disposePopups.forEach((dispose) => dispose.dispose());
-                disposePopups.length = 0;
-            }
-            )
-        );
-
-        this.disposeWithMe(
-            transformer.changeStart$.subscribe(() => {
-                disposePopups.forEach((dispose) => dispose.dispose());
-                disposePopups.length = 0;
-            })
-        );
+                this._clearPopups(unitId, true);
+            }),
+        ];
+        const disposable = toDisposable(() => subscriptions.forEach((subscription) => subscription.unsubscribe()));
+        this.disposeWithMe(disposable);
+        return disposable;
     }
 
-    private _getImageMenuItems(unitId: string, subUnitId: string, drawingId: string, drawingType: number) {
-        return [
+    private _canEditDrawing(unitId: string, drawingId: string): boolean {
+        const documentDataModel = this._univerInstanceService.getUnit<DocumentDataModel>(
+            unitId,
+            UniverInstanceType.UNIVER_DOC
+        );
+        if (!documentDataModel) {
+            return false;
+        }
+        const segmentId = getDocumentDrawingSegmentId(documentDataModel, drawingId);
+        return canEditDocumentTargets(this._permissionService, unitId, [
+            ...getDocumentEntityParentPermissionObjectIds(documentDataModel, segmentId, 'drawing', drawingId),
+            getDocumentEntityPermissionObjectId(segmentId, 'drawing', drawingId),
+        ]);
+    }
+
+    private _getDrawingPopupMenuItems(unitId: string, subUnitId: string, drawingId: string, drawingType: number) {
+        const drawing = this._docDrawingService.getDrawingByParam({ unitId, subUnitId, drawingId });
+        const floatingToolbarMenuItems = drawing
+            ? this._floatingToolbarAdapterService.getItems({ unitId, subUnitId, drawing })
+            : null;
+        const editCommandInfo = drawing
+            ? this._drawingAdapterService.getEditDrawingCommandInfo({ unitId, subUnitId, drawing })
+            : null;
+
+        const defaultItems = [
             {
-                label: 'image-popup.edit',
+                label: editCommandInfo?.label ?? 'docs-drawing-ui.image-popup.edit',
                 index: 0,
-                commandId: EditDocDrawingOperation.id,
-                commandParams: { unitId, subUnitId, drawingId },
-                // disable: !!SHEET_EDITOR_UNITS.includes(unitId) || drawingType === DrawingTypeEnum.DRAWING_DOM,
-                disable: true,
+                commandId: editCommandInfo?.commandId ?? EditDocDrawingOperation.id,
+                commandParams: editCommandInfo?.commandParams ?? { unitId, subUnitId, drawingId },
+                disable: editCommandInfo?.disable ?? drawingType === DrawingTypeEnum.DRAWING_DOM,
+                hideOnClick: true,
+                icon: 'DrawingEditIcon',
             },
             {
-                label: 'image-popup.delete',
+                label: 'docs-drawing-ui.image-popup.crop',
                 index: 1,
+                commandId: OpenImageCropOperation.id,
+                commandParams: { unitId, subUnitId, drawingId },
+                disable: drawingType === DrawingTypeEnum.DRAWING_DOM,
+                icon: 'DrawingCropIcon',
+            },
+            {
+                label: 'docs-drawing-ui.image-popup.delete',
+                index: 2,
                 commandId: RemoveDocDrawingCommand.id,
                 commandParams: { unitId, drawings: [{ unitId, subUnitId, drawingId }] },
                 disable: false,
+                icon: 'DrawingDeleteIcon',
             },
             {
-                label: 'image-popup.crop',
-                index: 2,
-                commandId: OpenImageCropOperation.id,
-                commandParams: { unitId, subUnitId, drawingId },
-                disable: true, // TODO: @JOCS, feature is not ready.
-            },
-            {
-                label: 'image-popup.reset',
+                label: 'docs-drawing-ui.image-popup.reset',
                 index: 3,
                 commandId: ImageResetSizeOperation.id,
                 commandParams: [{ unitId, subUnitId, drawingId }],
                 disable: true, // TODO: @JOCS, feature is not ready.
             },
         ];
+
+        return [...(floatingToolbarMenuItems ?? defaultItems), ...this._getFloatingObjectMenuItems()];
+    }
+
+    private _getFloatingObjectMenuItems() {
+        return this._menuManagerService
+            .getFlatMenuByPositionKey(FloatingObjectToolbarPosition.DOC)
+            .flatMap(({ item }, index) => {
+                if (!item || item.type !== MenuItemType.BUTTON || !item.title || typeof item.icon !== 'string') {
+                    return [];
+                }
+
+                return [{
+                    type: 'button' as const,
+                    label: item.title,
+                    index: 100 + index,
+                    commandId: item.commandId ?? item.id,
+                    commandParams: typeof item.params === 'function' ? item.params() : item.params,
+                    disable: false,
+                    icon: item.icon,
+                }];
+            });
     }
 }
+
+function createDocOlePreview(context: IOlePreviewContext): IDisposable {
+    return createOlePreviewViewer({ ...context, onResize: (render) => render.with(DocPageLayoutService).calculatePagePosition(), setReadonly: (permissions, unitId) => setDocumentPermissionValue(permissions, unitId, unitId, UnitAction.Edit, false), register: (viewer) => {
+        viewer.registerPlugin(UniverDocsPlugin);
+        viewer.registerPlugin(UniverDocsUIPlugin);
+        viewer.registerPlugin(UniverDocsDrawingPlugin);
+        viewer.registerPlugin(UniverDocsDrawingUIPlugin);
+    } });
+}
+
+registerOlePreviewRenderer(UniverInstanceType.UNIVER_DOC, createDocOlePreview);

@@ -14,12 +14,24 @@
  * limitations under the License.
  */
 
-import type { ICellData, IInterceptor, IObjectMatrixPrimitiveType, IRange, ISelectionCell, Nullable, Workbook, Worksheet } from '@univerjs/core';
-import type { ISelectionWithStyle } from '../../../basics/selection';
-
-import type { ISetSelectionsOperationParams } from '../../operations/selection.operation';
+import type {
+    ICellData,
+    IInterceptor,
+    IObjectMatrixPrimitiveType,
+    IRange,
+    ISelectionCell,
+    Nullable,
+    Workbook,
+    Worksheet,
+} from '@univerjs/core';
 import { RANGE_TYPE, Rectangle, selectionToArray, Tools } from '@univerjs/core';
-import { IgnoreRangeThemeInterceptorKey, RangeThemeInterceptorId } from '../../../services/sheet-interceptor/interceptor-const';
+import type { ISelectionWithStyle } from '../../../basics/selection';
+import type { ISetSelectionsOperationParams } from '../../operations/selection.operation';
+import {
+    ConditionalFormattingInterceptorId,
+    CopyRangeStylesInterceptorKey,
+    RangeThemeInterceptorId,
+} from '../../../services/sheet-interceptor/interceptor-const';
 import { SetSelectionsOperation } from '../../operations/selection.operation';
 
 export interface IExpandParams {
@@ -126,7 +138,7 @@ export function setEndForRange(range: IRange, rowCount: number, columnCount: num
  * @param range
  * @param worksheet
  */
-export function getPrimaryForRange(range: IRange, worksheet: Worksheet): ISelectionCell {
+export function getPrimaryForRange(range: IRange, worksheet: Pick<Worksheet, 'getMergedCell'>): ISelectionCell {
     const startRow = Number.isNaN(range.startRow) ? 0 : range.startRow;
     const startColumn = Number.isNaN(range.startColumn) ? 0 : range.startColumn;
     const mergedRange = worksheet.getMergedCell(startRow, startColumn);
@@ -161,7 +173,7 @@ export interface IInterval {
 /**
  * Calculate the real length of the intervals
  * @param intervalsObject
- * @returns
+ * @returns The combined length covered by all intervals.
  */
 export function calculateTotalLength(intervalsObject: IInterval): number {
     const points: number[] = [];
@@ -235,7 +247,9 @@ export function createRangeIteratorWithSkipFilteredRows(sheet: Worksheet) {
     };
 }
 
-const ignoreRangeThemeInterceptorFilter = (interceptor: IInterceptor<unknown, unknown>) => interceptor.id !== RangeThemeInterceptorId;
+// Range themes and conditional formatting are reapplied from their own ranges after insertion.
+const copyRangeStylesFilter = (interceptor: IInterceptor<unknown, unknown>) =>
+    interceptor.id !== RangeThemeInterceptorId && interceptor.id !== ConditionalFormattingInterceptorId;
 
 /**
  * Copy the styles of a range of cells to another range. Used for insert row and insert column.
@@ -260,8 +274,8 @@ export function copyRangeStyles(
     for (let row = startRow; row <= endRow; row++) {
         for (let column = startColumn; column <= endColumn; column++) {
             const cell = isRow ?
-                worksheet.getCellWithFilteredInterceptors(sourceRangeIndex, column, IgnoreRangeThemeInterceptorKey, ignoreRangeThemeInterceptorFilter)
-                : worksheet.getCellWithFilteredInterceptors(row, sourceRangeIndex, IgnoreRangeThemeInterceptorKey, ignoreRangeThemeInterceptorFilter);
+                worksheet.getCellWithFilteredInterceptors(sourceRangeIndex, column, CopyRangeStylesInterceptorKey, copyRangeStylesFilter)
+                : worksheet.getCellWithFilteredInterceptors(row, sourceRangeIndex, CopyRangeStylesInterceptorKey, copyRangeStylesFilter);
 
             if (!cell || !cell.s) {
                 continue;
@@ -306,8 +320,8 @@ export function copyRangeStylesWithoutBorder(
     for (let row = startRow; row <= endRow; row++) {
         for (let column = startColumn; column <= endColumn; column++) {
             const cell = isRow
-                ? worksheet.getCellWithFilteredInterceptors(styleRowOrColumn, column, IgnoreRangeThemeInterceptorKey, ignoreRangeThemeInterceptorFilter)
-                : worksheet.getCellWithFilteredInterceptors(row, styleRowOrColumn, IgnoreRangeThemeInterceptorKey, ignoreRangeThemeInterceptorFilter);
+                ? worksheet.getCellWithFilteredInterceptors(styleRowOrColumn, column, CopyRangeStylesInterceptorKey, copyRangeStylesFilter)
+                : worksheet.getCellWithFilteredInterceptors(row, styleRowOrColumn, CopyRangeStylesInterceptorKey, copyRangeStylesFilter);
 
             if (!cell || !cell.s) {
                 continue;

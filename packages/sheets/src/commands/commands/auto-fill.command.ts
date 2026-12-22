@@ -15,22 +15,22 @@
  */
 
 import type { IAccessor, ICommand, IRange } from '@univerjs/core';
+import { CommandType, ICommandService, Injector, IUndoRedoService, IUniverInstanceService, sequenceExecute } from '@univerjs/core';
 import type { ISetRangeValuesMutationParams } from '../mutations/set-range-values.mutation';
-import { CommandType, ICommandService, IUndoRedoService, IUniverInstanceService, sequenceExecute } from '@univerjs/core';
-import { generateNullCellValue } from '../../basics/utils';
+import type { ISheetCommandSharedParams } from '../utils/interface';
+import { generateNullCellValue, getVisibleRanges } from '../../basics/utils';
 import { IAutoFillService } from '../../services/auto-fill/auto-fill.service';
 import { AUTO_FILL_APPLY_TYPE } from '../../services/auto-fill/type';
-import { SheetsSelectionsService } from '../../services/selections';
+import { SheetsSelectionsService } from '../../services/selections/selection.service';
 import { SheetInterceptorService } from '../../services/sheet-interceptor/sheet-interceptor.service';
+import { SheetSkeletonService } from '../../skeleton/skeleton.service';
 import { SetRangeValuesMutation, SetRangeValuesUndoMutationFactory } from '../mutations/set-range-values.mutation';
 import { SetSelectionsOperation } from '../operations/selection.operation';
 import { getSheetCommandTarget } from './utils/target-util';
 
-export interface IAutoFillCommandParams {
+export interface IAutoFillCommandParams extends Partial<ISheetCommandSharedParams> {
     sourceRange: IRange;
     targetRange: IRange;
-    unitId?: string; // if not provided, use current unitId
-    subUnitId?: string; // if not provided, use current subUnitId
     applyType?: AUTO_FILL_APPLY_TYPE; // manual apply type
 }
 
@@ -135,7 +135,7 @@ export const SheetCopyRightCommand: ICommand = {
     handler: async (accessor: IAccessor) => executeSheetCopyFill(accessor, 'right'),
 };
 
-export interface IAutoClearContentCommand {
+export interface IAutoClearContentCommand extends ISheetCommandSharedParams {
     clearRange: IRange;
     selectionRange: IRange;
 }
@@ -145,7 +145,7 @@ export const AutoClearContentCommand: ICommand = {
     type: CommandType.COMMAND,
     // eslint-disable-next-line max-lines-per-function
     handler: async (accessor: IAccessor, params: IAutoClearContentCommand) => {
-        const target = getSheetCommandTarget(accessor.get(IUniverInstanceService));
+        const target = getSheetCommandTarget(accessor.get(IUniverInstanceService), params);
         if (!target) return false;
 
         const commandService = accessor.get(ICommandService);
@@ -156,11 +156,20 @@ export const AutoClearContentCommand: ICommand = {
         const { unitId, subUnitId } = target;
         const { clearRange, selectionRange } = params;
         const { startColumn, startRow } = selectionRange;
+        const injector = accessor.get(Injector);
+        const skeletons = injector.has(SheetSkeletonService) ? injector.get(SheetSkeletonService) : undefined;
+        if (skeletons?.isDisplayProjectionPending(unitId, subUnitId)) {
+            return false;
+        }
+        const display = skeletons?.getDisplaySkeleton(unitId, subUnitId);
+        const ranges = display
+            ? getVisibleRanges([clearRange], accessor, unitId, subUnitId, (row) => display.getRowFiltered(row))
+            : [clearRange];
 
         const clearMutationParams: ISetRangeValuesMutationParams = {
             subUnitId,
             unitId,
-            cellValue: generateNullCellValue([clearRange]),
+            cellValue: generateNullCellValue(ranges),
         };
         const undoClearMutationParams: ISetRangeValuesMutationParams = SetRangeValuesUndoMutationFactory(
             accessor,

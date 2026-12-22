@@ -15,14 +15,16 @@
  */
 
 import type { Nullable } from '@univerjs/core';
-import type { IBaseComment, IThreadComment } from '../types/interfaces/i-thread-comment';
 import { createIdentifier, Disposable } from '@univerjs/core';
+import type { ISetThreadCommentReactionOptions, IThreadCommentReactionResult, IThreadCommentReactionTarget } from '../types/comment-reaction';
+import type { IBaseComment, IThreadComment } from '../types/interfaces/i-thread-comment';
 
 export type ThreadCommentJSON = {
     id: string;
     threadId: string;
     ref: string;
-} & Partial<Omit<IThreadComment, 'id' | 'threadId' | 'ref'>>;
+    children?: Array<Omit<ThreadCommentJSON, 'ref'> & { ref?: string }>;
+} & Partial<Omit<IThreadComment, 'id' | 'threadId' | 'ref' | 'children'>>;
 
 type Success = boolean;
 
@@ -31,15 +33,24 @@ export interface IThreadCommentDataSource {
      * handler for add-comment, throw error means fail and stop the process.
      */
     addComment: (comment: IThreadComment) => Promise<IThreadComment>;
+    /** Query this caller's reaction summary. Never persist the viewer-specific result in a shared snapshot. */
+    getCommentReactions?: (target: IThreadCommentReactionTarget) => Promise<IThreadCommentReactionResult>;
+    /** Set the authenticated caller's membership and return their updated summary. */
+    setCommentReaction?: (options: ISetThreadCommentReactionOptions) => Promise<IThreadCommentReactionResult>;
     /**
-     * handler for update-comment, throw error means fail and stop the process.
+     * Persist the full comment. The optional change set distinguishes a text-only edit from an explicit attachment replacement.
      */
-    updateComment: (comment: IThreadComment) => Promise<Success>;
+    updateComment: (comment: IThreadComment, changes?: Pick<IThreadComment, 'attachments'>) => Promise<Success>;
     resolveComment: (comment: IThreadComment) => Promise<Success>;
     /**
      * handler for delete-comment, throw error means fail and stop the process.
      */
     deleteComment: (unitId: string, subUnitId: string, threadId: string, commentId: string) => Promise<Success>;
+    /**
+     * Delete a complete thread. Legacy data sources can omit this method and
+     * fall back to deleting the root comment through `deleteComment`.
+     */
+    deleteThread?: (unitId: string, subUnitId: string, threadId: string) => Promise<Success>;
     /**
      * handler for batch-fetch-comment, throw error means fail and stop the process.
      */
@@ -60,9 +71,9 @@ export interface IThreadCommentDataSourceService {
      */
     addComment: (comment: IThreadComment) => Promise<IThreadComment>;
     /**
-     * handler for update-comment, throw error means fail and stop the process.
+     * Persist the full comment. The optional change set distinguishes a text-only edit from an explicit attachment replacement.
      */
-    updateComment: (comment: IThreadComment) => Promise<Success>;
+    updateComment: (comment: IThreadComment, changes?: Pick<IThreadComment, 'attachments'>) => Promise<Success>;
     /**
      * handler for resolve-comment, throw error means fail and stop the process.
      */
@@ -71,6 +82,7 @@ export interface IThreadCommentDataSourceService {
      * handler for delete-comment, throw error means fail and stop the process.
      */
     deleteComment: (unitId: string, subUnitId: string, threadId: string, commentId: string) => Promise<Success>;
+    deleteThread?: (unitId: string, subUnitId: string, threadId: string) => Promise<Success>;
     saveToSnapshot: (unitComments: Record<string, IThreadComment[]>, unitId: string) => Record<string, ThreadCommentJSON[]>;
     getThreadComment: (unitId: string, subUnitId: string, threadId: string) => Promise<Nullable<IBaseComment>>;
     listThreadComments: (unitId: string, subUnitId: string, threadId: string[]) => Promise<IBaseComment[] | false>;
@@ -81,6 +93,7 @@ export interface IThreadCommentDataSourceService {
  */
 export class ThreadCommentDataSourceService extends Disposable implements IThreadCommentDataSourceService {
     private _dataSource: Nullable<IThreadCommentDataSource> = null;
+    private readonly _pendingAdds = new Map<string, Promise<IThreadComment>>();
     syncUpdateMutationToColla = true;
 
     set dataSource(dataSource: Nullable<IThreadCommentDataSource>) {
@@ -104,16 +117,31 @@ export class ThreadCommentDataSourceService extends Disposable implements IThrea
         return null;
     }
 
-    async addComment(comment: IThreadComment) {
-        if (this._dataSource) {
-            return this._dataSource.addComment(comment);
+    addComment(comment: IThreadComment): Promise<IThreadComment> {
+        const key = `${comment.unitId}\0${comment.subUnitId}\0${comment.id}`;
+        const pending = this._pendingAdds.get(key);
+        if (pending) {
+            return pending;
         }
-        return { ...comment, threadId: comment.threadId ?? comment.id };
+
+        const request = (async () => {
+            const savedComment = this._dataSource
+                ? await this._dataSource.addComment(comment)
+                : comment;
+            return { ...savedComment, threadId: savedComment.threadId || savedComment.id };
+        })();
+        this._pendingAdds.set(key, request);
+        request.finally(() => {
+            if (this._pendingAdds.get(key) === request) {
+                this._pendingAdds.delete(key);
+            }
+        }).catch(() => undefined);
+        return request;
     }
 
-    async updateComment(comment: IThreadComment) {
+    async updateComment(comment: IThreadComment, changes?: Pick<IThreadComment, 'attachments'>) {
         if (this._dataSource) {
-            return this._dataSource.updateComment(comment);
+            return this._dataSource.updateComment(comment, changes);
         }
         return true;
     }
@@ -132,6 +160,13 @@ export class ThreadCommentDataSourceService extends Disposable implements IThrea
         return true;
     }
 
+    async deleteThread(unitId: string, subUnitId: string, threadId: string) {
+        if (this._dataSource?.deleteThread) {
+            return this._dataSource.deleteThread(unitId, subUnitId, threadId);
+        }
+        return this.deleteComment(unitId, subUnitId, threadId, threadId);
+    }
+
     async listThreadComments(unitId: string, subUnitId: string, threadIds: string[]) {
         if (this.dataSource) {
             return this.dataSource.listComments(unitId, subUnitId, threadIds);
@@ -140,7 +175,7 @@ export class ThreadCommentDataSourceService extends Disposable implements IThrea
         return false;
     }
 
-    saveToSnapshot(unitComments: Record<string, IThreadComment[]>, unitId: string) {
+    saveToSnapshot(unitComments: Record<string, IThreadComment[]>, _unitId: string) {
         if (this._dataSource) {
             const map: Record<string, ThreadCommentJSON[]> = {};
             Object.keys(unitComments).forEach((subUnitId) => {

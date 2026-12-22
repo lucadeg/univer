@@ -17,11 +17,11 @@
 import type enUS from './en-US';
 
 const locale: typeof enUS = {
-    threadCommentUI: {
+    'thread-comment-ui': {
+        mobile: { back: 'Atrás' },
         panel: {
             title: 'Gestión de comentarios',
             empty: 'Aún no hay comentarios',
-            filterEmpty: 'Sin resultados coincidentes',
             reset: 'Restablecer filtro',
             addComment: 'Añadir comentario',
             solved: 'Resuelto',
@@ -29,12 +29,21 @@ const locale: typeof enUS = {
         editor: {
             placeholder: 'Responde o añade a otros con @',
             reply: 'Comentar',
+            cancelReply: 'Cancelar respuesta al comentario',
             cancel: 'Cancelar',
             save: 'Guardar',
+            saveUnconfirmed: 'No se pudo confirmar el guardado. Tu borrador sigue aquí. No se reintentará automáticamente. Revisa el hilo antes de volver a intentarlo.',
         },
         item: {
+            reply: 'Responder',
+            showOriginal: 'Ver comentario original',
+            backToReply: 'Volver a la respuesta',
+            deletedComment: 'Comentario eliminado',
+            markResolved: 'Marcar como resuelto',
+            markUnresolved: 'Marcar como no resuelto',
             edit: 'Editar',
             delete: 'Eliminar este comentario',
+            more: 'Más',
         },
         filter: {
             sheet: {

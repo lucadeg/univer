@@ -14,22 +14,25 @@
  * limitations under the License.
  */
 
+import type { Injector } from '@univerjs/core';
+import type { ComponentType } from 'react';
+import { IConfigService, LifecycleService, LifecycleStages, LocaleService, ThemeService } from '@univerjs/core';
+import { borderBottomClassName, clsx, ConfigContext, ConfigProvider, render } from '@univerjs/design';
+import { useContext, useEffect, useLayoutEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
+import { map } from 'rxjs';
 import type { IUniverUIConfig } from '../../config/config';
 import type { IWorkbenchOptions } from '../../controllers/ui/ui.controller';
-import { IConfigService, LocaleService, ThemeService } from '@univerjs/core';
-import { borderBottomClassName, clsx, ConfigContext, ConfigProvider } from '@univerjs/design';
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { useConfigValue } from '../../components/hooks';
 import { UI_PLUGIN_CONFIG_KEY } from '../../config/config';
 import { BuiltInUIPart } from '../../services/parts/parts.service';
 import { ThemeSwitcherService } from '../../services/theme-switcher/theme-switcher.service';
-import { useDependency } from '../../utils/di';
+import { IWorkbenchService } from '../../services/workbench/workbench.service';
+import { connectInjector, useDependency, useObservable } from '../../utils/di';
 import { ComponentContainer, useComponentsOfPart } from '../components/ComponentContainer';
 import { DesktopContextMenu } from '../components/context-menu/ContextMenu';
-import { GlobalZone } from '../components/global-zone/GlobalZone';
 import { Sidebar } from '../components/sidebar/Sidebar';
-import { ZenZone } from '../components/zen-zone/ZenZone';
+import { WorkbenchSkeleton } from '../components/workbench-skeleton/WorkbenchSkeleton';
+import { useConfigValue, useWorkbenchPortalContainer } from '../hooks/layout';
 
 export interface IUniverWorkbenchProps extends IWorkbenchOptions {
     mountContainer: HTMLElement;
@@ -40,6 +43,24 @@ export interface IUniverWorkbenchProps extends IWorkbenchOptions {
 export function DesktopWorkbench(props: IUniverWorkbenchProps) {
     const uiConfig = useConfigValue<IUniverUIConfig>(UI_PLUGIN_CONFIG_KEY);
     return <DesktopWorkbenchContent {...props} {...uiConfig} />;
+}
+
+export function mountDesktopWorkbench(
+    injector: Injector,
+    options: IWorkbenchOptions,
+    mountContainer: HTMLElement,
+    onRendered: (contentElement: HTMLElement) => void
+): void {
+    const ConnectedApp = connectInjector(DesktopWorkbench, injector) as ComponentType<IUniverWorkbenchProps>;
+
+    render(
+        <ConnectedApp
+            {...options}
+            mountContainer={mountContainer}
+            onRendered={onRendered}
+        />,
+        mountContainer
+    );
 }
 
 export function DesktopWorkbenchContent(props: IUniverWorkbenchProps) {
@@ -55,6 +76,8 @@ export function DesktopWorkbenchContent(props: IUniverWorkbenchProps) {
     } = props;
 
     const localeService = useDependency(LocaleService);
+    const lifecycleService = useDependency(LifecycleService);
+    const workbenchService = useDependency(IWorkbenchService);
     const themeService = useDependency(ThemeService);
     const themeSwitcherService = useDependency(ThemeSwitcherService);
     const contentRef = useRef<HTMLDivElement>(null);
@@ -68,6 +91,9 @@ export function DesktopWorkbenchContent(props: IUniverWorkbenchProps) {
     const leftSidebarComponents = useComponentsOfPart(BuiltInUIPart.LEFT_SIDEBAR);
     const globalComponents = useComponentsOfPart(BuiltInUIPart.GLOBAL);
     const toolbarComponents = useComponentsOfPart(BuiltInUIPart.TOOLBAR);
+    const lifecycleStage = useObservable(lifecycleService.lifecycle$, lifecycleService.stage);
+    const externalSkeletonVisible = useObservable(workbenchService.skeletonVisible$, undefined, true);
+    const ready = lifecycleStage >= LifecycleStages.Ready;
 
     const popupRootId = uiConfig?.popupRootId ?? 'univer-popup-portal';
 
@@ -81,163 +107,141 @@ export function DesktopWorkbenchContent(props: IUniverWorkbenchProps) {
         };
     }, []);
 
-    const [darkMode, setDarkMode] = useState<boolean>(false);
+    const darkMode = useObservable(themeService.darkMode$, themeService.darkMode);
     useLayoutEffect(() => {
-        const sub = themeService.darkMode$.subscribe((darkMode) => {
-            setDarkMode(darkMode);
+        if (darkMode) {
+            document.documentElement.classList.add('univer-dark');
+        } else {
+            document.documentElement.classList.remove('univer-dark');
+        }
+    }, [darkMode]);
 
-            if (darkMode) {
-                document.documentElement.classList.add('univer-dark');
-            } else {
-                document.documentElement.classList.remove('univer-dark');
-            }
-        });
+    const locale = useObservable(
+        () => localeService.localeChanged$.pipe(map(() => localeService.getLocales())),
+        localeService.getLocales(),
+        false,
+        [localeService]
+    );
+    const direction = useObservable(localeService.direction$, localeService.getDirection());
 
-        return () => {
-            sub.unsubscribe();
-        };
-    }, []);
+    const portalContainer = useWorkbenchPortalContainer(mountContainer, direction);
 
     useEffect(() => {
-        if (contentRef.current) {
+        if (portalContainer && ready && contentRef.current) {
             onRendered?.(contentRef.current);
         }
-    }, [onRendered]);
+    }, [portalContainer, ready, onRendered]);
 
-    const [locale, setLocale] = useState(localeService.getLocales());
-    const [direction, setDirection] = useState(localeService.getDirection());
-
-    // Create a portal container for injecting global component themes.
-    const portalContainer = useMemo<HTMLElement>(() => document.createElement('div'), []);
-
-    useEffect(() => {
-        document.body.appendChild(portalContainer);
-
-        const subscriptions = [
-            localeService.localeChanged$.subscribe(() => {
-                setLocale(localeService.getLocales());
-            }),
-            localeService.direction$.subscribe(() => {
-                setDirection(localeService.getDirection());
-            }),
-        ];
-
-        return () => {
-            // batch unsubscribe
-            subscriptions.forEach((subscription) => subscription.unsubscribe());
-
-            // cleanup
-            document.body.removeChild(portalContainer);
-        };
-    }, [localeService, mountContainer, portalContainer]);
-
-    useEffect(() => {
-        portalContainer.dir = direction;
-    }, [direction, portalContainer]);
+    if (!portalContainer) {
+        return null;
+    }
 
     return (
         <ConfigProvider locale={locale?.design} direction={direction} mountContainer={portalContainer}>
-            {/**
-              * IMPORTANT! This `tabIndex` should not be moved. This attribute allows the element to catch
-              * all focusin event merged from its descendants. The DesktopLayoutService would listen to focusin events
-              * bubbled to this element and refocus the input element.
-              */}
-            <div
-                data-u-comp="workbench-layout"
-                className={clsx(`
-                  univer-flex univer-h-full univer-min-h-0 univer-flex-col univer-bg-white
-                  dark:!univer-bg-gray-800
-                `, {
-                    'univer-dark': darkMode,
-                })}
-                tabIndex={-1}
-                onBlur={(e) => e.stopPropagation()}
-                onContextMenu={(e) => e.preventDefault()}
-                dir={direction}
-            >
-                {/* user header */}
+            <div className="univer-relative univer-h-full univer-min-h-0">
+                {/**
+                  * IMPORTANT! This `tabIndex` should not be moved. This attribute allows the element to catch
+                  * all focusin event merged from its descendants. The DesktopLayoutService would listen to focusin events
+                  * bubbled to this element and refocus the input element.
+                  */}
                 <div
-                    className={`
-                      univer-relative univer-flex univer-min-h-0 univer-flex-col univer-bg-white
+                    data-u-comp="workbench-layout"
+                    className={clsx(`
+                      univer-flex univer-h-full univer-min-h-0 univer-flex-col univer-bg-gray-0
                       dark:!univer-bg-gray-800
-                    `}
+                    `, {
+                        'univer-dark': darkMode,
+                    })}
+                    tabIndex={-1}
+                    onBlur={(e) => e.stopPropagation()}
+                    onContextMenu={(e) => e.preventDefault()}
+                    dir={direction}
                 >
-                    <ComponentContainer key="custom-header" components={customHeaderComponents} />
-                </div>
-
-                {/* header */}
-                {header && toolbar && (
-                    <header
-                        data-u-comp="headerbar"
-                        className="univer-relative univer-z-10 univer-w-full univer-overflow-hidden"
-                    >
-                        <ComponentContainer
-                            key="toolbar"
-                            components={toolbarComponents}
-                            sharedProps={{
-                                ribbonType,
-                                headerMenuComponents,
-                                headerMenu,
-                            }}
-                        />
-                    </header>
-                )}
-
-                {/* content */}
-                <section className="univer-relative univer-flex univer-min-h-0 univer-flex-1 univer-flex-col">
+                    {/* user header */}
                     <div
                         className={`
-                          univer-grid univer-h-full univer-grid-cols-[auto_1fr_auto] univer-grid-rows-[100%]
-                          univer-overflow-hidden
+                          univer-relative univer-flex univer-min-h-0 univer-flex-col univer-bg-gray-0
+                          dark:!univer-bg-gray-800
                         `}
                     >
-                        <aside data-u-comp="left-sidebar" className="univer-h-full">
-                            <ComponentContainer key="left-sidebar" components={leftSidebarComponents} />
-                        </aside>
-
-                        <section
-                            className={clsx(`
-                              univer-relative univer-grid univer-flex-1 univer-grid-rows-[auto_1fr]
-                              univer-overflow-hidden univer-bg-white
-                              dark:!univer-bg-gray-800
-                            `, borderBottomClassName)}
-                        >
-                            <header>
-                                {header && <ComponentContainer key="header" components={headerComponents} />}
-                            </header>
-
-                            <section
-                                className={`
-                                  univer-relative univer-overflow-hidden
-                                  dark:!univer-bg-gray-900
-                                `}
-                                ref={contentRef}
-                                data-range-selector
-                                onContextMenu={(e) => e.preventDefault()}
-                            >
-                                <ComponentContainer key="content" components={contentComponents} />
-                            </section>
-
-                        </section>
-
-                        <aside data-u-comp="right-sidebar" className="univer-z-[100] univer-h-full">
-                            <Sidebar />
-                        </aside>
+                        <ComponentContainer key="custom-header" components={customHeaderComponents} />
                     </div>
 
-                    {/* footer */}
-                    {footer && (
-                        <footer>
-                            <ComponentContainer key="footer" components={footerComponents} sharedProps={{ contextMenu }} />
-                        </footer>
+                    {/* header */}
+                    {header && toolbar && (
+                        <header
+                            data-u-comp="headerbar"
+                            className="univer-relative univer-z-10 univer-w-full univer-overflow-hidden"
+                        >
+                            <ComponentContainer
+                                key="toolbar"
+                                components={toolbarComponents}
+                                sharedProps={{
+                                    ribbonType,
+                                    headerMenuComponents,
+                                    headerMenu,
+                                }}
+                            />
+                        </header>
                     )}
-                    <ZenZone />
 
-                </section>
+                    {/* content */}
+                    <section className="univer-relative univer-flex univer-min-h-0 univer-flex-1 univer-flex-col">
+                        <div
+                            className={`
+                              univer-grid univer-h-full univer-grid-cols-[auto_1fr_auto] univer-grid-rows-[100%]
+                              univer-overflow-hidden
+                            `}
+                        >
+                            <aside data-u-comp="left-sidebar" className="univer-h-full">
+                                <ComponentContainer key="left-sidebar" components={leftSidebarComponents} />
+                            </aside>
+
+                            <section
+                                className={clsx(`
+                                  univer-relative univer-grid univer-flex-1 univer-grid-cols-[minmax(0,1fr)]
+                                  univer-grid-rows-[auto_1fr] univer-overflow-hidden univer-bg-gray-0
+                                  dark:!univer-bg-gray-800
+                                `, borderBottomClassName)}
+                            >
+                                <header>
+                                    {header && <ComponentContainer key="header" components={headerComponents} />}
+                                </header>
+
+                                <section
+                                    className={`
+                                      univer-relative univer-overflow-hidden
+                                      dark:!univer-bg-gray-900
+                                    `}
+                                    ref={contentRef}
+                                    data-range-selector
+                                    onContextMenu={(e) => e.preventDefault()}
+                                >
+                                    <ComponentContainer key="content" components={contentComponents} />
+                                </section>
+
+                            </section>
+
+                            <aside data-u-comp="right-sidebar" className="univer-z-[100] univer-h-full">
+                                <Sidebar />
+                            </aside>
+                        </div>
+
+                        {/* footer */}
+                        {footer && (
+                            <footer>
+                                <ComponentContainer key="footer" components={footerComponents} sharedProps={{ contextMenu }} />
+                            </footer>
+                        )}
+                    </section>
+                </div>
+                {(!ready || externalSkeletonVisible) && (
+                    <WorkbenchSkeleton darkMode={darkMode} direction={direction} overlay />
+                )}
             </div>
+
             <div dir={direction}>
                 <ComponentContainer key="global" components={globalComponents} />
-                <GlobalZone />
                 {contextMenu && <DesktopContextMenu />}
                 <FloatingContainer />
                 <div id={popupRootId} />

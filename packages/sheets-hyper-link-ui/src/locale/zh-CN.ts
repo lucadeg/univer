@@ -17,9 +17,9 @@
 import type enUS from './en-US';
 
 const locale: typeof enUS = {
-    hyperLink: {
+    'sheets-hyper-link-ui': {
         form: {
-            editTitle: '编辑链接',
+            tooltip: '提示文字',
             addTitle: '插入链接',
             label: '文本',
             labelPlaceholder: '输入文本',
@@ -38,6 +38,9 @@ const locale: typeof enUS = {
         menu: {
             add: '添加链接',
         },
+        permission: {
+            editErr: '该范围已被保护，目前无编辑权限。如需编辑，请联系创建者。',
+        },
         message: {
             noSheet: '该子表已被删除',
             refError: '错误的引用',
@@ -45,6 +48,8 @@ const locale: typeof enUS = {
             coped: '链接已被复制到剪贴板',
         },
         popup: {
+            title: '超链接',
+            open: '打开链接',
             copy: '复制',
             edit: '编辑',
             cancel: '取消链接',

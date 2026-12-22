@@ -14,4 +14,6 @@
  * limitations under the License.
  */
 
-export const functionCube = [];
+import type { FunctionDefinition } from '../base-function';
+
+export const functionCube: FunctionDefinition[] = [];

@@ -14,8 +14,17 @@
  * limitations under the License.
  */
 
-import type { IRange, IStyleData, Nullable } from '@univerjs/core';
-import type { SheetsTableButtonStateEnum, SheetsTableSortStateEnum, TableColumnDataTypeEnum, TableColumnFilterTypeEnum, TableConditionTypeEnum, TableDateCompareTypeEnum, TableNumberCompareTypeEnum, TableStringCompareTypeEnum } from './enum';
+import type { FilterSelectionMode, IRange, IStyleData, Nullable, RecordValue } from '@univerjs/core';
+import type {
+    SheetsTableButtonStateEnum,
+    SheetsTableSortStateEnum,
+    TableColumnDataTypeEnum,
+    TableColumnFilterTypeEnum,
+    TableConditionTypeEnum,
+    TableDateCompareTypeEnum,
+    TableNumberCompareTypeEnum,
+    TableStringCompareTypeEnum,
+} from './enum';
 
 export interface ITableRange {
     startRow: number;
@@ -35,6 +44,11 @@ export interface ITableOptions {
      * @todo not support yet
      */
     showFooter?: boolean;
+    /**
+     * Whether the table has an AutoFilter control.
+     * @default true
+     */
+    showAutoFilter?: boolean;
     /**
      * The table style id. If the property is empty, the default style will be used.
      * @default: table-default-0 ~ table-default-5
@@ -60,7 +74,11 @@ export interface ITableFilterJSON {
     tableSortInfo?: { columnIndex: number; sortState: SheetsTableSortStateEnum };
 }
 
-export type ITableFilterItem = ITableManualFilterItem | ITableConditionFilterItem;
+export type ITableFilterItem =
+    | ITableManualFilterItem
+    | ITableConditionFilterItem
+    | ITableColorFilterItem
+    | ITableRecordFilterItem;
 export type TableMetaType = Record<string, any>;
 
 /**
@@ -78,6 +96,24 @@ export interface ITableManualFilterItem {
 export interface ITableConditionFilterItem {
     filterType: TableColumnFilterTypeEnum.condition;
     filterInfo: ITableDateFilterInfo | ITableStringFilterInfo | ITableNumberFilterInfo | ITableLogicFilterInfo;
+}
+
+/**
+ * Represents the table filter item, filter data by cell fill or text colors.
+ */
+export interface ITableColorFilterItem {
+    filterType: TableColumnFilterTypeEnum.color;
+    cellFillColors?: Array<string | null>;
+    cellTextColors?: Array<string | null>;
+}
+
+/**
+ * Represents a compact typed value filter. An absent filter represents all values.
+ */
+export interface ITableRecordFilterItem {
+    filterType: TableColumnFilterTypeEnum.record;
+    mode: FilterSelectionMode.Include | FilterSelectionMode.Exclude;
+    values: RecordValue[];
 }
 
 export interface ITableDateFilterInfo {
@@ -117,7 +153,7 @@ export interface ITableAddedEvent {
 
 export interface ITableRangeUpdate {
     newRange: IRange;
-};
+}
 
 export enum IRangeOperationTypeEnum {
     Insert = 'insert',
@@ -137,14 +173,30 @@ export interface ITableRangeRowColOperation {
     columnsJson?: ITableColumnJson[];
 }
 
+/** Changes button visibility without clearing existing filter criteria. */
+export interface ITableFilterButtonConfig {
+    showAutoFilter?: boolean;
+    /** Partial update keyed by stable table column ID, not worksheet column index. */
+    columns?: Record<string, boolean>;
+}
+
+/** Formula is anchored at the first data row; an empty formula stops automatic filling. */
+export interface ITableCalculatedColumnConfig {
+    columnId: string;
+    formula: string;
+    /** Preserve imported array semantics when omitted. */
+    formulaIsArray?: boolean;
+}
+
 export interface ITableSetConfig {
+    calculatedColumn?: ITableCalculatedColumnConfig;
+    filterButtons?: ITableFilterButtonConfig;
     name?: string;
     updateRange?: ITableRangeUpdate;
     rowColOperation?: ITableRangeRowColOperation;
     theme?: string;
-    options?: {
-        showHeader?: boolean;
-    };
+    sortInfo?: ITableFilterJSON['tableSortInfo'];
+    options?: Pick<ITableOptions, 'showHeader' | 'showFooter'>;
 }
 
 interface ITableBaseEvent {
@@ -160,6 +212,7 @@ export interface ITableNameChangedEvent extends ITableBaseEvent {
 export interface ITableRangeChangedEvent extends ITableBaseEvent {
     range: ITableRange;
     oldRange: ITableRange;
+    oldSubUnitId?: string;
 }
 
 export interface ITableThemeChangedEvent extends ITableBaseEvent {
@@ -171,24 +224,26 @@ export type ITableDeletedEvent = ITableAddedEvent & {
     tableStyleId?: string;
 };
 
-export interface ITableRangeChangedEvent {
-    unitId: string;
-    subUnitId: string;
-    tableId: string;
-    range: ITableRange;
-    oldRange: ITableRange;
-}
-
 export interface ITableFilterChangedEvent {
     unitId: string;
     subUnitId: string;
     tableId: string;
+    oldSubUnitId?: string;
 }
 export interface ITableColumnJson {
     dataType: TableColumnDataTypeEnum;
     id: string;
     displayName: string;
     formula: string;
+    formulaIsArray?: boolean;
+    totalsRowLabel?: string;
+    totalsRowFunction?: string;
+    totalsRowFormula?: string;
+    /**
+     * Whether to show the filter button for this table column.
+     * @default true
+     */
+    showFilterButton?: boolean;
     meta: TableMetaType;
     style: IStyleData;
 }
@@ -211,6 +266,7 @@ export interface ITableInfo {
     meta: TableMetaType;
     columns: ITableColumnJson[];
     showHeader: boolean;
+    showAutoFilter: boolean;
 }
 
 export interface ITableInfoWithUnitId extends ITableInfo {

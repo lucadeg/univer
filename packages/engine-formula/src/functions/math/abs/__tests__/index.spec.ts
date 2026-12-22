@@ -14,16 +14,22 @@
  * limitations under the License.
  */
 
-import { describe, expect, it } from 'vitest';
+import { DateSystem } from '@univerjs/core';
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { Abs } from '../index';
+import { getRegisteredFunction } from '../../../__tests__/registered-function-case';
 import { ErrorType } from '../../../../basics/error-type';
 import { ArrayValueObject, transformToValue, transformToValueObject } from '../../../../engine/value-object/array-value-object';
 import { ErrorValueObject } from '../../../../engine/value-object/base-value-object';
 import { BooleanValueObject, NullValueObject, NumberValueObject, StringValueObject } from '../../../../engine/value-object/primitive-object';
 import { FUNCTION_NAMES_MATH } from '../../function-names';
-import { Abs } from '../index';
 
 describe('Test abs function', () => {
-    const testFunction = new Abs(FUNCTION_NAMES_MATH.ABS);
+    let testFunction: Abs;
+
+    beforeEach(() => {
+        testFunction = getRegisteredFunction(FUNCTION_NAMES_MATH.ABS);
+    });
 
     describe('Abs', () => {
         it('Value is normal number', () => {
@@ -36,6 +42,14 @@ describe('Test abs function', () => {
             const value = StringValueObject.create('-0.5');
             const result = testFunction.calculate(value);
             expect(result.getValue()).toBe(0.5);
+        });
+
+        it('uses the date system bound to a date string', () => {
+            const date1900 = StringValueObject.create('1904-1-1').withDateSystem(DateSystem.Date1900);
+            const date1904 = StringValueObject.create('1904-1-1').withDateSystem(DateSystem.Date1904);
+
+            expect(testFunction.calculate(date1900).getValue()).toBe(1462);
+            expect(testFunction.calculate(date1904).getValue()).toBe(0);
         });
 
         it('Value is normal string', () => {

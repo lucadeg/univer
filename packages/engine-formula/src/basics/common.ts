@@ -22,9 +22,11 @@ import type {
     IRange,
     IRowData,
     IUnitRange,
+    IWorkbookCalculationSettings,
     Nullable,
     ObjectMatrix,
     Styles,
+    UniverInstanceType,
 } from '@univerjs/core';
 import type { sequenceNodeType } from '../engine/utils/sequence';
 import type { IImageFormulaInfo } from '../engine/value-object/primitive-object';
@@ -36,6 +38,9 @@ export const ASYNC_OBJECT_CLASS_TYPE = 'asyncObject';
 export const REFERENCE_OBJECT_CLASS_TYPE = 'referenceObject';
 
 export const VALUE_OBJECT_CLASS_TYPE = 'valueObject';
+
+// Remove a worksheet cache value while keeping any newly calculated spill value visible.
+export const CLEAR_IMPORTED_SPILL_CELL: ICellData = { v: null, t: null };
 
 export enum BooleanValue {
     FALSE = 'FALSE',
@@ -92,6 +97,33 @@ export interface IUnitSheetNameMap {
     [unitId: string]: Nullable<{ [sheetName: string]: string }>;
 }
 
+export type FormulaUnitType = UniverInstanceType.UNIVER_SHEET | UniverInstanceType.UNIVER_BASE;
+
+export interface IFormulaUnitNameMapItem {
+    name: string;
+    unitType: FormulaUnitType;
+}
+
+/** Runtime Unit metadata keyed by stable unitId. */
+export interface IFormulaUnitNameMap {
+    [unitId: string]: IFormulaUnitNameMapItem;
+}
+
+export interface IFormulaExternalReferenceBinding {
+    qualifier: string;
+    sourceUnitId: string;
+    sourceUnitType: FormulaUnitType;
+}
+
+export interface IFormulaExternalReferenceResource {
+    references: Record<string, IFormulaExternalReferenceBinding>;
+}
+
+/** Host-scoped External Reference resources keyed by the Host unitId. */
+export interface IFormulaExternalReferences {
+    [hostUnitId: string]: IFormulaExternalReferenceResource;
+}
+
 export interface IUnitSheetIdToNameMap {
     [unitId: string]: Nullable<{ [sheetId: string]: string }>;
 }
@@ -100,8 +132,12 @@ export interface IDirtyUnitSheetNameMap {
     [unitId: string]: Nullable<{ [sheetId: string]: string }>;
 }
 
-export interface IDirtyUnitSheetDefinedNameMap {
-    [unitId: string]: Nullable<{ [name: string]: string }>;
+export interface IDirtyUnitDefinedNameMap {
+    [unitId: string]: Nullable<{ [definedName: string]: string }>;
+}
+
+export interface IDirtyUnitSuperTableMap {
+    [unitId: string]: Nullable<{ [tableName: string]: string }>;
 }
 
 export interface IDirtyUnitFeatureMap {
@@ -190,6 +226,17 @@ export interface ISuperTable {
     sheetId: string;
     titleMap: Map<string, number>;
     range: IRange;
+    /**
+     * Whether the projected range contains a physical header row.
+     * Sheet tables default to true; Base virtual tables store records from row 0.
+     */
+    showHeader?: boolean;
+    /** Whether the projected range contains a physical totals row. */
+    showFooter?: boolean;
+}
+
+export interface ISuperTableData extends Omit<ISuperTable, 'titleMap'> {
+    titleMap: Record<string, number>;
 }
 
 export enum TableOptionType {
@@ -205,17 +252,30 @@ export interface IUnitExcludedCell {
 }
 
 export interface IUnitRowData {
-    [unitId: string]: Nullable<{ [sheetId: string]: IObjectArrayPrimitiveType<Partial<IRowData>> }>;
+    // Calculation transport only: distinguish filter exclusions from manually hidden rows in Workers.
+    [unitId: string]: Nullable<{ [sheetId: string]: IObjectArrayPrimitiveType<Partial<IRowData> & { filtered?: boolean; subtotalFiltered?: boolean }> }>;
 }
 
 export interface IFormulaDatasetConfig {
+    /** Effective region captured for this calculation request. */
+    region?: string;
+    /** Sheet metadata changed; rebind and calculate affected references without forcing all formulas. */
+    dirtyReferenceUnits?: string[];
+    /** Recalculate iteration-sensitive groups and their dependents in these workbooks. */
+    dirtyCalculationRegion?: boolean;
+    dirtyIterationUnits?: string[];
+    /** Snapshot replay limits calculation to affected cycles and their required precedents. */
+    calculateCircularOnly?: boolean;
+    /** Finalize replay by calculating ordinary formulas without advancing complete circular caches. */
+    preserveCircularUnits?: string[];
     formulaData: IFormulaData;
     arrayFormulaCellData: IArrayFormulaUnitCellType;
     arrayFormulaRange: IArrayFormulaRangeType;
     forceCalculate: boolean;
     dirtyRanges: IUnitRange[];
     dirtyNameMap: IDirtyUnitSheetNameMap;
-    dirtyDefinedNameMap: IDirtyUnitSheetNameMap;
+    dirtyDefinedNameMap: IDirtyUnitDefinedNameMap;
+    dirtySuperTableMap?: IDirtyUnitSuperTableMap;
     dirtyUnitFeatureMap: IDirtyUnitFeatureMap;
     dirtyUnitOtherFormulaMap: IDirtyUnitOtherFormulaMap;
     clearDependencyTreeCache?: IUnitSheetIdToNameMap;
@@ -223,9 +283,13 @@ export interface IFormulaDatasetConfig {
     allUnitData?: IUnitData;
     unitStylesData?: IUnitStylesData;
     unitSheetNameMap?: IUnitSheetNameMap;
-    maxIteration?: number;
+    unitNameMap?: IFormulaUnitNameMap;
+    externalReferences?: IFormulaExternalReferences;
+    calculationSettings?: Record<string, IWorkbookCalculationSettings>;
     isCalculateTreeModel?: boolean;
     rowData?: IUnitRowData; // Include rows hidden by filters
+    /** Effective filter exclusions by workbook and sheet. An empty array overrides public filters. */
+    filteredOutRows?: Readonly<Record<string, Readonly<Record<string, readonly number[]>>>>;
 }
 
 export enum ConcatenateType {

@@ -17,11 +17,11 @@
 import type enUS from './en-US';
 
 const locale: typeof enUS = {
-    threadCommentUI: {
+    'thread-comment-ui': {
+        mobile: { back: '戻る' },
         panel: {
             title: 'コメント管理',
             empty: 'まだコメントはありません',
-            filterEmpty: '一致する結果がありません',
             reset: 'フィルタをリセット',
             addComment: 'コメントを追加',
             solved: '解決済み',
@@ -29,12 +29,21 @@ const locale: typeof enUS = {
         editor: {
             placeholder: '返信または@で他のユーザーを追加',
             reply: '返信',
+            cancelReply: '返信先を解除',
             cancel: 'キャンセル',
             save: '保存',
+            saveUnconfirmed: 'コメントの保存を確認できませんでした。下書きは残っています。自動再試行は行いません。コメントを確認してから、必要に応じて再試行してください。',
         },
         item: {
+            reply: '返信',
+            showOriginal: '元のコメントを表示',
+            backToReply: '返信に戻る',
+            deletedComment: '削除されたコメント',
+            markResolved: '解決済みにする',
+            markUnresolved: '未解決にする',
             edit: '編集',
             delete: 'コメントを削除',
+            more: 'もっと見る',
         },
         filter: {
             sheet: {

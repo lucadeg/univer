@@ -14,25 +14,57 @@
  * limitations under the License.
  */
 
-import type { DataValidationOperator, DataValidationType, IDataValidationRule, IDataValidationRuleOptions, Injector, IRange, Workbook, Worksheet } from '@univerjs/core';
-import type { IRemoveSheetDataValidationCommandParams, IUpdateSheetDataValidationOptionsCommandParams, IUpdateSheetDataValidationRangeCommandParams, IUpdateSheetDataValidationSettingCommandParams } from '@univerjs/sheets-data-validation';
-import { DataValidationErrorStyle, ICommandService, IUniverInstanceService } from '@univerjs/core';
-import { DataValidationModel, getRuleOptions } from '@univerjs/data-validation';
-import { RemoveSheetDataValidationCommand, UpdateSheetDataValidationOptionsCommand, UpdateSheetDataValidationRangeCommand, UpdateSheetDataValidationSettingCommand } from '@univerjs/sheets-data-validation';
+import type {
+    DataValidationOperator,
+    IDataValidationRule,
+    IDataValidationRuleOptions,
+    Injector,
+    IRange,
+    Workbook,
+    Worksheet,
+} from '@univerjs/core';
+import type {
+    IRemoveSheetDataValidationCommandParams,
+    IUpdateSheetDataValidationOptionsCommandParams,
+    IUpdateSheetDataValidationRangeCommandParams,
+    IUpdateSheetDataValidationSettingCommandParams,
+} from '@univerjs/sheets-data-validation';
+import { DataValidationErrorStyle, DataValidationType, ICommandService, IUniverInstanceService, Tools } from '@univerjs/core';
+import { DataValidationModel, DataValidatorRegistryService, getRuleOptions } from '@univerjs/data-validation';
+import {
+    RemoveSheetDataValidationCommand,
+    UpdateSheetDataValidationOptionsCommand,
+    UpdateSheetDataValidationRangeCommand,
+    UpdateSheetDataValidationSettingCommand,
+} from '@univerjs/sheets-data-validation';
 import { FRange } from '@univerjs/sheets/facade';
-import { FDataValidationBuilder } from './f-data-validation-builder';
+import { copyValidationRule, FDataValidationBuilder } from './f-data-validation-builder';
+
+// Detached rules do not have an injector to look up a validator's operators.
+const NON_COMPARISON_TYPES = new Set([
+    DataValidationType.ANY,
+    DataValidationType.CHECKBOX,
+    DataValidationType.CUSTOM,
+    DataValidationType.LIST,
+    DataValidationType.LIST_MULTIPLE,
+    DataValidationType.NONE,
+]);
 
 /**
  * @hideconstructor
  */
 export class FDataValidation {
+    /**
+     * The underlying validation rule data. Use the Facade setters to update a rule attached to a worksheet.
+     */
     rule: IDataValidationRule;
     private _worksheet: Worksheet | undefined;
     private _injector: Injector | undefined;
 
     constructor(rule: IDataValidationRule, worksheet?: Worksheet, _injector?: Injector) {
         this._injector = _injector;
-        this.rule = rule;
+        // Applied rules can also be held by an undo or redo mutation.
+        this.rule = worksheet ? Tools.deepClone(rule) : rule;
         this._worksheet = worksheet;
     }
 
@@ -42,7 +74,8 @@ export class FDataValidation {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const rules = fWorksheet.getDataValidations();
      * rules.forEach((rule) => {
      *   console.log(rule, rule.getAllowInvalid());
@@ -50,7 +83,7 @@ export class FDataValidation {
      * ```
      */
     getAllowInvalid(): boolean {
-        return this.rule.errorStyle !== DataValidationErrorStyle.STOP;
+        return this.rule.showErrorMessage === false || this.rule.errorStyle !== DataValidationErrorStyle.STOP;
     };
 
     /**
@@ -59,7 +92,8 @@ export class FDataValidation {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const rules = fWorksheet.getDataValidations();
      * rules.forEach((rule) => {
      *   console.log(rule, rule.getCriteriaType());
@@ -76,7 +110,8 @@ export class FDataValidation {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const rules = fWorksheet.getDataValidations();
      * rules.forEach((rule) => {
      *   console.log(rule);
@@ -96,7 +131,8 @@ export class FDataValidation {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B10');
      * const rule = univerAPI.newDataValidation()
      *   .requireNumberBetween(1, 10)
@@ -120,7 +156,8 @@ export class FDataValidation {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B10');
      * const rule = univerAPI.newDataValidation()
      *   .requireNumberBetween(1, 10)
@@ -143,7 +180,7 @@ export class FDataValidation {
      * ```
      */
     copy(): FDataValidationBuilder {
-        return new FDataValidationBuilder(this.rule);
+        return new FDataValidationBuilder(copyValidationRule(this.rule, this.getUnitId()));
     }
 
     /**
@@ -152,7 +189,8 @@ export class FDataValidation {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const rules = fWorksheet.getDataValidations();
      * rules.forEach((rule) => {
      *   console.log(rule, rule.getApplied());
@@ -182,7 +220,8 @@ export class FDataValidation {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const rules = fWorksheet.getDataValidations();
      * rules.forEach((rule) => {
      *   console.log(rule);
@@ -203,12 +242,13 @@ export class FDataValidation {
     }
 
     /**
-     * Gets the unit ID of the worksheet
-     * @returns {string | undefined} The unit ID of the worksheet
+     * Gets the unit ID of the workbook
+     * @returns {string | undefined} The unit ID of the workbook
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B10');
      * console.log(fRange.getDataValidation().getUnitId());
      * ```
@@ -223,7 +263,8 @@ export class FDataValidation {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B10');
      * console.log(fRange.getDataValidation().getSheetId());
      * ```
@@ -241,7 +282,8 @@ export class FDataValidation {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Create a new data validation rule that requires a number equal to 20 for the range A1:B10
      * const fRange = fWorksheet.getRange('A1:B10');
@@ -258,6 +300,9 @@ export class FDataValidation {
      * ```
      */
     setCriteria(type: DataValidationType, values: [DataValidationOperator, string, string], allowBlank = true): FDataValidation {
+        const validator = this._injector?.get(DataValidatorRegistryService).getValidatorItem(type);
+        const hasOperators = validator ? validator.operators.length > 0 : !NON_COMPARISON_TYPES.has(type);
+        const operator = hasOperators ? values[0] : undefined;
         if (this.getApplied()) {
             const commandService = this._injector!.get(ICommandService);
             const res = commandService.syncExecuteCommand(UpdateSheetDataValidationSettingCommand.id, {
@@ -265,10 +310,10 @@ export class FDataValidation {
                 subUnitId: this.getSheetId(),
                 ruleId: this.rule.uid,
                 setting: {
-                    operator: values[0],
+                    operator,
                     formula1: values[1],
                     formula2: values[2],
-                    type: this.rule.type,
+                    type,
                     allowBlank,
                 },
             } as IUpdateSheetDataValidationSettingCommandParams);
@@ -278,7 +323,7 @@ export class FDataValidation {
             }
         }
 
-        this.rule.operator = values[0];
+        this.rule.operator = operator;
         this.rule.formula1 = values[1];
         this.rule.formula2 = values[2];
         this.rule.type = type;
@@ -294,7 +339,8 @@ export class FDataValidation {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Create a new data validation rule that requires a number equal to 20 for the range A1:B10
      * const fRange = fWorksheet.getRange('A1:B10');
@@ -340,7 +386,8 @@ export class FDataValidation {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Create a new data validation rule that requires a number equal to 20 for the range A1:B10
      * const fRange = fWorksheet.getRange('A1:B10');
@@ -379,7 +426,8 @@ export class FDataValidation {
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Create a new data validation rule that requires a number equal to 20 for the range A1:B10
      * const fRange = fWorksheet.getRange('A1:B10');

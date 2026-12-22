@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import type { ICellWithCoord, IDisposable, ISelectionCell, Nullable } from '@univerjs/core';
+import type { ICellWithCoord, IDisposable, INeedCheckDisposable, Injector, ISelectionCell, Nullable } from '@univerjs/core';
 import type { ISelectionStyle, ISheetLocation } from '@univerjs/sheets';
 import type { ICanvasPopup, ICellAlert, IDropdownParam } from '@univerjs/sheets-ui';
 import type { ComponentType } from '@univerjs/ui';
@@ -23,18 +23,20 @@ import { IRenderManagerService } from '@univerjs/engine-render';
 import { CellAlertManagerService, IMarkSelectionService, ISheetCellDropdownManagerService, ISheetClipboardService, SheetCanvasPopManagerService, SheetSkeletonManagerService } from '@univerjs/sheets-ui';
 import { FRange } from '@univerjs/sheets/facade';
 import { ComponentManager } from '@univerjs/ui';
+import { skip } from 'rxjs';
 
 export interface IFComponentKey {
     /**
      * The key of the component to be rendered in the popup.
-     * if key is a string, it will be query from the component registry.
-     * if key is a React or Vue3 component, it will be rendered directly.
+     * If key is a string, it will be queried from the component registry.
+     * If key is a component, it will be registered temporarily with the specified framework.
      */
     componentKey: string | ComponentType;
     /**
-     * If componentKey is a Vue3 component, this must be set to true
+     * The framework adapter used to render a direct component.
+     * Defaults to `react`.
      */
-    isVue3?: boolean;
+    framework?: string;
 }
 
 export interface IFCanvasPopup extends Omit<ICanvasPopup, 'componentKey'>, IFComponentKey { }
@@ -49,7 +51,8 @@ interface IFRangeSheetsUIMixin {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('H6');
      * console.log(fRange.getCell());
      * ```
@@ -62,7 +65,8 @@ interface IFRangeSheetsUIMixin {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('H6');
      * console.log(fRange.getCellRect());
      * ```
@@ -75,7 +79,8 @@ interface IFRangeSheetsUIMixin {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * fRange.setValues([
      *   [1, 2],
@@ -88,7 +93,8 @@ interface IFRangeSheetsUIMixin {
 
     /**
      * Attach a popup to the start cell of current range.
-     * If current worksheet is not active, the popup will not be shown.
+     * The popup is shown only while the current worksheet is active; it is removed when another
+     * worksheet becomes active and attached again when the current worksheet becomes active again.
      * Be careful to manager the detach disposable object, if not dispose correctly, it might memory leaks.
      * @param {IFCanvasPopup} popup The popup to attach
      * @returns {Nullable<IDisposable>} The disposable object to detach the popup, if the popup is not attached, return `null`.
@@ -107,7 +113,8 @@ interface IFRangeSheetsUIMixin {
      *
      * // Attach the popup to the start cell of range C3:E5
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('C3:E5');
      * const disposable = fRange.attachPopup({
      *   componentKey: 'myPopup'
@@ -129,7 +136,8 @@ interface IFRangeSheetsUIMixin {
      * ```ts
      * // Attach an alert popup to the start cell of range C3:E5
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('C3:E5');
      *
      * const disposable = fRange.attachAlertPopup({
@@ -148,8 +156,10 @@ interface IFRangeSheetsUIMixin {
 
     /**
      * Attach a DOM popup to the current range.
-     * @param {IFCanvasPopup} alert The alert to attach
-     * @returns {Nullable<IDisposable>} The disposable object to detach the alert.
+     * The popup is shown only while the current worksheet is active; it is removed when another
+     * worksheet becomes active and attached again when the current worksheet becomes active again.
+     * @param {IFCanvasPopup} popup The popup to attach.
+     * @returns {Nullable<IDisposable>} A disposable that detaches the popup, or `null` if the popup cannot be attached.
      * @example
      * ```ts
      * // Register a custom popup component
@@ -165,7 +175,8 @@ interface IFRangeSheetsUIMixin {
      *
      * // Attach the popup to the range C3:E5
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('C3:E5');
      * const disposable = fRange.attachRangePopup({
      *   componentKey: 'myPopup',
@@ -177,13 +188,14 @@ interface IFRangeSheetsUIMixin {
 
     /**
      * Highlight the range with the specified style and primary cell.
-     * @param {Nullable<Partial<ISelectionStyle>>} style - style for highlight range.
-     * @param {Nullable<ISelectionCell>} primary - primary cell for highlight range.
+     * @param {Nullable<Partial<ISelectionStyle>>} [style] - style for highlight range.
+     * @param {Nullable<ISelectionCell>} [primary] - primary cell for highlight range.
      * @returns {IDisposable} The disposable object to remove the highlight.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Highlight the range C3:E5 with default style
      * const fRange = fWorksheet.getRange('C3:E5');
@@ -219,7 +231,8 @@ interface IFRangeSheetsUIMixin {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('C3:E5');
      * fRange.showDropdown({ type: 'list', props: { options: [{ label: 'Option 1', value: 'option1' }, { label: 'Option 2', value: 'option2' }] } });
      * ```
@@ -233,7 +246,7 @@ class FRangeSheetsUIMixin extends FRange implements IFRangeSheetsUIMixin {
         const logService = this._injector.get(ILogService);
         const unitId = this._workbook.getUnitId();
         const subUnitId = this._worksheet.getSheetId();
-        const render = renderManagerService.getRenderById(unitId);
+        const render = renderManagerService.getRenderUnitById(unitId);
         const skeleton = render?.with(SheetSkeletonManagerService).getSkeletonParam(subUnitId)?.skeleton;
         if (!skeleton) {
             logService.error('[Facade]: `FRange.getCell` can only be called in current worksheet');
@@ -267,20 +280,25 @@ class FRangeSheetsUIMixin extends FRange implements IFRangeSheetsUIMixin {
 
         const { key, disposableCollection } = transformComponentKey(popup, this._injector.get(ComponentManager));
         const sheetsPopupService = this._injector.get(SheetCanvasPopManagerService);
-        const disposePopup = sheetsPopupService.attachPopupToCell(
-            this._range.startRow,
-            this._range.startColumn,
-            { ...popup, componentKey: key },
-            this.getUnitId(),
-            this._worksheet.getSheetId()
-        );
-        if (disposePopup) {
-            disposableCollection.add(disposePopup);
-            return disposableCollection;
+        const attached = attachSheetBoundPopup({
+            injector: this._injector,
+            unitId: this.getUnitId(),
+            subUnitId: this._worksheet.getSheetId(),
+            attach: () => sheetsPopupService.attachPopupToCell(
+                this._range.startRow,
+                this._range.startColumn,
+                { ...popup, componentKey: key },
+                this.getUnitId(),
+                this._worksheet.getSheetId()
+            ),
+            disposableCollection,
+        });
+        if (!attached) {
+            disposableCollection.dispose();
+            return null;
         }
 
-        disposableCollection.dispose();
-        return null;
+        return disposableCollection;
     }
 
     override attachAlertPopup(alert: Omit<ICellAlert, 'location'>): IDisposable {
@@ -308,11 +326,12 @@ class FRangeSheetsUIMixin extends FRange implements IFRangeSheetsUIMixin {
     /**
      * attachRangePopup
      * @param popup
-     * @returns {IDisposable} disposable
+     * @returns {Nullable<IDisposable>} A disposable that detaches the popup, or `null` if the popup cannot be attached.
      * @example
      * ```typescript
-     * let sheet = univerAPI.getActiveWorkbook().getActiveSheet();
-     * let range = sheet.getRange(2, 2, 3, 3);
+     * let fWorksheet = univerAPI.getActiveWorkbook().getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
+     * let range = fWorksheet.getRange(2, 2, 3, 3);
      * univerAPI.getActiveWorkbook().setActiveRange(range);
      * let disposable = range.attachRangePopup({
      *   componentKey: 'univer.sheet.single-dom-popup',
@@ -327,19 +346,24 @@ class FRangeSheetsUIMixin extends FRange implements IFRangeSheetsUIMixin {
 
         const { key, disposableCollection } = transformComponentKey(popup, this._injector.get(ComponentManager));
         const sheetsPopupService = this._injector.get(SheetCanvasPopManagerService);
-        const disposePopup = sheetsPopupService.attachRangePopup(
-            this._range,
-            { ...popup, componentKey: key },
-            this.getUnitId(),
-            this._worksheet.getSheetId()
-        );
-        if (disposePopup) {
-            disposableCollection.add(disposePopup);
-            return disposableCollection;
+        const attached = attachSheetBoundPopup({
+            injector: this._injector,
+            unitId: this.getUnitId(),
+            subUnitId: this._worksheet.getSheetId(),
+            attach: () => sheetsPopupService.attachRangePopup(
+                this._range,
+                { ...popup, componentKey: key },
+                this.getUnitId(),
+                this._worksheet.getSheetId()
+            ),
+            disposableCollection,
+        });
+        if (!attached) {
+            disposableCollection.dispose();
+            return null;
         }
 
-        disposableCollection.dispose();
-        return null;
+        return disposableCollection;
     }
 
     override highlight(style?: Nullable<Partial<ISelectionStyle>>, primary?: Nullable<ISelectionCell>): IDisposable {
@@ -362,8 +386,50 @@ class FRangeSheetsUIMixin extends FRange implements IFRangeSheetsUIMixin {
 
 FRange.extend(FRangeSheetsUIMixin);
 declare module '@univerjs/sheets/facade' {
-    // eslint-disable-next-line ts/naming-convention
     interface FRange extends IFRangeSheetsUIMixin { }
+}
+
+/**
+ * A facade popup belongs to the worksheet it was attached to: it is detached while another worksheet is
+ * active and attached again when its own worksheet becomes current. `currentSkeleton$` is used because it
+ * fires after the worksheet's scroll offset has been restored, which the popup anchor depends on.
+ * @returns `false` when the popup cannot be attached at all.
+ */
+function attachSheetBoundPopup(params: {
+    injector: Injector;
+    unitId: string;
+    subUnitId: string;
+    attach: () => Nullable<INeedCheckDisposable>;
+    disposableCollection: DisposableCollection;
+}): boolean {
+    const { injector, unitId, subUnitId, attach, disposableCollection } = params;
+    const popup = attach();
+    if (!popup) {
+        return false;
+    }
+
+    let current: Nullable<INeedCheckDisposable> = popup;
+    disposableCollection.add(toDisposable(() => {
+        current?.dispose();
+        current = null;
+    }));
+
+    const render = injector.get(IRenderManagerService).getRenderUnitById(unitId);
+    if (!render) {
+        return true;
+    }
+
+    disposableCollection.add(render.with(SheetSkeletonManagerService).currentSkeleton$.pipe(skip(1)).subscribe((skeletonParam) => {
+        // `null` means the render switched to a chart sheet, which is another sheet as well.
+        if (skeletonParam?.sheetId === subUnitId) {
+            current = current ?? attach();
+        } else {
+            current?.dispose();
+            current = null;
+        }
+    }));
+
+    return true;
 }
 
 /**
@@ -373,14 +439,15 @@ declare module '@univerjs/sheets/facade' {
  * @returns {string} The transformed component key.
  */
 export function transformComponentKey(component: IFComponentKey, componentManager: ComponentManager): { key: string; disposableCollection: DisposableCollection } {
-    const { componentKey, isVue3 } = component;
+    const { componentKey, framework } = component;
     let key: string;
     const disposableCollection = new DisposableCollection();
     if (typeof componentKey === 'string') {
         key = componentKey;
     } else {
-        key = `External_${generateRandomId(6)}`;
-        disposableCollection.add(componentManager.register(key, componentKey, { framework: isVue3 ? 'vue3' : 'react' }));
+        const resolvedFramework = framework ?? 'react';
+        key = resolvedFramework === 'web-component' ? `external-${generateRandomId(6).toLowerCase()}` : `External_${generateRandomId(6)}`;
+        disposableCollection.add(componentManager.register(key, componentKey, { framework: resolvedFramework }));
     }
 
     return {

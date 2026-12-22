@@ -74,13 +74,10 @@ export class FBaseInitialable extends Disposable {
         const manual = Boolean(Ctor[ManualInitSymbol]); // <— Enable manual control only when this class (and its subclasses) is active.
         if (manual) return;
 
-        // eslint-disable-next-line ts/no-this-alias
-        const self = this;
-
         const initializers = Object.getPrototypeOf(this)[InitializerSymbol];
         if (initializers) {
-            initializers.forEach(function (fn: (_injector: Injector) => void) {
-                fn.apply(self, [_injector]);
+            initializers.forEach((fn: (_injector: Injector) => void) => {
+                fn.apply(this, [_injector]);
             });
         }
     }
@@ -115,8 +112,13 @@ export class FBaseInitialable extends Disposable {
 
                 initializers.push(source.prototype._initialize);
             } else if (name !== 'constructor') {
-                // @ts-ignore
-                this.prototype[name] = source.prototype[name];
+                const descriptor = Object.getOwnPropertyDescriptor(source.prototype, name);
+                if (descriptor) {
+                    Object.defineProperty(this.prototype, name, descriptor);
+                } else {
+                    // @ts-ignore
+                    this.prototype[name] = source.prototype[name];
+                }
             }
         });
 

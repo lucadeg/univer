@@ -33,6 +33,7 @@ import { IRenderManagerService } from '@univerjs/engine-render';
 import {
     AddMergeUndoMutationFactory,
     AddWorksheetMergeMutation,
+    ClearSelectionFormatCommand,
     getAddMergeMutationRangeByType,
     getClearContentMutationParamsForRanges,
     RemoveMergeUndoMutationFactory,
@@ -42,10 +43,15 @@ import {
     SetRangeValuesMutation,
     SetRangeValuesUndoMutationFactory,
     SetSelectionsOperation,
+    SetStyleCommand,
     SheetInterceptorService,
     SheetsSelectionsService,
 } from '@univerjs/sheets';
+import { FormatPainterSessionService } from '@univerjs/ui';
+import { tap } from 'rxjs';
+import { ApplyFormatPainterCommand } from '../../commands/commands/set-format-painter.command';
 import { checkCellContentInRanges } from '../../common/utils';
+import { ClearSelectionFormatMenuItemFactory } from '../../menu/clear.menu';
 import { FormatPainterStatus, IFormatPainterService } from '../../services/format-painter/format-painter.service';
 
 export class FormatPainterController extends Disposable {
@@ -65,6 +71,42 @@ export class FormatPainterController extends Disposable {
 
     private _initialize() {
         this._addDefaultHook();
+        const session = this._injector.get(FormatPainterSessionService);
+        let disabled = true;
+        const disabled$ = this._injector.invoke(ClearSelectionFormatMenuItemFactory).disabled$!;
+        this.disposeWithMe(session.register({
+            id: 'sheet-cells',
+            priority: 0,
+            clear: () => this._commandService.executeCommand(ClearSelectionFormatCommand.id),
+            changes$: disabled$.pipe(tap((value) => { disabled = value; })),
+            isActive: () => this._univerInstanceService.getFocusedUnit()?.type === UniverInstanceType.UNIVER_SHEET,
+            canStart: () => !disabled && !!this._selectionManagerService.getCurrentLastSelection(),
+            capture: () => {
+                const workbook = this._univerInstanceService.getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET);
+                const format = this._collectSelectionRangeFormat();
+                if (!workbook || !format) {
+                    return null;
+                }
+                this._formatPainterService.setSelectionFormat(format);
+                return {
+                    unitId: workbook.getUnitId(),
+                    apply: (target) => !!target.subUnitId && !!target.range && this._commandService.executeCommand(
+                        ApplyFormatPainterCommand.id,
+                        target
+                    ),
+                    onModeChange: (mode) => this._formatPainterService.setStatus({
+                        off: FormatPainterStatus.OFF,
+                        once: FormatPainterStatus.ONCE,
+                        continuous: FormatPainterStatus.INFINITE,
+                    }[mode]),
+                };
+            },
+        }));
+        this.disposeWithMe(this._formatPainterService.status$.subscribe((status) => {
+            if (status === FormatPainterStatus.OFF && session.isActive('sheet-cells')) {
+                session.cancel();
+            }
+        }));
     }
 
     private _addDefaultHook() {
@@ -73,7 +115,7 @@ export class FormatPainterController extends Disposable {
             priority: 0,
             isDefaultHook: true,
             onStatusChange: (status: FormatPainterStatus) => {
-                if (status !== FormatPainterStatus.OFF) {
+                if (status !== FormatPainterStatus.OFF && !this._injector.get(FormatPainterSessionService).isActive('sheet-cells')) {
                     const format = this._collectSelectionRangeFormat();
                     if (format) {
                         this._formatPainterService.setSelectionFormat(format);
@@ -92,7 +134,7 @@ export class FormatPainterController extends Disposable {
         const range = selection?.range;
         if (!range) return null;
         const { startRow, endRow, startColumn, endColumn } = range;
-        const workbook = this._univerInstanceService.getCurrentUnitForType<Workbook>(UniverInstanceType.UNIVER_SHEET)!;
+        const workbook = this._univerInstanceService.getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET)!;
         const worksheet = workbook?.getActiveSheet();
         if (!worksheet) return null;
         const cellData = worksheet.getCellMatrix();
@@ -103,7 +145,7 @@ export class FormatPainterController extends Disposable {
         for (let r = startRow; r <= endRow; r++) {
             for (let c = startColumn; c <= endColumn; c++) {
                 const cell = cellData.getValue(r, c) as ICellData;
-                stylesMatrix.setValue(r, c, styles.getStyleByCell(cell) || {});
+                stylesMatrix.setValue(r, c, Tools.deepClone(styles.getStyleByCell(cell) || {}));
                 const { isMergedMainCell, ...mergeInfo } = worksheet.getCellInfoInMergeData(r, c);
                 if (isMergedMainCell) {
                     merges.push({
@@ -205,11 +247,13 @@ export class FormatPainterController extends Disposable {
         const clearStyleMutationParams: ISetRangeValuesMutationParams = {
             subUnitId,
             unitId,
+            trigger: SetStyleCommand.id,
             cellValue: clearCellValue.getMatrix(),
         };
         const setRangeValuesMutationParams: ISetRangeValuesMutationParams = {
             subUnitId,
             unitId,
+            trigger: SetStyleCommand.id,
             cellValue: cellValue.getMatrix(),
         };
         const undoSetRangeValuesMutationParams: ISetRangeValuesMutationParams = this._injector.invoke(

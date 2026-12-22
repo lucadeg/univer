@@ -15,7 +15,7 @@
  */
 
 import type { ICommandInfo } from '@univerjs/core';
-import { BehaviorSubject } from 'rxjs';
+import { DesktopLogService, ILogService, Injector } from '@univerjs/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     SetCellFormulaDependencyCalculationMutation,
@@ -33,10 +33,12 @@ import {
     SetQueryFormulaDependencyResultMutation,
     SetTriggerFormulaCalculationStartMutation,
 } from '../../commands/mutations/set-formula-calculation.mutation';
-import { ENGINE_FORMULA_CYCLE_REFERENCE_COUNT, ENGINE_FORMULA_RETURN_DEPENDENCY_TREE } from '../../config/config';
+import { ENGINE_FORMULA_RETURN_DEPENDENCY_TREE } from '../../config/config';
+import { FormulaCalculationSessionService } from '../../services/formula/formula-calculation-session.service';
 import { FFormula } from '../f-formula';
 
 interface ICommandServiceMock {
+    hasCommand: ReturnType<typeof vi.fn>;
     executeCommand: ReturnType<typeof vi.fn>;
     onCommandExecuted: (callback: (commandInfo: ICommandInfo) => void) => { dispose: () => void };
     emit: (id: string, params?: unknown) => void;
@@ -45,6 +47,7 @@ interface ICommandServiceMock {
 function createCommandServiceMock(): ICommandServiceMock {
     const callbacks = new Set<(commandInfo: ICommandInfo) => void>();
     return {
+        hasCommand: vi.fn(() => true),
         executeCommand: vi.fn(async () => true),
         onCommandExecuted: (callback: (commandInfo: ICommandInfo) => void) => {
             callbacks.add(callback);
@@ -58,7 +61,7 @@ function createCommandServiceMock(): ICommandServiceMock {
     };
 }
 
-function createFFormula(computingStatusService?: { computingStatus: boolean; computingStatus$: BehaviorSubject<boolean> }) {
+function createFFormula() {
     const commandService = createCommandServiceMock();
     const configService = {
         setConfig: vi.fn(),
@@ -77,13 +80,14 @@ function createFFormula(computingStatusService?: { computingStatus: boolean; com
     const superTableService = {
         getTable: vi.fn(() => undefined),
     };
-    const injector = {
-        get: vi.fn(() => computingStatusService),
-    };
+    const injector = new Injector([
+        [ILogService, { useClass: DesktopLogService }],
+        [FormulaCalculationSessionService],
+    ]);
 
     const formula = new FFormula(
         commandService as never,
-        injector as never,
+        injector,
         lexerTreeBuilder as never,
         configService as never,
         functionService as never,
@@ -156,54 +160,11 @@ describe('FFormula', () => {
         expect(onProgress).toHaveBeenCalledTimes(1);
     });
 
-    it('should wait computing complete by status stream or timeout', async () => {
-        const status$ = new BehaviorSubject(false);
-        const computingStatusService = {
-            computingStatus: false,
-            computingStatus$: status$,
-        };
-        const { formula } = createFFormula(computingStatusService);
-
-        const pending = formula.whenComputingCompleteAsync(200);
-        status$.next(true);
-        await expect(pending).resolves.toBe(true);
-
-        const timeoutService = {
-            computingStatus: false,
-            computingStatus$: new BehaviorSubject(false),
-        };
-        const { formula: timeoutFormula } = createFFormula(timeoutService);
-        const timeoutPromise = timeoutFormula.whenComputingCompleteAsync(1);
-        await expect(timeoutPromise).resolves.toBe(false);
-
-        const readyService = {
-            computingStatus: true,
-            computingStatus$: new BehaviorSubject(true),
-        };
-        const { formula: readyFormula } = createFFormula(readyService);
-        await expect(readyFormula.whenComputingCompleteAsync()).resolves.toBe(true);
-    });
-
-    it('should resolve and timeout on onCalculationEnd()', async () => {
-        const { formula, commandService } = createFFormula();
-        const pending = formula.onCalculationEnd();
-
-        commandService.emit(SetFormulaCalculationNotificationMutation.id, { functionsExecutedState: 1 });
-        await expect(pending).resolves.toBeUndefined();
-
-        vi.useFakeTimers();
-        const timeoutPromise = expect(formula.onCalculationEnd()).rejects.toThrow('Calculation end timeout');
-        await vi.advanceTimersByTimeAsync(30_001);
-        await timeoutPromise;
-    });
-
     it('should set formula configs', () => {
         const { formula, configService } = createFFormula();
 
-        formula.setMaxIteration(12);
         formula.setFormulaReturnDependencyTree(true);
 
-        expect(configService.setConfig).toHaveBeenCalledWith(ENGINE_FORMULA_CYCLE_REFERENCE_COUNT, 12);
         expect(configService.setConfig).toHaveBeenCalledWith(ENGINE_FORMULA_RETURN_DEPENDENCY_TREE, true);
     });
 

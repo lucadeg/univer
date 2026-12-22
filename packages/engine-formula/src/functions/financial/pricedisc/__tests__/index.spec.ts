@@ -14,17 +14,23 @@
  * limitations under the License.
  */
 
-import { describe, expect, it } from 'vitest';
+import { DateSystem } from '@univerjs/core';
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { Pricedisc } from '../index';
+import { getRegisteredFunction } from '../../../__tests__/registered-function-case';
 import { ErrorType } from '../../../../basics/error-type';
 import { ArrayValueObject, transformToValueObject } from '../../../../engine/value-object/array-value-object';
 import { ErrorValueObject } from '../../../../engine/value-object/base-value-object';
 import { BooleanValueObject, NullValueObject, NumberValueObject, StringValueObject } from '../../../../engine/value-object/primitive-object';
 import { getObjectValue } from '../../../util';
 import { FUNCTION_NAMES_FINANCIAL } from '../../function-names';
-import { Pricedisc } from '../index';
 
 describe('Test pricedisc function', () => {
-    const testFunction = new Pricedisc(FUNCTION_NAMES_FINANCIAL.PRICEDISC);
+    let testFunction: Pricedisc;
+
+    beforeEach(() => {
+        testFunction = getRegisteredFunction<Pricedisc>(FUNCTION_NAMES_FINANCIAL.PRICEDISC);
+    });
 
     describe('Pricedisc', () => {
         it('Value is normal', () => {
@@ -153,7 +159,27 @@ describe('Test pricedisc function', () => {
             const redemption = NumberValueObject.create(100);
             const basis = NumberValueObject.create(1);
             const result = testFunction.calculate(settlement, maturity, discount, redemption, basis);
-            expect(getObjectValue(result)).toBe(ErrorType.VALUE);
+            // Excel COM Formula2 preserves each array element and its error.
+            const values = getObjectValue(result) as (number | string)[][];
+            expect(values[0][0]).toBeCloseTo(44.2410347659458, 12);
+            expect(values[0].slice(1)).toEqual([ErrorType.VALUE, ErrorType.VALUE, ErrorType.VALUE, ErrorType.NAME]);
+        });
+        it('checks the serial-zero boundary in both date systems', () => {
+            const args = [
+                NumberValueObject.create(0),
+                NumberValueObject.create(366),
+                NumberValueObject.create(0.1),
+                NumberValueObject.create(100),
+                NumberValueObject.create(1),
+            ] as const;
+
+            testFunction.setDateSystem(DateSystem.Date1900);
+            expect(getObjectValue(testFunction.calculate(...args))).toBeCloseTo(89.97260273972603, 12);
+
+            testFunction.setDateSystem(DateSystem.Date1904);
+            expect(getObjectValue(testFunction.calculate(...args))).toBeCloseTo(90, 12);
+
+            testFunction.setDateSystem(DateSystem.Date1900);
         });
     });
 });

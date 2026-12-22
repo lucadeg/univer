@@ -16,15 +16,21 @@
 
 import { ICommandService, ILogService, IUndoRedoService, IUniverInstanceService, LocaleService } from '@univerjs/core';
 import { IDefinedNamesService } from '@univerjs/engine-formula';
-import { AddRangeThemeMutation, RemoveRangeThemeMutation, SheetRangeThemeModel } from '@univerjs/sheets';
+import {
+    AddRangeThemeMutation,
+    RemoveRangeThemeMutation,
+    SheetInterceptorService,
+    SheetRangeThemeModel,
+} from '@univerjs/sheets';
 import { describe, expect, it, vi } from 'vitest';
-import { TableManager } from '../../../model/table-manager';
+import type { ITableManualFilterItem } from '../../../types/type';
+import { TableManager } from '../../../models/table-manager';
+import { TableColumnFilterTypeEnum } from '../../../types/enum';
 import { IRangeOperationTypeEnum, IRowColTypeEnum } from '../../../types/type';
 import { AddSheetTableMutation } from '../../mutations/add-sheet-table.mutation';
 import { DeleteSheetTableMutation } from '../../mutations/delete-sheet-table.mutation';
 import { SetSheetTableMutation } from '../../mutations/set-sheet-table.mutation';
 import { SetSheetTableFilterMutation } from '../../mutations/set-table-filter.mutation';
-import { AddSheetTableCommand } from '../add-sheet-table.command';
 import { AddTableThemeCommand } from '../add-table-theme.command';
 import { DeleteSheetTableCommand } from '../delete-sheet-table.command';
 import { RemoveTableThemeCommand } from '../remove-table-theme.command';
@@ -44,66 +50,21 @@ function createAccessor(pairs: Array<[unknown, unknown]>) {
 }
 
 describe('sheets-table commands', () => {
-    it('AddSheetTableCommand should auto-generate table name and push undo/redo', () => {
-        const syncExecuteCommand = vi.fn(() => true);
-        const pushUndoRedo = vi.fn();
-        const tableManager = {
-            getTableList: vi.fn(() => [{ name: 'table9' }]),
-            getColumnHeader: vi.fn(() => ['Name']),
-        };
-
-        const accessor = createAccessor([
-            [ICommandService, { syncExecuteCommand }],
-            [IUndoRedoService, { pushUndoRedo }],
-            [LocaleService, { t: (key: string) => (key === 'sheets-table.tablePrefix' ? 'Table' : 'Column') }],
-            [TableManager, tableManager],
-            [IUniverInstanceService, {
-                getUnit: () => ({ getSheets: () => [{ getName: () => 'SheetA' }] }),
-            }],
-            [IDefinedNamesService, {
-                getDefinedNameMap: () => ({ d1: { name: 'DefinedA' } }),
-            }],
-        ]);
-
-        const result = AddSheetTableCommand.handler(accessor, {
-            unitId: 'u1',
-            subUnitId: 's1',
-            range: { startRow: 0, endRow: 2, startColumn: 0, endColumn: 1 },
-            name: 'SheetA',
-        });
-
-        expect(result).toBe(true);
-        expect(tableManager.getColumnHeader).toHaveBeenCalledWith(
-            'u1',
-            's1',
-            { startRow: 0, endRow: 2, startColumn: 0, endColumn: 1 },
-            'Column'
-        );
-        expect(syncExecuteCommand).toHaveBeenCalledWith(
-            AddSheetTableMutation.id,
-            expect.objectContaining({
-                unitId: 'u1',
-                subUnitId: 's1',
-                name: 'Table10',
-                header: ['Name'],
-            }),
-            undefined
-        );
-        expect(pushUndoRedo).toHaveBeenCalledTimes(1);
-    });
-
-    it('AddSheetTableCommand should return false when params are missing', () => {
-        expect(AddSheetTableCommand.handler(createAccessor([]), undefined as any)).toBe(false);
-    });
-
     it('DeleteSheetTableCommand should build undo mutations from table snapshot', () => {
         const syncExecuteCommand = vi.fn(() => true);
         const pushUndoRedo = vi.fn();
+        const onCommandExecute = vi.fn(() => ({
+            preRedos: [{ id: 'formula.redo.before', params: { phase: 'pre' } }],
+            redos: [{ id: 'formula.redo.after', params: { phase: 'post' } }],
+            preUndos: [{ id: 'formula.undo.before', params: { phase: 'pre' } }],
+            undos: [{ id: 'formula.undo.after', params: { phase: 'post' } }],
+        }));
         const tableSnapshot = {
             id: 't1',
             name: 'Table1',
             range: { startRow: 1, endRow: 5, startColumn: 2, endColumn: 4 },
             options: { headerRow: true },
+            filters: {},
         };
         const tableManager = {
             getTable: vi.fn(() => ({ toJSON: () => tableSnapshot })),
@@ -113,15 +74,30 @@ describe('sheets-table commands', () => {
             [ICommandService, { syncExecuteCommand }],
             [TableManager, tableManager],
             [ILogService, { error: vi.fn() }],
+            [SheetInterceptorService, { onCommandExecute }],
         ]);
 
         const result = DeleteSheetTableCommand.handler(accessor, { unitId: 'u1', subUnitId: 's1', tableId: 't1' });
 
         expect(result).toBe(true);
-        expect(syncExecuteCommand).toHaveBeenCalledWith(DeleteSheetTableMutation.id, { unitId: 'u1', subUnitId: 's1', tableId: 't1' }, undefined);
+        expect(onCommandExecute).toHaveBeenCalledWith({
+            id: DeleteSheetTableCommand.id,
+            params: {
+                unitId: 'u1',
+                subUnitId: 's1',
+                tableId: 't1',
+                tableName: 'Table1',
+            },
+        });
+        expect((syncExecuteCommand.mock.calls as unknown as Array<[string, unknown, unknown?]>).map(([id]) => id)).toEqual([
+            'formula.redo.before',
+            DeleteSheetTableMutation.id,
+            'formula.redo.after',
+        ]);
         expect(pushUndoRedo).toHaveBeenCalledWith(expect.objectContaining({
             unitID: 'u1',
             undoMutations: [
+                expect.objectContaining({ id: 'formula.undo.before' }),
                 expect.objectContaining({
                     id: AddSheetTableMutation.id,
                     params: expect.objectContaining({
@@ -129,6 +105,12 @@ describe('sheets-table commands', () => {
                         name: 'Table1',
                     }),
                 }),
+                expect.objectContaining({ id: 'formula.undo.after' }),
+            ],
+            redoMutations: [
+                expect.objectContaining({ id: 'formula.redo.before' }),
+                expect.objectContaining({ id: DeleteSheetTableMutation.id }),
+                expect.objectContaining({ id: 'formula.redo.after' }),
             ],
         }));
     });
@@ -180,8 +162,14 @@ describe('sheets-table commands', () => {
     });
 
     it('SetSheetTableCommand should execute mutation and build inverse undo config', () => {
-        const executeCommand = vi.fn();
+        const syncExecuteCommand = vi.fn((_id: string) => true);
         const pushUndoRedo = vi.fn();
+        const onCommandExecute = vi.fn(() => ({
+            preRedos: [{ id: 'formula.redo.before', params: { phase: 'pre' } }],
+            redos: [{ id: 'formula.redo.after', params: { phase: 'post' } }],
+            preUndos: [{ id: 'formula.undo.before', params: { phase: 'pre' } }],
+            undos: [{ id: 'formula.undo.after', params: { phase: 'post' } }],
+        }));
         const table = {
             getDisplayName: () => 'OldName',
             getRange: () => ({ startRow: 1, endRow: 4, startColumn: 1, endColumn: 3 }),
@@ -189,14 +177,16 @@ describe('sheets-table commands', () => {
             getTableStyleId: () => 'theme-old',
         };
 
+        const columnsJson = [{ id: 'new-a', displayName: 'A' }];
         const accessor = createAccessor([
-            [TableManager, { getTableById: () => table, getTableList: () => [] }],
+            [TableManager, { getTableById: () => table, getTableList: () => [], createInsertedColumns: () => columnsJson }],
             [LocaleService, { t: () => 'msg' }],
             [IUniverInstanceService, { getUnit: () => ({ getSheets: () => [{ getName: () => 'SheetA' }] }) }],
             [IDefinedNamesService, { getDefinedNameMap: () => ({}) }],
-            [ICommandService, { executeCommand }],
+            [ICommandService, { syncExecuteCommand }],
             [IUndoRedoService, { pushUndoRedo }],
             [ILogService, { warn: vi.fn() }],
+            [SheetInterceptorService, { onCommandExecute }],
         ]);
 
         const result = SetSheetTableCommand.handler(accessor, {
@@ -216,21 +206,24 @@ describe('sheets-table commands', () => {
         });
 
         expect(result).toBe(true);
-        expect(executeCommand).toHaveBeenCalledWith(
-            SetSheetTableMutation.id,
-            expect.objectContaining({
+        expect(onCommandExecute).toHaveBeenCalledWith({
+            id: SetSheetTableCommand.id,
+            params: expect.objectContaining({
                 unitId: 'u1',
-                subUnitId: 's1',
                 tableId: 't1',
-                config: expect.objectContaining({
-                    name: 'NewName',
-                    theme: 'theme-new',
-                }),
-            })
-        );
+                name: 'NewName',
+                oldTableName: 'OldName',
+            }),
+        });
+        expect(syncExecuteCommand.mock.calls.map(([id]) => id)).toEqual([
+            'formula.redo.before',
+            SetSheetTableMutation.id,
+            'formula.redo.after',
+        ]);
 
         expect(pushUndoRedo).toHaveBeenCalledWith(expect.objectContaining({
             undoMutations: [
+                expect.objectContaining({ id: 'formula.undo.before' }),
                 expect.objectContaining({
                     id: SetSheetTableMutation.id,
                     params: expect.objectContaining({
@@ -241,23 +234,44 @@ describe('sheets-table commands', () => {
                         }),
                     }),
                 }),
+                expect.objectContaining({ id: 'formula.undo.after' }),
+            ],
+            redoMutations: [
+                expect.objectContaining({ id: 'formula.redo.before' }),
+                expect.objectContaining({
+                    id: SetSheetTableMutation.id,
+                    params: expect.objectContaining({
+                        config: expect.objectContaining({ rowColOperation: expect.objectContaining({ columnsJson }) }),
+                    }),
+                }),
+                expect.objectContaining({ id: 'formula.redo.after' }),
             ],
         }));
     });
 
-    it('SetSheetTableFilterCommand should execute mutation with generated table id', () => {
+    it('SetSheetTableFilterCommand should restore the previous filter on undo', () => {
         const syncExecuteCommand = vi.fn(() => true);
         const pushUndoRedo = vi.fn();
+        const previousFilter: ITableManualFilterItem = {
+            filterType: TableColumnFilterTypeEnum.manual,
+            values: ['Old'],
+        };
         const accessor = createAccessor([
             [IUndoRedoService, { pushUndoRedo }],
             [ICommandService, { syncExecuteCommand }],
+            [TableManager, {
+                getTable: () => ({
+                    getTableFilterColumn: () => previousFilter,
+                    getTableFilters: () => ({ getColumnFilter: () => previousFilter, getFilterOutRows: () => new Set() }),
+                }),
+            }],
         ]);
 
         const result = SetSheetTableFilterCommand.handler(accessor, {
             unitId: 'u1',
-            tableId: undefined as any,
+            tableId: 't1',
             column: 1,
-            tableFilter: { filterType: 'manual', values: ['A'] } as any,
+            tableFilter: { filterType: TableColumnFilterTypeEnum.manual, values: ['A'] },
         });
 
         expect(result).toBe(true);
@@ -265,16 +279,58 @@ describe('sheets-table commands', () => {
             SetSheetTableFilterMutation.id,
             expect.objectContaining({
                 unitId: 'u1',
+                tableId: 't1',
                 column: 1,
-                tableFilter: { filterType: 'manual', values: ['A'] },
+                tableFilter: { filterType: TableColumnFilterTypeEnum.manual, values: ['A'] },
             }),
             undefined
         );
-        const firstCall = syncExecuteCommand.mock.calls[0] as Array<any> | undefined;
-        const tableId = (firstCall?.[1] as { tableId?: string } | undefined)?.tableId;
-        expect(typeof tableId).toBe('string');
-        expect((tableId ?? '').length).toBeGreaterThan(0);
-        expect(pushUndoRedo).toHaveBeenCalled();
+        expect(pushUndoRedo).toHaveBeenCalledWith(expect.objectContaining({
+            undoMutations: [{
+                id: SetSheetTableFilterMutation.id,
+                params: {
+                    unitId: 'u1',
+                    tableId: 't1',
+                    column: 1,
+                    tableFilter: previousFilter,
+                    filterOutRows: [],
+                },
+            }],
+        }));
+    });
+
+    it('SetSheetTableFilterCommand restores the previous filter and cached filtered rows', () => {
+        const syncExecuteCommand = vi.fn(() => true);
+        const pushUndoRedo = vi.fn();
+        const previousFilter = { filterType: 'manual', values: ['original'] };
+        const previousRows = new Set([2, 5]);
+        const accessor = createAccessor([
+            [IUndoRedoService, { pushUndoRedo }],
+            [ICommandService, { syncExecuteCommand }],
+            [TableManager, {
+                getTable: () => ({
+                    getTableFilters: () => ({
+                        getColumnFilter: () => previousFilter,
+                        getFilterOutRows: () => previousRows,
+                    }),
+                }),
+            }],
+        ]);
+
+        const result = SetSheetTableFilterCommand.handler(accessor, {
+            unitId: 'u1',
+            tableId: 't1',
+            column: 0,
+            tableFilter: undefined,
+        });
+
+        expect(result).toBe(true);
+        expect(pushUndoRedo).toHaveBeenCalledWith(expect.objectContaining({
+            undoMutations: [expect.objectContaining({
+                id: SetSheetTableFilterMutation.id,
+                params: expect.objectContaining({ tableFilter: previousFilter, filterOutRows: [2, 5] }),
+            })],
+        }));
     });
 
     it('AddTableThemeCommand should register theme and update table style', () => {

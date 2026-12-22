@@ -17,11 +17,25 @@
 import type enUS from './en-US';
 
 const locale: typeof enUS = {
-    'sheets-table': {
+    'sheets-table-ui': {
+        defaultStyleNumber: '기본 스타일 {0}',
+        customStyleNumber: '사용자 지정 스타일 {0}',
+        removeCustomStyle: '사용자 지정 스타일 {0} 삭제',
+        calculatedColumn: '계산 열',
+        columnFormula: '수식',
+        columnFormulaHint: '적용하면 머리글과 합계 행을 제외한 데이터 셀 {0}개를 즉시 바꿉니다. 자동 채우기를 중지해도 기존 셀은 유지됩니다. 실행 취소할 수 있습니다.',
+        applyColumnFormula: '전체 열에 적용',
+        stopColumnFormula: '자동 채우기 중지',
+        columnFormulaApplied: '열 설정 적용됨',
+        settings: '표 설정',
+        showFilterButtons: '필터 버튼 표시',
+        columnFilterButtons: '열 필터 버튼',
+        filterButtonsHint: '버튼을 숨겨도 기존 필터 조건은 유지됩니다.',
+        settingsError: '저장하지 못했습니다. 표가 변경되었을 수 있습니다. 설정을 다시 열어 시도하세요.',
         title: '표',
         selectRange: '표 범위 선택',
         rename: '표 이름 바꾸기',
-        renamePlaceholder: 'Enter table name',
+        renamePlaceholder: '테이블 이름 입력',
         updateRange: '표 범위 업데이트',
         tableRangeWithMergeError: '표 범위는 병합된 셀과 겹칠 수 없습니다',
         tableRangeWithOtherTableError: '표 범위는 다른 표와 겹칠 수 없습니다',
@@ -39,13 +53,16 @@ const locale: typeof enUS = {
         footer: '바닥글',
         firstLine: '첫 번째 줄',
         secondLine: '두 번째 줄',
-        columnPrefix: '열',
-        tablePrefix: '표',
         tableNameError: '표 이름은 공백을 포함할 수 없으며 숫자로 시작할 수 없고 기존 표 이름과 중복될 수 없습니다',
         columnMenu: {
-            'insert-left': 'Insert 1 table column left',
-            'insert-right': 'Insert 1 table column right',
-            delete: 'Delete table column',
+            'insert-left': '왼쪽에 열 1개 삽입',
+            'insert-right': '오른쪽에 열 1개 삽입',
+            delete: '테이블 열 삭제',
+        },
+
+        sort: {
+            'sort-asc': '오름차순',
+            'sort-desc': '내림차순',
         },
 
         insert: {
@@ -137,12 +154,20 @@ const locale: typeof enUS = {
             },
         },
         filter: {
+            title: '필터',
             'by-values': '값으로 필터',
+            'by-colors': '색으로 필터',
             'by-conditions': '조건으로 필터',
+            back: '뒤로',
+            resize: '크기 조절',
+            'filter-by-cell-fill-color': '셀 채우기 색',
+            'filter-by-cell-text-color': '셀 텍스트 색',
+            'filter-by-color-none': '이 열에는 한 가지 색만 있습니다',
             'clear-filter': '필터 지우기',
             cancel: '취소',
             confirm: '확인',
             'search-placeholder': '검색어는 공백으로 구분',
+            'input-values-placeholder': '값 입력',
             'select-all': '전체 선택',
         },
     },

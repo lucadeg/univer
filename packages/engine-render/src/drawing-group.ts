@@ -14,12 +14,20 @@
  * limitations under the License.
  */
 
-import type { IGroupBaseBound } from '@univerjs/core';
+import type { IGlowEffect, IGroupBaseBound } from '@univerjs/core';
 import type { BaseObject } from './base-object';
 import type { IViewportInfo, Vector2 } from './basics';
 import type { UniverRenderingContext } from './context';
 import { RENDER_CLASS_TYPE, Transform } from './basics';
+import { combineDrawingEffectFilter, createDrawingEffectFilter } from './basics/drawing-effect';
 import { Group } from './group';
+
+export interface IDrawingGroupShadow {
+    shadowColor: string;
+    shadowBlur: number;
+    shadowOffsetX: number;
+    shadowOffsetY: number;
+}
 
 export class DrawingGroupObject extends Group {
     protected override _selfSizeMode: boolean = true;
@@ -35,6 +43,20 @@ export class DrawingGroupObject extends Group {
         width: 0,
         height: 0,
     };
+
+    protected _outerShadow?: IDrawingGroupShadow;
+
+    private _glow?: IGlowEffect;
+
+    setOuterShadow(shadow?: IDrawingGroupShadow): void {
+        this._outerShadow = shadow;
+        this.makeDirty(true);
+    }
+
+    setGlow(glow?: IGlowEffect): void {
+        this._glow = glow;
+        this.makeDirty(true);
+    }
 
     /**
      * Set the baseBound (chOff/chExt in OOXML) for this group.
@@ -89,6 +111,16 @@ export class DrawingGroupObject extends Group {
         const centerX = realLeft + realWidth / 2;
         const centerY = realTop + realHeight / 2;
         ctx.transform(m[0], m[1], m[2], m[3], centerX, centerY);
+        const effectFilter = createDrawingEffectFilter(this._glow, undefined);
+        if (effectFilter) {
+            ctx.filter = combineDrawingEffectFilter(ctx.filter, effectFilter);
+        }
+        if (this._outerShadow) {
+            ctx.shadowColor = this._outerShadow.shadowColor;
+            ctx.shadowBlur = this._outerShadow.shadowBlur;
+            ctx.shadowOffsetX = this._outerShadow.shadowOffsetX;
+            ctx.shadowOffsetY = this._outerShadow.shadowOffsetY;
+        }
         const objects = this.getObjectsByOrder();
 
         // ctx.rect(0, 0, this.width, this.height);
@@ -110,41 +142,12 @@ export class DrawingGroupObject extends Group {
     }
 
     override isHit(coord: Vector2): boolean {
-        // Build the same render transform used in render():
-        // [m[0], m[1], m[2], m[3], centerX, centerY]
-        const realBound = this.getRealBound();
-        const { left: realLeft, top: realTop, width: realWidth, height: realHeight } = realBound;
-        const m = this.transform.getMatrix();
-        const centerX = realLeft + realWidth / 2;
-        const centerY = realTop + realHeight / 2;
-        const renderTransform = new Transform([m[0], m[1], m[2], m[3], centerX, centerY]);
-
-        // Account for parent group transforms if applicable
-        const parent = this.getParent();
-        const effectiveTransform = this.isInGroup && parent?.classType === RENDER_CLASS_TYPE.GROUP
-            ? parent.ancestorTransform.multiply(renderTransform)
-            : renderTransform;
-
-        // Transform world coord to group's local space (center-based)
-        const oCoord = effectiveTransform.invert().applyPoint(coord);
-        const halfWidth = realWidth / 2;
-        const halfHeight = realHeight / 2;
-
-        // Check group bounding box first
-        if (
-            oCoord.x < -halfWidth ||
-            oCoord.x > halfWidth ||
-            oCoord.y < -halfHeight ||
-            oCoord.y > halfHeight
-        ) {
-            return false;
-        }
-
-        // Check children - pass world coord since children compose with parent.ancestorTransform
-        const objects = this.getObjectsByOrder();
-        for (let i = 0; i < objects.length; i++) {
-            const object = objects[i];
-            if (object.isHit(coord)) {
+        // A group's Excel-style selection frame uses major-axis switching, so rotated
+        // children (e.g. at 45°) can visibly extend beyond the group frame. Delegate hit
+        // testing directly to visible children without sorting or allocating via getObjectsByOrder().
+        const objects = this.getObjects();
+        for (const object of objects) {
+            if (object.visible && object.isHit(coord)) {
                 return true;
             }
         }

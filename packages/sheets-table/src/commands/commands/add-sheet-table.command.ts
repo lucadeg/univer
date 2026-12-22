@@ -15,10 +15,22 @@
  */
 
 import type { ICommand, IMutationInfo, IRange } from '@univerjs/core';
-import type { ITableOptions } from '../../types/type';
-import { CommandType, customNameCharacterCheck, generateRandomId, ICommandService, IUndoRedoService, IUniverInstanceService, LocaleService, sequenceExecute } from '@univerjs/core';
+import {
+    CommandType,
+    customNameCharacterCheck,
+    generateRandomId,
+    ICommandService,
+    IUndoRedoService,
+    IUniverInstanceService,
+    LocaleService,
+    sequenceExecute,
+    Tools,
+} from '@univerjs/core';
 import { IDefinedNamesService } from '@univerjs/engine-formula';
-import { TableManager } from '../../model/table-manager';
+import type { LocaleKey } from '../../locale/types';
+import type { ITableOptions } from '../../types/type';
+import { TableColumn } from '../../models/table-column';
+import { TableManager } from '../../models/table-manager';
 import { getExistingNamesSet } from '../../util';
 import { AddSheetTableMutation } from '../mutations/add-sheet-table.mutation';
 import { DeleteSheetTableMutation } from '../mutations/delete-sheet-table.mutation';
@@ -53,7 +65,7 @@ export const AddSheetTableCommand: ICommand<IAddSheetTableCommandParams> = {
 
         let tableName = params.name;
         if (!tableName || !customNameCharacterCheck(tableName.toLowerCase(), existingNamesSet)) {
-            const prefix = localeService.t('sheets-table.tablePrefix');
+            const prefix = localeService.t<LocaleKey>('sheets-table.tablePrefix');
             let index = tableManager.getTableList(params.unitId).length + 1;
 
             for (const name of existingNamesSet) {
@@ -72,9 +84,12 @@ export const AddSheetTableCommand: ICommand<IAddSheetTableCommandParams> = {
         const undos: IMutationInfo[] = [];
 
         const { unitId, subUnitId, range } = params;
-        const header = tableManager.getColumnHeader(unitId, subUnitId, range, localeService.t('sheets-table.columnPrefix'));
+        const header = tableManager.getColumnHeader(unitId, subUnitId, range, localeService.t<LocaleKey>('sheets-table.columnPrefix'));
+        const options = Tools.deepClone(params.options ?? {});
+        options.columns = header.map((name, index) =>
+            options.columns?.[index] ?? new TableColumn(generateRandomId(), name).toJSON());
 
-        redos.push({ id: AddSheetTableMutation.id, params: { ...params, tableId, name: tableName, header } });
+        redos.push({ id: AddSheetTableMutation.id, params: { ...params, tableId, name: tableName, header, options } });
         undos.push({ id: DeleteSheetTableMutation.id, params: { tableId, unitId: params.unitId } });
 
         const res = sequenceExecute(redos, commandService);

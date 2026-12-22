@@ -14,17 +14,23 @@
  * limitations under the License.
  */
 
-import { describe, expect, it } from 'vitest';
+import { DateSystem } from '@univerjs/core';
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { ExcelTbillprice } from '../index';
+import { getRegisteredFunction } from '../../../__tests__/registered-function-case';
 import { ErrorType } from '../../../../basics/error-type';
 import { ArrayValueObject, transformToValueObject } from '../../../../engine/value-object/array-value-object';
 import { ErrorValueObject } from '../../../../engine/value-object/base-value-object';
 import { BooleanValueObject, NumberValueObject, StringValueObject } from '../../../../engine/value-object/primitive-object';
 import { getObjectValue } from '../../../util';
 import { FUNCTION_NAMES_FINANCIAL } from '../../function-names';
-import { Tbillprice } from '../index';
 
 describe('Test tbillprice function', () => {
-    const testFunction = new Tbillprice(FUNCTION_NAMES_FINANCIAL.TBILLPRICE);
+    let testFunction: ExcelTbillprice;
+
+    beforeEach(() => {
+        testFunction = getRegisteredFunction(FUNCTION_NAMES_FINANCIAL.TBILLPRICE);
+    });
 
     describe('Tbillprice', () => {
         it('Value is normal', () => {
@@ -33,6 +39,15 @@ describe('Test tbillprice function', () => {
             const discount = NumberValueObject.create(0.0914);
             const result = testFunction.calculate(settlement, maturity, discount);
             expect(getObjectValue(result, true)).toBe(98.4258888889);
+        });
+
+        it('uses the configured date system for first-year serial dates', () => {
+            const args = [NumberValueObject.create(0), NumberValueObject.create(366), NumberValueObject.create(0.0914)] as const;
+            testFunction.setDateSystem(DateSystem.Date1900);
+            expect(getObjectValue(testFunction.calculate(...args), true)).toBeCloseTo(90.7076666667, 10);
+            testFunction.setDateSystem(DateSystem.Date1904);
+            expect(getObjectValue(testFunction.calculate(...args), true)).toBeCloseTo(90.7076666667, 10);
+            testFunction.setDateSystem(DateSystem.Date1900);
         });
 
         it('Settlement >= maturity', () => {
@@ -49,6 +64,13 @@ describe('Test tbillprice function', () => {
             const discount = NumberValueObject.create(0.0914);
             const result = testFunction.calculate(settlement, maturity, discount);
             expect(getObjectValue(result)).toBe(ErrorType.NUM);
+        });
+
+        it('handles serial 60 at the 1900 leap-day boundary', () => {
+            const args = [NumberValueObject.create(60), NumberValueObject.create(366), NumberValueObject.create(0.0914)] as const;
+
+            testFunction.setDateSystem(DateSystem.Date1900);
+            expect(getObjectValue(testFunction.calculate(...args), true)).toBeCloseTo(92.231, 12);
         });
 
         it('Discount <= 0 || discount to result < 0 or NaN', () => {
@@ -111,7 +133,9 @@ describe('Test tbillprice function', () => {
             const maturity = StringValueObject.create('2008-6-1');
             const discount = NumberValueObject.create(0.0914);
             const result = testFunction.calculate(settlement, maturity, discount);
-            expect(getObjectValue(result)).toBe(ErrorType.VALUE);
+            expect(getObjectValue(result)).toStrictEqual([
+                [ErrorType.NUM, ErrorType.VALUE, ErrorType.VALUE, ErrorType.VALUE, ErrorType.NAME],
+            ]);
         });
     });
 });

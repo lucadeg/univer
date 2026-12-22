@@ -14,12 +14,22 @@
  * limitations under the License.
  */
 
-import type { DataValidationStatus, IRange, ISheetDataValidationRule, Nullable } from '@univerjs/core';
+import type { DataValidationStatus, IRange, ISheetDataValidationRule, Nullable, Workbook } from '@univerjs/core';
 import type { IRemoveSheetMutationParams, ISetRangeValuesMutationParams } from '@univerjs/sheets';
-import { Disposable, getIntersectRange, ICommandService, Inject, IUniverInstanceService, ObjectMatrix, Range, UniverInstanceType } from '@univerjs/core';
+import {
+    Disposable,
+    getIntersectRange,
+    ICommandService,
+    Inject,
+    IUniverInstanceService,
+    ObjectMatrix,
+    Range,
+    UniverInstanceType,
+} from '@univerjs/core';
 import { DataValidationModel } from '@univerjs/data-validation';
 import { RemoveSheetMutation, SetRangeValuesMutation } from '@univerjs/sheets';
 import { Subject } from 'rxjs';
+import { getRangesInWorksheet } from '../utils/range';
 
 export class DataValidationCacheService extends Disposable {
     private _cacheMatrix: Map<string, Map<string, ObjectMatrix<Nullable<DataValidationStatus>>>> = new Map();
@@ -35,20 +45,36 @@ export class DataValidationCacheService extends Disposable {
         super();
         this._initDirtyRanges();
         this._initSheetRemove();
+        this.disposeWithMe(() => {
+            this._cacheMatrix.clear();
+            this._dirtyRanges$.complete();
+        });
     }
 
     private _initDirtyRanges() {
         this.disposeWithMe(this._commandService.onCommandExecuted((commandInfo, options) => {
-            if (commandInfo.id === SetRangeValuesMutation.id && !options?.onlyLocal) {
+            const formulaResult = options?.applyFormulaCalculationResult;
+            if (commandInfo.id === SetRangeValuesMutation.id && (!options?.onlyLocal || formulaResult)) {
                 const { cellValue, unitId, subUnitId } = commandInfo.params as ISetRangeValuesMutationParams;
                 if (cellValue) {
                     const range = new ObjectMatrix(cellValue).getDataRange();
                     if (range.endRow === -1) return;
                     const rules = this._sheetDataValidationModel.getRules(unitId, subUnitId);
-                    const ranges = rules.map((rule) => rule.ranges).flat();
-                    const intersectsRanges = ranges.map((ruleRange) => getIntersectRange(ruleRange, range)).filter(Boolean) as IRange[];
+                    const ranges: IRange[] = [];
+                    for (const rule of rules) {
+                        ranges.push(...rule.ranges);
+                    }
+
+                    const intersectsRanges: IRange[] = [];
+                    for (const ruleRange of ranges) {
+                        const intersect = getIntersectRange(ruleRange, range);
+                        if (intersect) {
+                            intersectsRanges.push(intersect);
+                        }
+                    }
                     if (intersectsRanges.length) {
-                        this.markRangeDirty(unitId, subUnitId, intersectsRanges, true);
+                        // Invalidate the cell without scheduling another calculation of the same formula.
+                        this.markRangeDirty(unitId, subUnitId, intersectsRanges, !formulaResult);
                     }
                 }
             }
@@ -100,9 +126,21 @@ export class DataValidationCacheService extends Disposable {
         this._deleteRange(unitId, subUnitId, rule.ranges);
     }
 
+    private _getEffectiveRanges(unitId: string, subUnitId: string, ranges: IRange[]) {
+        const worksheet = this._univerInstanceService
+            .getUnit<Workbook>(unitId, UniverInstanceType.UNIVER_SHEET)
+            ?.getSheetBySheetId(subUnitId);
+        if (!worksheet) {
+            return [];
+        }
+
+        return getRangesInWorksheet(ranges, worksheet);
+    }
+
     markRangeDirty(unitId: string, subUnitId: string, ranges: IRange[], isSetRange?: boolean) {
         const cache = this._ensureCache(unitId, subUnitId);
-        ranges.forEach((range) => {
+        const effectiveRanges = this._getEffectiveRanges(unitId, subUnitId, ranges);
+        effectiveRanges.forEach((range) => {
             Range.foreach(range, (row, col) => {
                 if (cache.getValue(row, col) !== undefined) {
                     cache.setValue(row, col, undefined);
@@ -114,8 +152,12 @@ export class DataValidationCacheService extends Disposable {
     }
 
     private _deleteRange(unitId: string, subUnitId: string, ranges: IRange[]) {
-        const cache = this._ensureCache(unitId, subUnitId);
-        ranges.forEach((range) => {
+        const cache = this._cacheMatrix.get(unitId)?.get(subUnitId);
+        if (!cache) {
+            return;
+        }
+        const effectiveRanges = this._getEffectiveRanges(unitId, subUnitId, ranges);
+        effectiveRanges.forEach((range) => {
             Range.foreach(range, (row, col) => {
                 cache.realDeleteValue(row, col);
             });

@@ -17,9 +17,9 @@
 import type enUS from './en-US';
 
 const locale: typeof enUS = {
-    hyperLink: {
+    'sheets-hyper-link-ui': {
         form: {
-            editTitle: 'ویرایش لینک',
+            tooltip: 'متن راهنما',
             addTitle: 'درج لینک',
             label: 'برچسب',
             type: 'نوع',
@@ -38,6 +38,9 @@ const locale: typeof enUS = {
         menu: {
             add: 'درج لینک',
         },
+        permission: {
+            editErr: 'محدوده محافظت شده است و شما مجوز ویرایش را ندارید. برای ویرایش، لطفا با سازنده تماس بگیرید.',
+        },
         message: {
             noSheet: 'برگ هدف حذف شده است',
             refError: 'محدوده نامعتبر',
@@ -45,6 +48,8 @@ const locale: typeof enUS = {
             coped: 'لینک به کلیپ بورد کپی شد',
         },
         popup: {
+            title: 'ابرپیوند',
+            open: 'باز کردن لینک',
             copy: 'کپی لینک',
             edit: 'ویرایش لینک',
             cancel: 'لینک را لغو کنید',

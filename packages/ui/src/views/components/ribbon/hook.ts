@@ -14,22 +14,21 @@
  * limitations under the License.
  */
 
-import type { Observable, Subscription } from 'rxjs';
+import type { Observable } from 'rxjs';
+import { useMemo } from 'react';
+import { EMPTY, map, merge, of, startWith } from 'rxjs';
 import type { IDisplayMenuItem, IMenuItem } from '../../../services/menu/menu';
-import { useEffect, useState } from 'react';
 import { isMenuButtonSelectorItem } from '../../../services/menu/menu';
+import { IShortcutService } from '../../../services/shortcut/shortcut.service';
+import { useDependency, useObservable } from '../../../utils/di';
 
 export interface IToolbarItemStatus {
     disabled: boolean;
-    // eslint-disable-next-line ts/no-explicit-any
-    value: any;
+    value: string | number | undefined;
     activated: boolean;
     hidden: boolean;
-    // eslint-disable-next-line ts/no-explicit-any
-    selectionsValue: any;
+    selectionsValue: string | number | undefined;
 }
-
-// TODO@wzhudev: maybe we should use `useObservable` here.
 
 /**
  * Subscribe to a menu item's status change and return the latest status.
@@ -39,8 +38,7 @@ export interface IToolbarItemStatus {
 export function useToolbarItemStatus(menuItem: IDisplayMenuItem<IMenuItem>): IToolbarItemStatus {
     const { disabled$, hidden$, activated$, value$ } = menuItem;
 
-    // eslint-disable-next-line ts/no-explicit-any
-    let selectionsValue$: Observable<any> | undefined;
+    let selectionsValue$: Observable<string | number | undefined> | undefined;
 
     if (isMenuButtonSelectorItem(menuItem)) {
         const { selections } = menuItem;
@@ -50,24 +48,36 @@ export function useToolbarItemStatus(menuItem: IDisplayMenuItem<IMenuItem>): ITo
         }
     }
 
-    // eslint-disable-next-line ts/no-explicit-any
-    const [value, setValue] = useState<any>();
-    const [disabled, setDisabled] = useState(false);
-    const [activated, setActivated] = useState(false);
-    const [hidden, setHidden] = useState(false);
-    // eslint-disable-next-line ts/no-explicit-any
-    const [selectionsValue, setSelectionsValue] = useState<any>();
-
-    useEffect(() => {
-        const subscriptions: Subscription[] = [];
-        disabled$ && subscriptions.push(disabled$.subscribe((disabled) => setDisabled(disabled)));
-        hidden$ && subscriptions.push(hidden$.subscribe((hidden) => setHidden(hidden)));
-        activated$ && subscriptions.push(activated$.subscribe((activated) => setActivated(activated)));
-        value$ && subscriptions.push(value$.subscribe((value) => setValue(value)));
-        selectionsValue$ && subscriptions.push(selectionsValue$.subscribe((value) => setSelectionsValue(value)));
-
-        return () => subscriptions.forEach((subscription) => subscription.unsubscribe());
-    }, [activated$, disabled$, hidden$, value$, selectionsValue$]);
+    const disabled = useObservable(disabled$ ?? null, false);
+    const activated = useObservable(activated$ ?? null, false);
+    const hidden = useObservable(hidden$ ?? null, false);
+    const valueObservable = useMemo(
+        () => merge(value$ ?? EMPTY, selectionsValue$ ?? EMPTY),
+        [selectionsValue$, value$]
+    );
+    const value = useObservable(valueObservable);
+    const selectionsValue = useObservable(selectionsValue$ ?? null);
 
     return { disabled, value, activated, hidden, selectionsValue };
+}
+
+export function useToolbarShortcutDisplay({
+    id,
+    commandId,
+    shortcut,
+}: Pick<IDisplayMenuItem<IMenuItem>, 'id' | 'commandId' | 'shortcut'>): string | null {
+    const shortcutService = useDependency(IShortcutService);
+    const shortcutCommandId = commandId ?? id;
+
+    const shortcut$ = useMemo(
+        () => shortcut
+            ? of(shortcut)
+            : shortcutService.shortcutChanged$.pipe(
+                map(() => shortcutService.getShortcutDisplayOfCommand(shortcutCommandId)),
+                startWith(shortcutService.getShortcutDisplayOfCommand(shortcutCommandId))
+            ),
+        [shortcut, shortcutService, shortcutCommandId]
+    );
+
+    return useObservable(shortcut$, null, true) as string | null;
 }

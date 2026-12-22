@@ -17,11 +17,11 @@
 import type enUS from './en-US';
 
 const locale: typeof enUS = {
-    threadCommentUI: {
+    'thread-comment-ui': {
+        mobile: { back: '뒤로' },
         panel: {
             title: '댓글 관리',
             empty: '아직 댓글이 없습니다',
-            filterEmpty: '일치하는 결과가 없습니다',
             reset: '필터 초기화',
             addComment: '댓글 추가',
             solved: '해결됨',
@@ -29,12 +29,21 @@ const locale: typeof enUS = {
         editor: {
             placeholder: '답변 또는 @로 다른 사람 추가',
             reply: '댓글',
+            cancelReply: '답글 대상 해제',
             cancel: '취소',
             save: '저장',
+            saveUnconfirmed: '댓글 저장 여부를 확인할 수 없습니다. 초안은 유지되며 자동으로 재시도하지 않습니다. 댓글을 확인한 후 필요하면 다시 시도하세요.',
         },
         item: {
+            reply: '답글',
+            showOriginal: '원본 댓글 보기',
+            backToReply: '답글로 돌아가기',
+            deletedComment: '삭제된 댓글',
+            markResolved: '해결됨으로 표시',
+            markUnresolved: '미해결로 표시',
             edit: '편집',
             delete: '댓글 삭제',
+            more: '더 보기',
         },
         filter: {
             sheet: {

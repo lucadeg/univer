@@ -14,11 +14,19 @@
  * limitations under the License.
  */
 
-/* eslint-disable no-param-reassign */
-
 import type { Nullable } from '../../../shared';
-import type { ICustomDecoration, ICustomRange, IDocumentBody, IParagraph, IParagraphStyle, ITextRun, ITextStyle } from '../../../types/interfaces';
+import type {
+    ICustomDecoration,
+    ICustomRange,
+    IDocumentBlockRange,
+    IDocumentBody,
+    IParagraph,
+    IParagraphStyle,
+    ITextRun,
+    ITextStyle,
+} from '../../../types/interfaces';
 import type { IRetainAction } from './action-types';
+import { merge } from '../../../common/lodash';
 import { Tools, UpdateDocsAttributeType } from '../../../shared';
 import { CustomDecorationType } from '../../../types/interfaces';
 import { normalizeTextRuns } from './apply-utils/common';
@@ -252,9 +260,7 @@ function transformCustomRanges(
     }
 }
 
-// At present, only the two properties of paragraphStyle and bullet are handled,
-// paragraphStyle is treated separately, while bullet is treated as a whole because
-// the properties in bullet are related
+// Paragraph styles merge property-by-property; numbering and other paragraph metadata remain atomic.
 
 // eslint-disable-next-line complexity, max-lines-per-function
 function transformParagraph(
@@ -266,6 +272,7 @@ function transformParagraph(
 ): IParagraph {
     const paragraph: IParagraph = {
         startIndex: targetParagraph.startIndex,
+        paragraphId: targetParagraph.paragraphId,
     };
 
     if (targetParagraph.paragraphStyle) {
@@ -352,6 +359,28 @@ function transformParagraph(
         }
     }
 
+    for (const key of ['headingCollapsed', 'styleId', 'sourceBullet', 'directBullet'] as const) {
+        const origin = originParagraph[key];
+        const target = targetParagraph[key];
+        let value: IParagraph[typeof key];
+        if (originCoverType === UpdateDocsAttributeType.REPLACE && targetCoverType === UpdateDocsAttributeType.REPLACE) {
+            value = transformType === TextXTransformType.COVER_ONLY_NOT_EXISTED ? origin : target;
+        } else if (origin === undefined) {
+            value = target;
+        } else if (originCoverType === UpdateDocsAttributeType.REPLACE || targetCoverType === UpdateDocsAttributeType.REPLACE) {
+            value = transformType === TextXTransformType.COVER && target !== undefined ? target : origin;
+        } else if (transformType === TextXTransformType.COVER) {
+            value = target;
+        }
+        if (value !== undefined) {
+            Object.assign(paragraph, { [key]: Tools.deepClone(value) });
+        }
+    }
+
+    if (paragraph.bullet === undefined) {
+        delete paragraph.bullet;
+    }
+
     return paragraph;
 }
 
@@ -422,12 +451,14 @@ export function transformBody(
     const {
         textRuns: thisTextRuns,
         paragraphs: thisParagraphs = [],
+        blockRanges: thisBlockRanges = [],
         customRanges: thisCustomRanges,
         customDecorations: thisCustomDecorations,
     } = thisBody;
     const {
         textRuns: otherTextRuns,
         paragraphs: otherParagraphs = [],
+        blockRanges: otherBlockRanges = [],
         customRanges: otherCustomRanges,
         customDecorations: otherCustomDecorations,
     } = otherBody;
@@ -481,6 +512,7 @@ export function transformBody(
         if (thisStart === otherStart) {
             let paragraph: IParagraph = {
                 startIndex: thisStart,
+                paragraphId: otherParagraph.paragraphId,
             };
 
             if (priority) {
@@ -521,8 +553,28 @@ export function transformBody(
         retBody.paragraphs = paragraphs;
     }
 
+    const blockRanges = transformBlockRanges(thisBlockRanges, otherBlockRanges, priority);
+    if (blockRanges.length) {
+        retBody.blockRanges = blockRanges;
+    }
+
     return {
         coverType,
         body: retBody,
     };
+}
+
+function transformBlockRanges(thisBlockRanges: IDocumentBlockRange[], otherBlockRanges: IDocumentBlockRange[], priority: boolean): IDocumentBlockRange[] {
+    if (!thisBlockRanges.length) {
+        return otherBlockRanges;
+    }
+
+    if (!otherBlockRanges.length) {
+        return [];
+    }
+
+    return otherBlockRanges.map((otherBlockRange) => {
+        const thisBlockRange = thisBlockRanges.find((blockRange) => blockRange.blockId === otherBlockRange.blockId);
+        return thisBlockRange && priority ? merge(otherBlockRange, thisBlockRange) : otherBlockRange;
+    });
 }

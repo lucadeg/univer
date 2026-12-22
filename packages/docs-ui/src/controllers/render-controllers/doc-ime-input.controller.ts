@@ -17,14 +17,14 @@
 import type { DocumentDataModel, JSONXActions, Nullable } from '@univerjs/core';
 import type { IRenderContext, IRenderModule } from '@univerjs/engine-render';
 import type { Subscription } from 'rxjs';
-import type { IEditorInputConfig } from '../../services/selection/doc-selection-render.service';
 import {
     Disposable,
     ICommandService,
     Inject,
     Tools,
 } from '@univerjs/core';
-import { DocSkeletonManagerService, DocStateEmitService, RichTextEditingMutation } from '@univerjs/docs';
+import { DocSelectionManagerService, DocSkeletonManagerService, DocStateEmitService, RichTextEditingMutation } from '@univerjs/docs';
+import type { IEditorInputConfig } from '../../services/selection/doc-selection-render.service';
 import { IMEInputCommand } from '../../commands/commands/ime-input.command';
 import { DocIMEInputManagerService } from '../../services/doc-ime-input-manager.service';
 import { DocSelectionRenderService } from '../../services/selection/doc-selection-render.service';
@@ -33,6 +33,8 @@ export class DocIMEInputController extends Disposable implements IRenderModule {
     private _previousIMEContent: string = '';
 
     private _isCompositionStart: boolean = true;
+
+    private _compositionId = 0;
 
     private _onStartSubscription: Nullable<Subscription>;
 
@@ -46,6 +48,7 @@ export class DocIMEInputController extends Disposable implements IRenderModule {
         @Inject(DocIMEInputManagerService) private readonly _docImeInputManagerService: DocIMEInputManagerService,
         @Inject(DocSkeletonManagerService) private readonly _docSkeletonManagerService: DocSkeletonManagerService,
         @Inject(DocStateEmitService) private readonly _docStateEmitService: DocStateEmitService,
+        @Inject(DocSelectionManagerService) private readonly _docSelectionManagerService: DocSelectionManagerService,
         @ICommandService private readonly _commandService: ICommandService
     ) {
         super();
@@ -73,15 +76,23 @@ export class DocIMEInputController extends Disposable implements IRenderModule {
                 return;
             }
 
+            this._compositionId++;
             this._resetIME();
 
-            const { activeRange } = config;
+            const { activeRange, rangeList = [] } = config;
 
             if (activeRange == null) {
                 return;
             }
 
             this._docImeInputManagerService.setActiveRange(Tools.deepClone(activeRange));
+            this._docImeInputManagerService.setPreviousDocRanges(Tools.deepClone([
+                ...rangeList,
+                ...this._docSelectionRenderService.getAllRectRanges(),
+            ]));
+            this._docImeInputManagerService.setPreviousSelectionOptions(
+                Tools.deepClone(this._docSelectionManagerService.getSelectionInfo()?.options ?? null)
+            );
         });
     }
 
@@ -115,6 +126,28 @@ export class DocIMEInputController extends Disposable implements IRenderModule {
         const e = event as CompositionEvent;
 
         const content = e.data;
+        const compositionId = this._compositionId;
+
+        if (isUpdate && content === '') {
+            return;
+        }
+
+        if (!isUpdate && content === '') {
+            if (this._previousIMEContent !== '') {
+                await this._commandService.executeCommand(IMEInputCommand.id, {
+                    unitId,
+                    newText: '',
+                    oldTextLen: this._previousIMEContent.length,
+                    isCompositionStart: false,
+                    isCompositionEnd: true,
+                    isCompositionCanceled: true,
+                });
+            }
+            if (this._compositionId === compositionId) {
+                this._resetIME();
+            }
+            return;
+        }
 
         if (content === this._previousIMEContent && isUpdate) {
             return;
@@ -130,21 +163,23 @@ export class DocIMEInputController extends Disposable implements IRenderModule {
             return;
         }
 
+        const oldTextLen = this._previousIMEContent.length;
+        const isCompositionStart = this._isCompositionStart;
+        // Native composition updates and end can arrive before the command promise settles.
+        if (isUpdate) {
+            this._isCompositionStart = false;
+            this._previousIMEContent = content;
+        }
+
         await this._commandService.executeCommand(IMEInputCommand.id, {
             unitId,
             newText: content,
-            oldTextLen: this._previousIMEContent.length,
-            isCompositionStart: this._isCompositionStart,
+            oldTextLen,
+            isCompositionStart,
             isCompositionEnd: !isUpdate,
         });
 
-        if (isUpdate) {
-            if (this._isCompositionStart) {
-                this._isCompositionStart = false;
-            }
-
-            this._previousIMEContent = content;
-        } else {
+        if (!isUpdate && this._compositionId === compositionId) {
             this._resetIME();
         }
     }
@@ -164,11 +199,16 @@ export class DocIMEInputController extends Disposable implements IRenderModule {
             trigger: IMEInputCommand.id,
             redoState: {
                 actions: [] as JSONXActions,
-                textRanges: [previousActiveRange],
+                textRanges: this._docImeInputManagerService.getPreviousDocRanges().length
+                    ? this._docImeInputManagerService.getPreviousDocRanges()
+                    : [previousActiveRange],
             },
             undoState: {
                 actions: [] as JSONXActions,
-                textRanges: [previousActiveRange],
+                textRanges: this._docImeInputManagerService.getPreviousDocRanges().length
+                    ? this._docImeInputManagerService.getPreviousDocRanges()
+                    : [previousActiveRange],
+                options: this._docImeInputManagerService.getPreviousSelectionOptions() ?? undefined,
             },
             isCompositionEnd: true,
         });
@@ -182,5 +222,7 @@ export class DocIMEInputController extends Disposable implements IRenderModule {
         this._docImeInputManagerService.clearUndoRedoMutationParamsCache();
 
         this._docImeInputManagerService.setActiveRange(null);
+        this._docImeInputManagerService.setPreviousDocRanges([]);
+        this._docImeInputManagerService.setPreviousSelectionOptions(null);
     }
 }

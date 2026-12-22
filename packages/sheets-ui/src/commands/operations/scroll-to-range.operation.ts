@@ -15,9 +15,9 @@
  */
 
 import type { ICommand } from '@univerjs/core';
-import type { IScrollToCellCommandParams } from '../commands/set-scroll.command';
 import { CommandType, IUniverInstanceService, UniverInstanceType } from '@univerjs/core';
-import { IRenderManagerService } from '@univerjs/engine-render';
+import { getFocusedRenderForUnit, IRenderManagerService } from '@univerjs/engine-render';
+import type { IScrollToCellCommandParams } from '../commands/set-scroll.command';
 import { SheetsScrollRenderController } from '../../controllers/render-controllers/scroll.render-controller';
 
 export const ScrollToRangeOperation: ICommand<IScrollToCellCommandParams> = {
@@ -29,9 +29,17 @@ export const ScrollToRangeOperation: ICommand<IScrollToCellCommandParams> = {
         }
         const instanceService = accessor.get(IUniverInstanceService);
         const renderManagerService = accessor.get(IRenderManagerService);
-        const scrollController = renderManagerService
-            .getRenderById(instanceService.getCurrentUnitForType(UniverInstanceType.UNIVER_SHEET)!.getUnitId())!
-            .with(SheetsScrollRenderController);
+        const unitId = params.unitId ?? instanceService.getCurrentUnitOfType(UniverInstanceType.UNIVER_SHEET)?.getUnitId();
+        if (!unitId) {
+            return false;
+        }
+
+        const renderUnit = getFocusedRenderForUnit(renderManagerService, unitId);
+        if (!renderUnit) {
+            return false;
+        }
+
+        const scrollController = renderUnit.with(SheetsScrollRenderController);
 
         return scrollController.scrollToRange(params.range, params.forceTop, params.forceLeft);
     },

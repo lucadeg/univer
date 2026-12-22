@@ -18,17 +18,23 @@ import type {
     BulletAlignment,
     ColumnSeparatorType,
     DataStreamTreeTokenType,
+    IColorStyle,
     IDocDrawingBase,
-    IDocumentRenderConfig,
+    IMargin,
     INestingLevel,
-    IParagraph,
     IParagraphBorder,
     IParagraphProperties,
     ITable,
     ITableRow,
-    ITextStyle,
     PageOrientType,
+    TabStopLeader,
 } from '@univerjs/core';
+import type {
+    IDocumentLayoutColumnGroup,
+    IDocumentLayoutParagraph,
+    IDocumentLayoutRenderConfig,
+    IDocumentLayoutTextStyle,
+} from '../components/docs/document-layout-presentation';
 import type { BreakPointType } from '../components/docs/layout/line-breaker/break';
 
 export interface IDocumentSkeletonCached extends ISkeletonResourceReference {
@@ -41,19 +47,30 @@ export interface IDocumentSkeletonCached extends ISkeletonResourceReference {
 }
 
 export interface IParagraphList {
+    /** Child counters closed by this parent, retained across Worker transfer for earlier edit checkpoints. */
+    closedLevels?: IParagraphList[][];
     bullet: IDocumentSkeletonBullet;
-    paragraph: IParagraph;
+    paragraph: IDocumentLayoutParagraph;
+}
+
+export interface IDocumentSkeletonParagraphBorders {
+    borderTop?: IParagraphBorder;
+    borderBottom?: IParagraphBorder;
+    borderLeft?: IParagraphBorder;
+    borderRight?: IParagraphBorder;
+    borderBetween?: IParagraphBorder;
 }
 
 export interface ISkeletonResourceReference {
-    skeHeaders: Map<string, Map<number, IDocumentSkeletonHeaderFooter>>; // id:{ width: IDocumentSkeletonHeaderFooter }
-    skeFooters: Map<string, Map<number, IDocumentSkeletonHeaderFooter>>;
+    skeHeaders: Map<string, Map<number | string, IDocumentSkeletonHeaderFooter>>; // id:{ width: IDocumentSkeletonHeaderFooter }
+    skeFooters: Map<string, Map<number | string, IDocumentSkeletonHeaderFooter>>;
     /* Global cache, does not participate in rendering, only helps skeleton generation */
     skeListLevel?: Map<string, IParagraphList[][]>; // ordered list cache, id: { level: max(width) bullet }
     drawingAnchor?: Map<string, Map<number, IDocumentSkeletonDrawingAnchor>>; // Anchor point to assist floating element positioning
 }
 
 export interface IDocumentSkeletonDrawingAnchor {
+    left?: number;
     elements: IDocumentSkeletonLine[]; // element: lines, tr
     paragraphIndex: number; // block id
     top: number; // relative height for previous block
@@ -73,12 +90,34 @@ export enum DocumentSkeletonPageType {
     HEADER,
     FOOTER,
     CELL,
+    NOTE,
 };
 
+/** Visible divide ranges relative to the physical page start, including nested cell ownership. */
+export interface IDocumentPageCharacterIndex {
+    ranges: number[];
+    children?: { start: number; end: number; index: IDocumentPageCharacterIndex }[];
+}
+
 export interface IDocumentSkeletonPage {
+    characterIndex?: IDocumentPageCharacterIndex;
+    /**
+     * Preserves page geometry while incremental pagination rebuilds a later page.
+     * A placeholder can retain cloned flow nodes as a non-interactive visual preview;
+     * coordinate lookup must still treat the page as non-editable.
+     */
+    isLayoutPlaceholder?: boolean;
+    /** Canonical page geometry is available in the layout executor but not materialized on Main. */
+    isMaterializationPlaceholder?: boolean;
+    /** Stable id of the document section that owns this body page. */
+    sectionId?: string;
     sections: IDocumentSkeletonSection[];
     headerId: string;
     footerId: string;
+    /** Per-page field geometry; plain stories keep the legacy width cache key. */
+    fieldsResolved?: boolean;
+    headerLayoutKey?: string;
+    footerLayoutKey?: string;
     // page
     pageWidth: number; // default Infinity, The current page width follows the snapshot configuration, determined jointly by documentStyle and sectionBreak, representing the static limit for each page, unrelated to the actual content's text width.
     pageHeight: number; // default Infinity, The current page's height follows the snapshot configuration, jointly determined by documentStyle and sectionBreak, representing the static limit for each page, unrelated to the total height of the actual content's text.
@@ -91,28 +130,75 @@ export interface IDocumentSkeletonPage {
     marginBottom: number;
 
     left: number; // Only use for cell.
+    /** Cell lines use logical axes; the page bounds remain physical after layout. */
+    cellTextDirection?: 'tbRlV';
 
     pageNumber: number; // page number
     pageNumberStart: number; // start page number
+    pageNumberFormat?: string;
     verticalAlign: boolean; // vertical align, only effective for one page
     angle: number; // rotation angle, only effective for one page
     width: number; // actual or content width，default 0
     height: number; // actual or content height, default 0
 
     breakType: BreakType; // type of page break
+    /** Internal layout provenance used to distinguish a forced boundary from natural overflow. */
+    isExplicitPageBreak?: boolean;
+    /** Internal layout provenance for a page opened because content exhausted the previous page. */
+    isNaturalPageOverflow?: boolean;
+    /** Note fragments use their own segment offsets, independent of body character indices. */
+    notes?: IDocumentSkeletonNote[];
+    /** Space reserved on this body page for footnotes, including separators and continuation notices. */
+    footnoteHeight?: number;
+    /** Positioned separators and continuation notices for both footnotes and endnotes. */
+    noteDecorations?: IDocumentSkeletonNoteDecoration[];
     st: number; // startIndex
     ed: number; // endIndex
+    /** Whether this cell page is only a layout placeholder covered by a merged cell. */
+    isMergedCellCovered?: boolean;
+    /** Identity of the sole editable paragraph when a retained cell was laid out empty. */
+    emptyCellParagraphId?: string;
     skeDrawings: Map<string, IDocumentSkeletonDrawing>;
     skeTables: Map<string, IDocumentSkeletonTable>; // table skeletons in the page
+    skeColumnGroups: Map<string, IDocumentSkeletonColumnGroup>; // column group skeletons in the page
     segmentId: string; // header/footer id if header/footer, empty string if body page
     type: DocumentSkeletonPageType; // page type: header, footer, body, or cell
-    renderConfig?: IDocumentRenderConfig;
-    parent?: IDocumentSkeletonCached | IDocumentSkeletonRow;
+    renderConfig?: IDocumentLayoutRenderConfig;
+    parent?: IDocumentSkeletonCached | IDocumentSkeletonRow | IDocumentSkeletonColumnGroupColumn | IDocumentSkeletonNote;
+}
+
+export interface IDocumentSkeletonNoteDecoration {
+    noteType?: 'footnote' | 'endnote';
+    kind: 'separator' | 'continuationSeparator' | 'continuationNotice';
+    left: number;
+    top: number;
+    page: IDocumentSkeletonPage;
+}
+
+export interface IDocumentSkeletonNote {
+    noteType?: 'footnote' | 'endnote';
+    noteId: string;
+    referenceIndex: number;
+    continued: boolean;
+    left: number;
+    top: number;
+    page: IDocumentSkeletonPage;
+    parent?: IDocumentSkeletonPage;
 }
 
 export interface IDocumentSkeletonHeaderFooter extends IDocumentSkeletonPage {}
 
+export type IDocumentSectionPageGeometry = Pick<
+    IDocumentSkeletonPage,
+    'pageWidth' | 'pageHeight' | 'pageOrient' | 'originMarginTop' | 'originMarginBottom' |
+    'marginLeft' | 'marginRight' | 'marginTop' | 'marginBottom'
+>;
+
 export interface IDocumentSkeletonSection {
+    /** Original geometry when a continuous section was merged into a page with different margins or dimensions. */
+    sourcePageGeometry?: IDocumentSectionPageGeometry;
+    /** Authored margins when this section continued on a physical page with different margins. */
+    declaredMargins?: IMargin;
     columns: IDocumentSkeletonColumn[];
     colCount: number; // column count
     // section coordinate system relative to page
@@ -133,6 +219,7 @@ export interface IDocumentSkeletonTable {
     ed: number; // endIndex
     tableId: string; // table id
     tableSource: ITable;
+    hasPageBreak?: boolean;
     parent?: IDocumentSkeletonPage;
 }
 
@@ -146,6 +233,31 @@ export interface IDocumentSkeletonRow {
     rowSource: ITableRow;
     parent?: IDocumentSkeletonTable;
     isRepeatRow: boolean; // whether it is a repeated header row
+}
+
+export interface IDocumentSkeletonColumnGroup {
+    columns: IDocumentSkeletonColumnGroupColumn[];
+    width: number;
+    height: number;
+    top: number;
+    left: number;
+    st: number;
+    ed: number;
+    columnGroupId: string;
+    columnGroupSource: IDocumentLayoutColumnGroup;
+    parent?: IDocumentSkeletonPage;
+}
+
+export interface IDocumentSkeletonColumnGroupColumn {
+    columnId: string;
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+    st: number;
+    ed: number;
+    page: IDocumentSkeletonPage;
+    parent?: IDocumentSkeletonColumnGroup;
 }
 
 export interface IDocumentSkeletonColumn {
@@ -174,6 +286,8 @@ export interface IDocumentSkeletonLine {
     top: number; // top paragraph(spaceAbove, spaceBelow, lineSpacing*PreLineHeight)
     asc: number; // =max(glyph.textMetrics.ba) alphabet alignment, needs calibration
     dsc: number; // =max(glyph.textMetrics.bd) alphabet alignment, needs calibration
+    drawingMLBaselineHeight?: number; // Recomputed as the final glyph metrics grow.
+    drawingMLNormalLineHeight?: number; // Minimum terminal extent for expanded automatic line spacing.
     paddingTop: number; // paddingTop distance from content to top
     paddingBottom: number; // paddingBottom distance from content to bottom
     marginTop: number; // marginTop paragraph spaceAbove
@@ -186,7 +300,19 @@ export interface IDocumentSkeletonLine {
     isBehindTable: boolean; // In DataStream, if paragraph contains table, the first line isBehindTable is true and tableId is not empty, mainly used to calculate st\ed.
     tableId: string; // tableId if paragraph contains table, tableId is not empty, mainly used to calculate st\ed.
 
+    borderBetween?: IParagraphBorder; // borderBetween
+    borderTop?: IParagraphBorder; // borderTop
     borderBottom?: IParagraphBorder; // borderBottom
+    borderLeft?: IParagraphBorder; // borderLeft
+    borderRight?: IParagraphBorder; // borderRight
+    paragraphBorders?: IDocumentSkeletonParagraphBorders;
+    paragraphPaddingLeft?: number;
+    paragraphPaddingRight?: number;
+    paragraphBorderPaddingLeft?: number;
+    borderTopSpace?: number;
+    borderBottomSpace?: number;
+    minimumLineLeading?: number; // Minimum spacing before the natural font box, outside its paragraph border.
+    backgroundColor?: IColorStyle; // backgroundColor
     bullet?: IDocumentSkeletonBullet; // unordered and ordered list bullet
     width?: number; // the actual width of a line
     // dtId: string[]; // drawingTBIds element ids affecting rows, splitting divides, affecting top and bottom
@@ -223,30 +349,58 @@ export interface IDocumentSkeletonGlyph {
     width: number; // cum width
     bBox: IDocumentSkeletonBoundingBox; // bBox: size of glyph
     xOffset: number; // xOffset, adjust text align in glyph
+    /** Automatic CJK/Latin gaps on the left and right; omitted at a wrapped line edge. */
+    autoSpacing?: [number, number];
+    /** Left-side punctuation space removed during shaping, restorable at a new line boundary. */
+    leadingPunctuationCompression?: number;
     left: number; // left
     count: number; // count, content length，default 1
     content: string; // content
+    /** Runtime text reserved for shared page-field fitting; content keeps the displayed value. */
+    fieldLayoutContent?: string;
+    /** Painted reference expansion that does not advance the original source offset. */
+    referenceSourceBoundary?: boolean;
+    /** A Word manual line break that preserves the preceding text's natural spacing. */
+    suppressLineExpansion?: boolean;
     raw: string;
     adjustability: IAdjustability; // The adjustability of the glyph.
     isJustifiable: boolean; // Whether this glyph is justifiable for CJK scripts.
-    ts?: ITextStyle; // text style
-    fontStyle?: IDocumentSkeletonFontStyle; // fontStyle : ITextStyle convert to canvas font
+    ts?: IDocumentLayoutTextStyle; // text style
+    fontStyle?: IDocumentSkeletonFontStyle; // fontStyle : IDocumentLayoutTextStyle convert to canvas font
     parent?: IDocumentSkeletonDivide;
     url?: string; // image url
     featureId?: string; // support interaction for feature ,eg. hyperLine person
     drawingId?: string; // drawing.drawingId
+    noteId?: string;
+    noteSeparator?: boolean;
+    fauxBoldStrokeWidth?: number;
+    /** Runtime-only advance adjustment, recomputed when a shaped word is split across lines. */
+    kerningAdjustment?: number;
+    tabLeader?: TabStopLeader;
+    tabAlignedTextWidth?: number;
+    /** Layout width of the first breakable group after a Word alignment tab. */
+    tabFirstTokenWidth?: number;
+    /** Width of the first breakable numeric group after an alignment tab. */
+    tabAlignedNumberWidth?: number;
+    /** Runtime-only positions for tracked text that shares one shaping glyph. */
+    textSpacing?: { content: string; segments: Array<{ content: string; left: number }> };
 }
 
 export interface IDocumentSkeletonBullet {
     listId: string; // listId
     symbol: string; // symbol list content
-    ts: ITextStyle; // text style
-    fontStyle?: IDocumentSkeletonFontStyle; // fontStyle converted from ITextStyle to canvas font
+    ts: IDocumentLayoutTextStyle; // text style
+    fontStyle?: IDocumentSkeletonFontStyle; // fontStyle converted from IDocumentLayoutTextStyle to canvas font
     startIndexItem: number; // startIndexItem, list start index
+    startNumber?: number; // zero-based start number retained across a restarted sequence
+    counterStartsApplied?: readonly string[];
     // bBox: IDocumentSkeletonBoundingBox; // bBox text position information
     nestingLevel?: INestingLevel;
     bulletAlign?: BulletAlignment;
     bulletType?: boolean; // bulletType false unordered, true ordered;
+    compactSpacing?: boolean;
+    preserveTextLineHeight?: boolean;
+    imageSource?: string;
     paragraphProperties?: IParagraphProperties;
     // bp: number; // bulletPosition distance from list to page edge
     // ti: number; // textIndent distance from content to list, take Max(textIndent, followWith+)
@@ -262,14 +416,29 @@ export interface IDocumentSkeletonDrawing {
     angle: number; // rotation
     initialState: boolean; // whether initialized
     drawingOrigin: IDocDrawingBase;
+    wrapPolygonTopOffset?: number; // Original fragment's top in the merged page.
     columnLeft: number;
+    blockAnchorLeft?: number; // Paragraph indent used by floating column anchors.
+    normalizeTraditionalColumnAnchor?: boolean; // Preserve the legacy paragraph/column origin when editing positions.
+    pageAnchorLeft?: number; // Page margin removed from traditional floating page/margin coordinates.
     isPageBreak: boolean;
     lineTop: number;
     lineHeight: number;
     blockAnchorTop: number; // The paragraph top.
+    customBlockRenderViewport?: {
+        bleedLeft?: number;
+        bleedWidth?: number;
+        contentHeight?: number;
+        contentWidth?: number;
+        height?: number;
+        pageContentWidth?: number;
+        viewScale?: number;
+        viewportHeight?: number;
+    };
 }
 
 export interface IDocumentSkeletonFontStyle {
+    fontKerning?: CanvasFontKerning;
     fontString: string;
     fontSize: number;
     originFontSize: number;
@@ -281,6 +450,11 @@ export interface IDocumentSkeletonBoundingBox {
     width: number; // width
     ba: number; // boundingBoxAscent
     bd: number; // boundingBoxDescent
+    /** Font metrics retained for the caret when ba/bd are overridden for fixed line layout. */
+    fontAscent?: number;
+    fontDescent?: number;
+    normalLineHeight?: number; // Normal font spacing, including leading when available, for Word AUTO spacing.
+    lineLeading?: number; // Word font leading included in the shared baseline beside inline objects.
     aba: number; // actualBoundingBoxAscent
     abd: number; // actualBoundingBoxDescent
     sp: number; // strikeoutPosition

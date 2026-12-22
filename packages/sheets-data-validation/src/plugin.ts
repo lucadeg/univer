@@ -15,7 +15,6 @@
  */
 
 import type { Dependency } from '@univerjs/core';
-import type { IUniverSheetsDataValidationConfig } from './config/config';
 import {
     DependentOn,
     ICommandService,
@@ -27,7 +26,10 @@ import {
     UniverInstanceType,
 } from '@univerjs/core';
 import { UniverDataValidationPlugin } from '@univerjs/data-validation';
+import { UniverFormulaEnginePlugin } from '@univerjs/engine-formula';
+import { UniverSheetsPlugin } from '@univerjs/sheets';
 import { UniverSheetsFormulaPlugin } from '@univerjs/sheets-formula';
+import type { IUniverSheetsDataValidationConfig } from './config/config';
 import pkg from '../package.json';
 import {
     AddSheetDataValidationCommand,
@@ -40,8 +42,10 @@ import {
 } from './commands/commands/data-validation.command';
 import { DATA_VALIDATION_PLUGIN_NAME } from './common/const';
 import { defaultPluginConfig, SHEETS_DATA_VALIDATION_PLUGIN_CONFIG_KEY } from './config/config';
+import { DataValidationAutoFillController } from './controllers/dv-auto-fill.controller';
 import { DataValidationFormulaRefRangeController } from './controllers/dv-formula-ref-range.controller';
 import { DataValidationFormulaController } from './controllers/dv-formula.controller';
+import { DataValidationPermissionController } from './controllers/dv-permission.controller';
 import { DataValidationRefRangeController } from './controllers/dv-ref-range.controller';
 import { SheetDataValidationSheetController } from './controllers/dv-sheet.controller';
 import { DataValidationController } from './controllers/dv.controller';
@@ -50,9 +54,14 @@ import { DataValidationCacheService } from './services/dv-cache.service';
 import { DataValidationCustomFormulaService } from './services/dv-custom-formula.service';
 import { DataValidationFormulaService } from './services/dv-formula.service';
 import { DataValidationListCacheService } from './services/dv-list-cache.service';
-import { SheetsDataValidationValidatorService } from './services/dv-validator-service';
+import { SheetsDataValidationValidatorService } from './services/dv-validator.service';
 
-@DependentOn(UniverSheetsFormulaPlugin, UniverDataValidationPlugin)
+@DependentOn(
+    UniverDataValidationPlugin,
+    UniverFormulaEnginePlugin,
+    UniverSheetsPlugin,
+    UniverSheetsFormulaPlugin
+)
 export class UniverSheetsDataValidationPlugin extends Plugin {
     static override pluginName = DATA_VALIDATION_PLUGIN_NAME;
     static override packageName = pkg.name;
@@ -85,6 +94,8 @@ export class UniverSheetsDataValidationPlugin extends Plugin {
             [SheetsDataValidationValidatorService],
             [SheetDataValidationModel],
             [DataValidationController],
+            [DataValidationAutoFillController],
+            [DataValidationPermissionController],
             [DataValidationFormulaController],
             [SheetDataValidationSheetController],
             [DataValidationRefRangeController],
@@ -108,12 +119,14 @@ export class UniverSheetsDataValidationPlugin extends Plugin {
         this._injector.get(DataValidationCacheService);
         this._injector.get(SheetsDataValidationValidatorService);
         this._injector.get(DataValidationController);
+        this._injector.get(DataValidationPermissionController);
         this._injector.get(DataValidationFormulaRefRangeController);
         this._injector.get(DataValidationRefRangeController);
     }
 
     override onReady(): void {
         this._injector.get(SheetDataValidationSheetController);
+        this._injector.get(DataValidationAutoFillController);
     }
 
     override onRendered(): void {

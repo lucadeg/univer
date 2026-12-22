@@ -15,14 +15,14 @@
  */
 
 const locale = {
-    'sheets-sort': {
+    'sheets-sort-ui': {
         general: {
             sort: 'Sort',
             'sort-asc': 'Ascending',
             'sort-desc': 'Descending',
-            'sort-custom': 'Custom Sort',
-            'sort-asc-ext': 'Expand Ascending',
-            'sort-desc-ext': 'Expand Descending',
+            'sort-custom': 'Custom sort',
+            'sort-asc-ext': 'Expand ascending',
+            'sort-desc-ext': 'Expand descending',
             'sort-asc-cur': 'Ascending',
             'sort-desc-cur': 'Descending',
         },
@@ -39,8 +39,12 @@ const locale = {
             'sort-reminder-no': 'Keep range sorting',
             'first-row-check': 'First row does not participate in sorting',
             'add-condition': 'Add condition',
+            'delete-condition': 'Delete condition',
             cancel: 'Cancel',
             confirm: 'Confirm',
+        },
+        info: {
+            tooltip: 'Tooltip',
         },
     },
 };

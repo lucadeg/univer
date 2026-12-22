@@ -14,34 +14,49 @@
  * limitations under the License.
  */
 
-import type { Dependency, IWorkbookData } from '@univerjs/core';
+import type { Dependency, IWorkbookData, Workbook } from '@univerjs/core';
 import type { IExecutionInProgressParams } from '@univerjs/engine-formula';
 import {
     CommandType,
     ICommandService,
     IConfigService,
+    IUniverInstanceService,
     LocaleType,
+    Univer,
+    UniverInstanceType,
 } from '@univerjs/core';
 import {
     ActiveDirtyManagerService,
-    ENGINE_FORMULA_CYCLE_REFERENCE_COUNT,
     ENGINE_FORMULA_RETURN_DEPENDENCY_TREE,
+    FormulaCalculationSessionController,
+    FormulaCalculationSessionService,
+    FormulaCalculationTriggerService,
     FormulaDataModel,
     FormulaExecutedStateType,
     FormulaExecuteStageType,
+    FormulaResultApplicationType,
     IActiveDirtyManagerService,
     RegisterOtherFormulaService,
     SetFormulaCalculationNotificationMutation,
+    SetFormulaCalculationResultMutation,
     SetFormulaCalculationStartMutation,
     SetFormulaCalculationStopMutation,
     SetFormulaStringBatchCalculationMutation,
     SetTriggerFormulaCalculationStartMutation,
+    UniverFormulaEnginePlugin,
 } from '@univerjs/engine-formula';
-import { SetRangeValuesMutation, SetStyleCommand } from '@univerjs/sheets';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
+import {
+    CalculateResultApplyController,
+    SetRangeValuesMutation,
+    SetStyleCommand,
+    UniverSheetsPlugin,
+} from '@univerjs/sheets';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import type { ICalculationProgress } from '../trigger-calculation.controller';
 import { CalculationMode, PLUGIN_CONFIG_KEY_BASE } from '../../config/config';
 import { createFacadeTestBed } from '../../facade/__tests__/create-test-bed';
+import enUS from '../../locale/en-US';
+import { UniverSheetsFormulaPlugin } from '../../plugin';
 import { TriggerCalculationController } from '../trigger-calculation.controller';
 
 function createWorkbookData(): IWorkbookData {
@@ -68,10 +83,14 @@ function createWorkbookData(): IWorkbookData {
     };
 }
 
-function createControllerTestBed() {
+function createControllerTestBed(initialFormulaComputing = CalculationMode.WHEN_EMPTY) {
     const dependencies: Dependency[] = [
         [IActiveDirtyManagerService, { useClass: ActiveDirtyManagerService }],
+        [FormulaCalculationTriggerService],
         [RegisterOtherFormulaService],
+        [FormulaCalculationSessionService],
+        [FormulaCalculationSessionController],
+        [CalculateResultApplyController],
         [TriggerCalculationController],
     ];
 
@@ -80,15 +99,16 @@ function createControllerTestBed() {
     const commandService = injector.get(ICommandService);
     const configService = injector.get(IConfigService);
 
-    configService.setConfig(PLUGIN_CONFIG_KEY_BASE, { initialFormulaComputing: CalculationMode.WHEN_EMPTY }, { merge: true });
+    configService.setConfig(PLUGIN_CONFIG_KEY_BASE, { initialFormulaComputing }, { merge: true });
     configService.setConfig(ENGINE_FORMULA_RETURN_DEPENDENCY_TREE, true);
-    configService.setConfig(ENGINE_FORMULA_CYCLE_REFERENCE_COUNT, 7);
+    injector.get(IUniverInstanceService).getUnit<Workbook>('test', UniverInstanceType.UNIVER_SHEET)!.setCalculationSettings({ iterativeCalculation: true, maxIterations: 7, maxChange: 0.001 });
 
     [
         SetTriggerFormulaCalculationStartMutation,
         SetFormulaCalculationStartMutation,
         SetFormulaCalculationStopMutation,
         SetFormulaCalculationNotificationMutation,
+        SetFormulaCalculationResultMutation,
         SetFormulaStringBatchCalculationMutation,
         SetRangeValuesMutation,
     ].forEach((command) => commandService.registerCommand(command));
@@ -118,6 +138,9 @@ function createControllerTestBed() {
         });
     });
 
+    injector.get(FormulaCalculationTriggerService).start();
+    injector.get(FormulaCalculationSessionController);
+    injector.get(CalculateResultApplyController);
     const controller = injector.get(TriggerCalculationController);
 
     return {
@@ -126,10 +149,19 @@ function createControllerTestBed() {
         commandService,
         formulaDataModel: injector.get(FormulaDataModel),
         activeDirtyManagerService: injector.get(IActiveDirtyManagerService),
-        registerOtherFormulaService: injector.get(RegisterOtherFormulaService),
         executedCommands,
         executedDisposable,
     };
+}
+
+async function settleInitialCalculation(testBed: ReturnType<typeof createControllerTestBed>): Promise<void> {
+    await vi.advanceTimersByTimeAsync(10);
+    if (testBed.executedCommands.some(({ id }) => id === SetFormulaCalculationStartMutation.id)) {
+        await testBed.commandService.executeCommand(SetFormulaCalculationNotificationMutation.id, {
+            functionsExecutedState: FormulaExecutedStateType.NOT_EXECUTED,
+        });
+    }
+    testBed.executedCommands.length = 0;
 }
 
 describe('TriggerCalculationController', () => {
@@ -145,27 +177,21 @@ describe('TriggerCalculationController', () => {
     it('should trigger initial calculation and enrich calculation params through real command hooks', async () => {
         const testBed = createControllerTestBed();
 
-        await Promise.resolve();
-
-        expect(testBed.registerOtherFormulaService.calculateStarted$.getValue()).toBe(true);
-
-        testBed.executedCommands.length = 0;
-
-        await testBed.commandService.executeCommand(SetFormulaCalculationStartMutation.id, {});
+        await vi.advanceTimersByTimeAsync(10);
         await testBed.commandService.executeCommand(SetFormulaStringBatchCalculationMutation.id, {});
 
         expect(testBed.executedCommands.find((command) => command.id === SetFormulaCalculationStartMutation.id)).toMatchObject({
             id: SetFormulaCalculationStartMutation.id,
             params: expect.objectContaining({
                 isCalculateTreeModel: true,
-                maxIteration: 7,
+                calculationSettings: { test: { iterativeCalculation: true, maxIterations: 7, maxChange: 0.001 } },
                 rowData: testBed.formulaDataModel.getHiddenRowsFiltered(),
             }),
         });
         expect(testBed.executedCommands.find((command) => command.id === SetFormulaStringBatchCalculationMutation.id)).toMatchObject({
             id: SetFormulaStringBatchCalculationMutation.id,
             params: expect.objectContaining({
-                maxIteration: 7,
+                calculationSettings: { test: { iterativeCalculation: true, maxIterations: 7, maxChange: 0.001 } },
                 rowData: testBed.formulaDataModel.getHiddenRowsFiltered(),
             }),
         });
@@ -174,8 +200,22 @@ describe('TriggerCalculationController', () => {
         testBed.testBed.univer.dispose();
     });
 
+    it('skips initial calculation for both the first and subsequent workbooks in no-calculation mode', async () => {
+        const testBed = createControllerTestBed(CalculationMode.NO_CALCULATION);
+        testBed.testBed.univer.createUnit(UniverInstanceType.UNIVER_SHEET, { ...createWorkbookData(), id: 'second' });
+
+        await vi.advanceTimersByTimeAsync(10);
+
+        expect(testBed.executedCommands.some(({ id }) => id === SetTriggerFormulaCalculationStartMutation.id)).toBe(false);
+        expect(testBed.executedCommands.some(({ id }) => id === SetFormulaCalculationStartMutation.id)).toBe(false);
+
+        testBed.executedDisposable.dispose();
+        testBed.testBed.univer.dispose();
+    });
+
     it('should merge dirty data from real active-dirty registrations and skip style-triggered range updates', async () => {
         const testBed = createControllerTestBed();
+        await settleInitialCalculation(testBed);
 
         testBed.activeDirtyManagerService.register('formula.test-dirty-1', {
             commandId: 'formula.test-dirty-1',
@@ -185,7 +225,7 @@ describe('TriggerCalculationController', () => {
                     { unitId: 'test', sheetId: 'sheet1', range: { startRow: 0, startColumn: 0, endRow: 1, endColumn: 1 } },
                 ],
                 dirtyNameMap: { test: { sheet1: '1' } },
-                dirtyDefinedNameMap: { test: { sheet1: '1' } },
+                dirtyDefinedNameMap: { test: { definedNameA: '1' } },
                 dirtyUnitFeatureMap: { test: { sheet1: { featureA: true } } },
                 dirtyUnitOtherFormulaMap: { test: { sheet1: { formulaA: true } } },
                 clearDependencyTreeCache: { test: { sheet1: '1' } },
@@ -201,12 +241,11 @@ describe('TriggerCalculationController', () => {
         });
         testBed.activeDirtyManagerService.register(SetRangeValuesMutation.id, {
             commandId: SetRangeValuesMutation.id,
+            shouldTrigger: (command) => (command.params as { trigger?: string })?.trigger !== SetStyleCommand.id,
             getDirtyData: () => ({
                 dirtyRanges: [{ unitId: 'test', sheetId: 'sheet1', range: { startRow: 9, startColumn: 9, endRow: 9, endColumn: 9 } }],
             }),
         });
-
-        testBed.executedCommands.length = 0;
 
         await testBed.commandService.executeCommand('formula.test-dirty-1');
         await testBed.commandService.executeCommand(SetRangeValuesMutation.id, {
@@ -229,7 +268,7 @@ describe('TriggerCalculationController', () => {
                     { unitId: 'test', sheetId: 'sheet1', range: { startRow: 2, startColumn: 0, endRow: 3, endColumn: 1 } },
                 ],
                 dirtyNameMap: { test: { sheet1: '1' } },
-                dirtyDefinedNameMap: { test: { sheet1: '1' } },
+                dirtyDefinedNameMap: { test: { definedNameA: '1' } },
                 dirtyUnitFeatureMap: { test: { sheet1: { featureA: true, featureB: false } } },
                 dirtyUnitOtherFormulaMap: { test: { sheet1: { formulaA: true } } },
                 clearDependencyTreeCache: { test: { sheet1: '1' } },
@@ -243,15 +282,15 @@ describe('TriggerCalculationController', () => {
 
     it('should stop and restart calculation through real notification flow', async () => {
         const testBed = createControllerTestBed();
+        await settleInitialCalculation(testBed);
 
         testBed.activeDirtyManagerService.register('formula.test-dirty-restart', {
             commandId: 'formula.test-dirty-restart',
             getDirtyData: () => ({
+                forceCalculation: true,
                 dirtyRanges: [{ unitId: 'test', sheetId: 'sheet1', range: { startRow: 4, startColumn: 0, endRow: 4, endColumn: 1 } }],
             }),
         });
-
-        testBed.executedCommands.length = 0;
 
         await testBed.commandService.executeCommand(SetFormulaCalculationNotificationMutation.id, {
             stageInfo: {
@@ -263,7 +302,16 @@ describe('TriggerCalculationController', () => {
                 stage: FormulaExecuteStageType.CURRENTLY_CALCULATING,
             } as IExecutionInProgressParams,
         });
+        const session = testBed.testBed.get(FormulaCalculationSessionService);
+        const running = session.waitForLatestApplied();
         await testBed.commandService.executeCommand('formula.test-dirty-restart');
+        const queued = session.waitForLatestApplied();
+        let runningApplied = false;
+        const firstResult = running.then(() => {
+            runningApplied = true;
+        });
+        await testBed.commandService.executeCommand('formula.test-dirty-restart');
+        const later = session.waitForLatestApplied();
 
         await vi.advanceTimersByTimeAsync(150);
 
@@ -273,7 +321,7 @@ describe('TriggerCalculationController', () => {
             functionsExecutedState: FormulaExecutedStateType.STOP_EXECUTION,
         });
 
-        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(10);
 
         expect(testBed.executedCommands.findLast((command) => command.id === SetFormulaCalculationStartMutation.id)).toMatchObject({
             options: { onlyLocal: true },
@@ -282,14 +330,160 @@ describe('TriggerCalculationController', () => {
             }),
         });
 
+        expect(runningApplied).toBe(false);
+        const values = { 4: { 0: { v: 42 } } };
+        await testBed.commandService.executeCommand(SetFormulaCalculationResultMutation.id, {
+            unitData: { test: { sheet1: values } },
+            unitOtherData: {},
+        });
+        await testBed.commandService.executeCommand(SetFormulaCalculationNotificationMutation.id, {
+            functionsExecutedState: FormulaExecutedStateType.SUCCESS,
+        });
+        await Promise.all([firstResult, queued, later]);
+        expect(testBed.testBed.get(IUniverInstanceService).getUnit<Workbook>('test')?.getSheetBySheetId('sheet1')?.getCell(4, 0)?.v).toBe(42);
+
         testBed.executedDisposable.dispose();
         testBed.testBed.univer.dispose();
     });
 
-    it('should publish progress updates through real notification commands', async () => {
-        const testBed = createControllerTestBed();
-        const progressValues: Array<{ done: number; count: number; label?: string }> = [];
-        const subscription = testBed.controller.progress$.subscribe((value) => progressValues.push(value));
+    it('waits for the first batch to finish writing when the second batch completes without results', async () => {
+        const bed = createControllerTestBed(CalculationMode.NO_CALCULATION);
+        try {
+            const session = bed.testBed.get(FormulaCalculationSessionService);
+            const submit = () => bed.commandService.syncExecuteCommand(SetTriggerFormulaCalculationStartMutation.id, {
+                forceCalculation: true,
+            });
+            submit();
+            const first = session.waitForLatestApplied();
+            await vi.advanceTimersByTimeAsync(10);
+            submit();
+            const both = session.waitForLatestApplied();
+            const finished: string[] = [];
+            const readers = Promise.all([first.then(() => finished.push('first')), both.then(() => finished.push('both'))]);
+
+            await vi.advanceTimersByTimeAsync(10);
+            const firstSessionId = session.state.id;
+            const result = { unitData: {}, unitOtherData: {} };
+            session.markResultEmitted(result, [FormulaResultApplicationType.BASE]);
+            bed.commandService.syncExecuteCommand(SetFormulaCalculationNotificationMutation.id, {
+                functionsExecutedState: FormulaExecutedStateType.SUCCESS,
+            });
+            await vi.advanceTimersByTimeAsync(10);
+            expect(session.state.id).toBeGreaterThan(firstSessionId);
+            bed.commandService.syncExecuteCommand(SetFormulaCalculationNotificationMutation.id, {
+                functionsExecutedState: FormulaExecutedStateType.NOT_EXECUTED,
+            });
+            await vi.advanceTimersByTimeAsync(0);
+            expect(finished).toEqual([]);
+
+            session.markResultApplied(FormulaResultApplicationType.BASE, result);
+            await readers;
+            expect(finished.sort()).toEqual(['both', 'first']);
+        } finally {
+            bed.executedDisposable.dispose();
+            bed.testBed.univer.dispose();
+        }
+    });
+
+    it('settles a late result for a removed sheet while its workbook remains open', async () => {
+        const bed = createControllerTestBed();
+        try {
+            await vi.advanceTimersByTimeAsync(10);
+            const workbook = bed.testBed.get(IUniverInstanceService).getUnit<Workbook>('test')!;
+            const applied = bed.testBed.get(FormulaCalculationSessionService).waitForLatestApplied();
+            expect(workbook.removeSheet('sheet1')).toBe(true);
+            await bed.commandService.executeCommand(SetFormulaCalculationResultMutation.id, {
+                unitData: { test: { sheet1: { 0: { 0: { v: 42 } } } } },
+                unitOtherData: {},
+            });
+            await bed.commandService.executeCommand(SetFormulaCalculationNotificationMutation.id, {
+                functionsExecutedState: FormulaExecutedStateType.SUCCESS,
+            });
+            await applied;
+            expect(workbook.getSheetBySheetId('sheet1')).toBeUndefined();
+        } finally {
+            bed.executedDisposable.dispose();
+            bed.testBed.univer.dispose();
+        }
+    });
+
+    it.each([false, true])('publishes calculation progress with a locale pack loaded: %s', async (withLocalePack) => {
+        const univer = new Univer({
+            locale: LocaleType.EN_US,
+            locales: withLocalePack ? { [LocaleType.EN_US]: enUS } : undefined,
+            direction: 'ltr',
+        });
+        onTestFinished(() => univer.dispose());
+        univer.registerPlugin(UniverFormulaEnginePlugin, { notExecuteFormula: true });
+        univer.registerPlugin(UniverSheetsPlugin);
+        univer.registerPlugin(UniverSheetsFormulaPlugin, { initialFormulaComputing: CalculationMode.NO_CALCULATION });
+        univer.createUnit(UniverInstanceType.UNIVER_SHEET, createWorkbookData());
+
+        const injector = univer.__getInjector();
+        const commandService = injector.get(ICommandService);
+        const controller = injector.get(TriggerCalculationController);
+        const progressValues: ICalculationProgress[] = [];
+        controller.progress$.subscribe((value) => progressValues.push(value));
+
+        await commandService.executeCommand(SetFormulaCalculationNotificationMutation.id, {
+            stageInfo: {
+                stage: FormulaExecuteStageType.START,
+                totalFormulasToCalculate: 0,
+                completedFormulasCount: 0,
+                totalArrayFormulasToCalculate: 0,
+                completedArrayFormulasCount: 0,
+                formulaCycleIndex: 0,
+            } satisfies IExecutionInProgressParams,
+        });
+        vi.advanceTimersByTime(1000);
+
+        await commandService.executeCommand(SetFormulaCalculationNotificationMutation.id, {
+            stageInfo: {
+                stage: FormulaExecuteStageType.CURRENTLY_CALCULATING,
+                totalFormulasToCalculate: 5,
+                completedFormulasCount: 2,
+                totalArrayFormulasToCalculate: 3,
+                completedArrayFormulasCount: 1,
+                formulaCycleIndex: 0,
+            } satisfies IExecutionInProgressParams,
+        });
+        await commandService.executeCommand(SetFormulaCalculationNotificationMutation.id, {
+            stageInfo: {
+                stage: FormulaExecuteStageType.START_DEPENDENCY_ARRAY_FORMULA,
+                totalFormulasToCalculate: 5,
+                completedFormulasCount: 2,
+                totalArrayFormulasToCalculate: 3,
+                completedArrayFormulasCount: 1,
+                formulaCycleIndex: 0,
+            } satisfies IExecutionInProgressParams,
+        });
+        await commandService.executeCommand(SetFormulaCalculationNotificationMutation.id, {
+            stageInfo: {
+                stage: FormulaExecuteStageType.CURRENTLY_CALCULATING_ARRAY_FORMULA,
+                totalFormulasToCalculate: 5,
+                completedFormulasCount: 4,
+                totalArrayFormulasToCalculate: 3,
+                completedArrayFormulasCount: 2,
+                formulaCycleIndex: 0,
+            } satisfies IExecutionInProgressParams,
+        });
+        await commandService.executeCommand(SetFormulaCalculationNotificationMutation.id, {
+            functionsExecutedState: FormulaExecutedStateType.SUCCESS,
+        });
+
+        const labels = withLocalePack ? enUS['sheets-formula'].progress : undefined;
+        expect(progressValues).toEqual([
+            { done: 0, count: 0 },
+            { done: 0, count: 1, label: labels?.analyzing },
+            { done: 3, count: 8, label: labels?.calculating },
+            { done: 3, count: 8, label: labels?.['array-analysis'] },
+            { done: 6, count: 8, label: labels?.['array-calculation'] },
+            { done: 1, count: 1, label: labels?.done },
+        ]);
+    });
+
+    it.each([0, 250, 999, 1000])('should cancel delayed progress when Univer is disposed after %d ms', async (delay) => {
+        const testBed = createControllerTestBed(CalculationMode.NO_CALCULATION);
 
         await testBed.commandService.executeCommand(SetFormulaCalculationNotificationMutation.id, {
             stageInfo: {
@@ -299,52 +493,39 @@ describe('TriggerCalculationController', () => {
                 totalArrayFormulasToCalculate: 0,
                 completedArrayFormulasCount: 0,
                 formulaCycleIndex: 0,
-            } as IExecutionInProgressParams,
+            } satisfies IExecutionInProgressParams,
         });
-        vi.advanceTimersByTime(1000);
+        vi.advanceTimersByTime(delay);
 
-        await testBed.commandService.executeCommand(SetFormulaCalculationNotificationMutation.id, {
-            stageInfo: {
-                stage: FormulaExecuteStageType.CURRENTLY_CALCULATING,
-                totalFormulasToCalculate: 5,
-                completedFormulasCount: 2,
-                totalArrayFormulasToCalculate: 3,
-                completedArrayFormulasCount: 1,
-                formulaCycleIndex: 0,
-            } as IExecutionInProgressParams,
-        });
-        await testBed.commandService.executeCommand(SetFormulaCalculationNotificationMutation.id, {
-            stageInfo: {
-                stage: FormulaExecuteStageType.START_DEPENDENCY_ARRAY_FORMULA,
-                totalFormulasToCalculate: 5,
-                completedFormulasCount: 2,
-                totalArrayFormulasToCalculate: 3,
-                completedArrayFormulasCount: 1,
-                formulaCycleIndex: 0,
-            } as IExecutionInProgressParams,
-        });
-        await testBed.commandService.executeCommand(SetFormulaCalculationNotificationMutation.id, {
-            stageInfo: {
-                stage: FormulaExecuteStageType.CURRENTLY_CALCULATING_ARRAY_FORMULA,
-                totalFormulasToCalculate: 5,
-                completedFormulasCount: 4,
-                totalArrayFormulasToCalculate: 3,
-                completedArrayFormulasCount: 2,
-                formulaCycleIndex: 0,
-            } as IExecutionInProgressParams,
-        });
-        await testBed.commandService.executeCommand(SetFormulaCalculationNotificationMutation.id, {
-            functionsExecutedState: FormulaExecutedStateType.SUCCESS,
-        });
-
-        expect(progressValues).toContainEqual({ done: 0, count: 1, label: 'formula.progress.analyzing' });
-        expect(progressValues).toContainEqual({ done: 3, count: 8, label: 'formula.progress.calculating' });
-        expect(progressValues).toContainEqual({ done: 3, count: 8, label: 'formula.progress.array-analysis' });
-        expect(progressValues).toContainEqual({ done: 6, count: 8, label: 'formula.progress.array-calculation' });
-        expect(progressValues).toContainEqual({ done: 1, count: 1, label: 'formula.progress.done' });
-
-        subscription.unsubscribe();
-        testBed.executedDisposable.dispose();
         testBed.testBed.univer.dispose();
+
+        expect(() => vi.advanceTimersByTime(1000)).not.toThrow();
+    });
+
+    it('should release the latest progress timer when disposed after successive starts', async () => {
+        const testBed = createControllerTestBed(CalculationMode.NO_CALCULATION);
+        const controller = testBed.testBed.injector.get(TriggerCalculationController);
+
+        try {
+            for (let index = 0; index < 3; index++) {
+                await testBed.commandService.executeCommand(SetFormulaCalculationNotificationMutation.id, {
+                    stageInfo: {
+                        stage: FormulaExecuteStageType.START,
+                        totalFormulasToCalculate: 0,
+                        completedFormulasCount: 0,
+                        totalArrayFormulasToCalculate: 0,
+                        completedArrayFormulasCount: 0,
+                        formulaCycleIndex: 0,
+                    } satisfies IExecutionInProgressParams,
+                });
+                vi.advanceTimersByTime(100);
+            }
+
+            controller.dispose();
+
+            expect(vi.getTimerCount()).toBe(0);
+        } finally {
+            testBed.testBed.univer.dispose();
+        }
     });
 });

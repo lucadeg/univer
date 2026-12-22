@@ -17,11 +17,25 @@
 import type enUS from './en-US';
 
 const locale: typeof enUS = {
-    'sheets-table': {
+    'sheets-table-ui': {
+        defaultStyleNumber: 'Estilo predeterminado {0}',
+        customStyleNumber: 'Estilo personalizado {0}',
+        removeCustomStyle: 'Eliminar el estilo personalizado {0}',
+        calculatedColumn: 'Columna calculada',
+        columnFormula: 'Fórmula',
+        columnFormulaHint: 'Reemplaza inmediatamente las {0} celdas de datos, sin encabezado ni totales. Detener conserva las celdas existentes. Se puede deshacer.',
+        applyColumnFormula: 'Aplicar a toda la columna',
+        stopColumnFormula: 'Detener relleno automático',
+        columnFormulaApplied: 'Configuración aplicada',
+        settings: 'Configuración de tabla',
+        showFilterButtons: 'Mostrar botones de filtro',
+        columnFilterButtons: 'Botones de filtro por columna',
+        filterButtonsHint: 'Ocultar los botones conserva los criterios de filtro existentes.',
+        settingsError: 'No se pudo guardar. La tabla puede haber cambiado. Vuelva a abrir la configuración.',
         title: 'Tabla',
         selectRange: 'Seleccionar rango de tabla',
         rename: 'Renombrar tabla',
-        renamePlaceholder: 'Enter table name',
+        renamePlaceholder: 'Introduce el nombre de la tabla',
         updateRange: 'Actualizar rango de tabla',
         tableRangeWithMergeError: 'El rango de la tabla no puede superponerse con celdas combinadas',
         tableRangeWithOtherTableError: 'El rango de la tabla no puede superponerse con otras tablas',
@@ -39,13 +53,16 @@ const locale: typeof enUS = {
         footer: 'Pie de página',
         firstLine: 'Primera línea',
         secondLine: 'Segunda línea',
-        columnPrefix: 'Columna',
-        tablePrefix: 'Tabla',
         tableNameError: 'El nombre de la tabla no puede contener espacios, no puede comenzar con un número y no puede ser idéntico a un nombre de tabla existente',
         columnMenu: {
-            'insert-left': 'Insert 1 table column left',
-            'insert-right': 'Insert 1 table column right',
-            delete: 'Delete table column',
+            'insert-left': 'Insertar 1 columna a la izquierda',
+            'insert-right': 'Insertar 1 columna a la derecha',
+            delete: 'Eliminar columna de la tabla',
+        },
+
+        sort: {
+            'sort-asc': 'Ascendente',
+            'sort-desc': 'Descendente',
         },
 
         insert: {
@@ -137,12 +154,20 @@ const locale: typeof enUS = {
             },
         },
         filter: {
+            title: 'Filtro',
             'by-values': 'Por valores',
+            'by-colors': 'Por colores',
             'by-conditions': 'Por condiciones',
+            back: 'Atrás',
+            resize: 'Cambiar tamaño',
+            'filter-by-cell-fill-color': 'Color de relleno de celda',
+            'filter-by-cell-text-color': 'Color del texto de celda',
+            'filter-by-color-none': 'Esta columna contiene un solo color',
             'clear-filter': 'Borrar filtro',
             cancel: 'Cancelar',
             confirm: 'Confirmar',
             'search-placeholder': 'Usa espacio para separar palabras clave',
+            'input-values-placeholder': 'Introducir valores',
             'select-all': 'Seleccionar todo',
         },
     },

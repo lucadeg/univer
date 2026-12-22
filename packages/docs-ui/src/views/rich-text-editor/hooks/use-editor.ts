@@ -16,29 +16,56 @@
 
 import type { IDocumentData, Nullable } from '@univerjs/core';
 import type { RefObject } from 'react';
-import type { Editor } from '../../../services/editor/editor';
-import { Tools } from '@univerjs/core';
+import type { Editor, IEditorCanvasStyle } from '../../../services/editor/editor';
+import type { IEditorRuntimeConfig } from '../../../services/editor/editor-runtime-config';
+import { createParagraphId, RichTextBuilder, Tools } from '@univerjs/core';
 import { useDependency } from '@univerjs/ui';
 import { useLayoutEffect, useMemo, useState } from 'react';
 import { IEditorService } from '../../../services/editor/editor-manager.service';
 
 export interface IUseEditorProps {
+    /** Instance-only layout and interaction settings, never persisted in the document. */
+    renderConfig?: IEditorRuntimeConfig;
     editorId: string;
     initialValue: Nullable<IDocumentData | string>;
     container: RefObject<HTMLDivElement>;
+    preserveHostFocus?: boolean;
     autoFocus?: boolean;
     isSingle?: boolean;
+    canvasStyle?: IEditorCanvasStyle;
+    cancelDefaultResizeListener?: boolean;
+    disableBackScroll?: boolean;
+    documentLayoutSize?: Readonly<Pick<DOMRectReadOnly, 'width' | 'height'>>;
+    pixelRatio?: number;
+    emitSelectionWhileDragging?: boolean;
 }
 
 export function useEditor(opts: IUseEditorProps) {
-    const { editorId, initialValue, container, autoFocus: _autoFocus, isSingle } = opts;
+    const {
+        autoFocus: _autoFocus,
+        cancelDefaultResizeListener,
+        canvasStyle,
+        container,
+        disableBackScroll,
+        documentLayoutSize,
+        emitSelectionWhileDragging,
+        editorId,
+        initialValue,
+        isSingle,
+        pixelRatio,
+        preserveHostFocus,
+        renderConfig,
+    } = opts;
     const autoFocus = useMemo(() => _autoFocus ?? false, []);
     const [editor, setEditor] = useState<Editor>();
     const editorService = useDependency(IEditorService);
 
     useLayoutEffect(() => {
         if (container.current) {
-            const initialDoc = typeof initialValue === 'string' ? undefined : Tools.deepClone(initialValue);
+            let focusFrame: number | undefined;
+            const initialDoc = typeof initialValue === 'string'
+                ? RichTextBuilder.create().insertText(initialValue).getData()
+                : Tools.deepClone(initialValue);
             const snapshot: IDocumentData = {
                 body: {
                     dataStream: typeof initialValue === 'string' ? `${initialValue}\r\n` : '\r\n',
@@ -48,13 +75,15 @@ export function useEditor(opts: IUseEditorProps) {
                     customRanges: [],
                     paragraphs: [{
                         startIndex: 0,
+                        paragraphId: createParagraphId(new Set()),
                     }],
                 },
                 ...initialDoc,
                 documentStyle: {
                     ...initialDoc?.documentStyle,
                     pageSize: {
-                        width: !isSingle ? container.current.clientWidth : Infinity,
+                        // Match the first skeleton to the explicit reflow width, before resize runs.
+                        width: isSingle ? Infinity : (documentLayoutSize?.width ?? container.current.clientWidth),
                         height: Infinity,
                     },
                 },
@@ -63,8 +92,15 @@ export function useEditor(opts: IUseEditorProps) {
             const dispose = editorService.register(
                 {
                     autofocus: true,
+                    cancelDefaultResizeListener,
+                    canvasStyle,
+                    disableBackScroll,
                     editorUnitId: editorId,
+                    emitSelectionWhileDragging,
                     initialSnapshot: snapshot,
+                    renderConfig,
+                    pixelRatio,
+                    preserveHostFocus,
                 },
                 container.current
             );
@@ -74,10 +110,15 @@ export function useEditor(opts: IUseEditorProps) {
             if (autoFocus) {
                 editorService.focus(editorId);
                 const end = (snapshot.body?.dataStream.length ?? 2) - 2;
-                editor.setSelectionRanges([{ startOffset: end, endOffset: end }]);
+                focusFrame = requestAnimationFrame(() => {
+                    editor.setSelectionRanges([{ startOffset: end, endOffset: end }]);
+                });
             }
 
             return () => {
+                if (focusFrame !== undefined) {
+                    cancelAnimationFrame(focusFrame);
+                }
                 dispose?.dispose();
             };
         }

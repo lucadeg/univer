@@ -14,17 +14,32 @@
  * limitations under the License.
  */
 
-import type { ICellData, IRange, Nullable } from '@univerjs/core';
-import type { IArrayFormulaRangeType, IRuntimeUnitDataType, IUnitData, IUnitSheetNameMap, IUnitStylesData } from '../../basics/common';
+import type { ICellData, IRange, IUnitRange, Nullable } from '@univerjs/core';
+import {
+    CellValueType,
+    DateSystem,
+    isFormulaId,
+    isFormulaString,
+    isNullCell,
+    isTextFormat,
+    moveRangeByOffset,
+    ObjectMatrix,
+} from '@univerjs/core';
+import type {
+    IArrayFormulaRangeType,
+    IRuntimeUnitDataType,
+    IUnitData,
+    IUnitSheetNameMap,
+    IUnitStylesData,
+} from '../../basics/common';
+import type { FormulaCalculationCache } from '../../services/formula-cache.service';
 import type { BaseValueObject, IArrayValueObject } from '../value-object/base-value-object';
-import { CellValueType, isTextFormat, moveRangeByOffset, ObjectMatrix } from '@univerjs/core';
-import { FormulaAstLRU } from '../../basics/cache-lru';
+import { CLEAR_IMPORTED_SPILL_CELL } from '../../basics/common';
 import { ERROR_TYPE_SET, ErrorType } from '../../basics/error-type';
-import { isNullCellForFormula } from '../../basics/is-null-cell';
 import { ObjectClassType } from '../../basics/object-class-type';
 import { getCellValue } from '../utils/cell';
 import { getRuntimeFeatureCell } from '../utils/get-runtime-feature-cell';
-import { ArrayValueObject, ValueObjectFactory } from '../value-object/array-value-object';
+import { ArrayValueObject, createOwnedArray, ValueObjectFactory } from '../value-object/array-value-object';
 import { ErrorValueObject } from '../value-object/base-value-object';
 import {
     createBooleanValueObjectByRawValue,
@@ -38,10 +53,20 @@ export type NodeValueType = BaseValueObject | BaseReferenceObject | AsyncObject 
 
 export type FunctionVariantType = BaseValueObject | BaseReferenceObject;
 
-const FORMULA_CACHE_LRU_COUNT = 10000;
-
-export const FORMULA_REF_TO_ARRAY_CACHE = new FormulaAstLRU<ArrayValueObject>(FORMULA_CACHE_LRU_COUNT);
 export class BaseReferenceObject extends ObjectClassType {
+    private _calculationCache: FormulaCalculationCache | undefined;
+
+    setCalculationCache(cache: FormulaCalculationCache | undefined): void {
+        this._calculationCache = cache;
+    }
+
+    getCalculationCache(): FormulaCalculationCache | undefined {
+        return this._calculationCache;
+    }
+
+    private _dateSystem = DateSystem.Date1900;
+    private _readRegion?: () => string;
+
     private _forcedSheetId: Nullable<string> = '';
 
     private _forcedSheetName: string = '';
@@ -64,6 +89,8 @@ export class BaseReferenceObject extends ObjectClassType {
     private _defaultUnitId: string = '';
 
     private _forcedUnitId: string = '';
+
+    private _unitQualifier: string = '';
 
     private _runtimeData: IRuntimeUnitDataType = {};
 
@@ -90,6 +117,7 @@ export class BaseReferenceObject extends ObjectClassType {
     }
 
     override dispose(): void {
+        this._calculationCache = undefined;
         this._unitData = {};
 
         this._unitStylesData = {};
@@ -128,29 +156,36 @@ export class BaseReferenceObject extends ObjectClassType {
 
     getRangePosition() {
         const { x, y } = this.getRefOffset();
-        const newRange = moveRangeByOffset(this.getRangeData(), x, y);
-
-        if (Number.isNaN(newRange.startRow)) {
-            newRange.startRow = 0;
+        const range = moveRangeByOffset(this.getRangeData(), x, y);
+        const openStartRow = Number.isNaN(range.startRow);
+        const openStartColumn = Number.isNaN(range.startColumn);
+        const openEndRow = Number.isNaN(range.endRow);
+        const openEndColumn = Number.isNaN(range.endColumn);
+        if (!openStartRow && !openStartColumn && !openEndRow && !openEndColumn) {
+            return range;
         }
 
-        if (Number.isNaN(newRange.startColumn)) {
-            newRange.startColumn = 0;
-        }
-
-        if (Number.isNaN(newRange.endRow)) {
-            newRange.endRow = this.getActiveSheetRowCount() - 1;
-        }
-
-        if (Number.isNaN(newRange.endColumn)) {
-            newRange.endColumn = this.getActiveSheetColumnCount() - 1;
-        }
-
-        return newRange;
+        return {
+            ...range,
+            startRow: openStartRow ? 0 : range.startRow,
+            startColumn: openStartColumn ? 0 : range.startColumn,
+            endRow: openEndRow ? this.getActiveSheetRowCount() - 1 : range.endRow,
+            endColumn: openEndColumn ? this.getActiveSheetColumnCount() - 1 : range.endColumn,
+        };
     }
 
     override isReferenceObject() {
         return true;
+    }
+
+    getDateSystem() {
+        return this._dateSystem;
+    }
+
+    withDateSystem(dateSystem: DateSystem, readRegion?: () => string): this {
+        this._readRegion = readRegion;
+        this._dateSystem = dateSystem;
+        return this;
     }
 
     iterator(
@@ -159,7 +194,7 @@ export class BaseReferenceObject extends ObjectClassType {
         const { startRow, endRow, startColumn, endColumn } = this.getRangePosition();
 
         if (this._checkIfWorksheetMiss()) {
-            return callback(ErrorValueObject.create(ErrorType.VALUE), startRow, startColumn);
+            return callback(ErrorValueObject.create(ErrorType.REF), startRow, startColumn);
         }
 
         const unitId = this._forcedUnitId || this._defaultUnitId;
@@ -173,7 +208,7 @@ export class BaseReferenceObject extends ObjectClassType {
 
                 const cell = this.getCellData(r, c)!;
                 let result: Nullable<boolean> = false;
-                if (isNullCellForFormula(cell)) {
+                if (isNullCell(cell) && !isTypedEmptyStringCell(cell)) {
                     result = callback(null, r, c);
                     continue;
                 }
@@ -186,7 +221,7 @@ export class BaseReferenceObject extends ObjectClassType {
                     const pattern = this.getCellPattern(unitId, sheetId, r, c);
                     if (pattern && resultObjectValue.isNumber()) {
                         const value = Number(resultObjectValue.getValue());
-                        resultObjectValue = NumberValueObject.create(value, pattern);
+                        resultObjectValue = NumberValueObject.create(value, pattern).withDateSystem(this._dateSystem);
                     }
                 }
 
@@ -199,9 +234,23 @@ export class BaseReferenceObject extends ObjectClassType {
         }
     }
 
+    getImplicitIntersectionValue(row: number, column: number): BaseValueObject {
+        const { startRow, startColumn, endRow, endColumn } = this.getRangePosition();
+        if (startRow === endRow && startColumn === endColumn) {
+            return this.getCellByPosition();
+        }
+        if (startRow === endRow && column >= startColumn && column <= endColumn) {
+            return this.getCellByColumn(column);
+        }
+        if (startColumn === endColumn && row >= startRow && row <= endRow) {
+            return this.getCellByRow(row);
+        }
+        return ErrorValueObject.create(ErrorType.VALUE);
+    }
+
     getFirstCell() {
         if (this._checkIfWorksheetMiss()) {
-            return ErrorValueObject.create(ErrorType.VALUE);
+            return ErrorValueObject.create(ErrorType.REF);
         }
 
         const { startRow, startColumn } = this.getRangePosition();
@@ -220,7 +269,7 @@ export class BaseReferenceObject extends ObjectClassType {
         const pattern = this.getCellPattern(unitId, sheetId, startRow, startColumn);
         if (pattern && cellValueObject.isNumber()) {
             const value = Number(cellValueObject.getValue());
-            cellValueObject = NumberValueObject.create(value, pattern);
+            cellValueObject = NumberValueObject.create(value, pattern).withDateSystem(this._dateSystem);
         }
 
         return cellValueObject;
@@ -254,12 +303,29 @@ export class BaseReferenceObject extends ObjectClassType {
         }
     }
 
+    setUnitQualifier(unitQualifier: string) {
+        this._unitQualifier = unitQualifier;
+    }
+
+    getUnitQualifier() {
+        return this._unitQualifier;
+    }
+
     getForcedUnitId() {
         return this._forcedUnitId;
     }
 
     setForcedSheetId(sheetNameMap: IUnitSheetNameMap) {
-        this._forcedSheetId = sheetNameMap[this.getUnitId()]?.[this._forcedSheetName];
+        if (!this._forcedSheetName) {
+            return;
+        }
+        const names = sheetNameMap[this.getUnitId()];
+        this._forcedSheetId = names?.[this._forcedSheetName];
+        if (names && this._forcedSheetId == null) {
+            const name = this._forcedSheetName.toLocaleLowerCase();
+            const matchedName = Object.keys(names).find((candidate) => candidate.toLocaleLowerCase() === name);
+            this._forcedSheetId = matchedName == null ? undefined : names[matchedName];
+        }
     }
 
     setForcedSheetIdDirect(sheetId: string) {
@@ -443,28 +509,30 @@ export class BaseReferenceObject extends ObjectClassType {
 
     getCellValueObject(cell: ICellData) {
         const value = getCellValue(cell);
-        if (ERROR_TYPE_SET.has(value as ErrorType)) {
+        const cellValueType = Number(cell.t);
+        if (cellValueType !== CellValueType.FORCE_STRING && ERROR_TYPE_SET.has(value as ErrorType)) {
             return ErrorValueObject.create(value as ErrorType);
         }
 
-        if (cell.t === CellValueType.NUMBER) {
+        if (cellValueType === CellValueType.NUMBER) {
             const pattern = this._getPatternByCell(cell);
 
             if (isTextFormat(pattern)) {
-                return StringValueObject.create(value.toString());
+                return StringValueObject.create(value.toString()).withDateSystem(this._dateSystem, this._readRegion);
             }
 
-            return createNumberValueObjectByRawValue(value, pattern);
+            return createNumberValueObjectByRawValue(value, pattern).withDateSystem(this._dateSystem);
         }
-        if (cell.t === CellValueType.STRING || cell.t === CellValueType.FORCE_STRING) {
+        if (cellValueType === CellValueType.STRING || cellValueType === CellValueType.FORCE_STRING) {
             // A1 is `"test"`, =A1 also needs to get `"test"`
-            return StringValueObject.create(value.toString());
+            return StringValueObject.create(value.toString()).withDateSystem(this._dateSystem, this._readRegion);
         }
-        if (cell.t === CellValueType.BOOLEAN) {
+        if (cellValueType === CellValueType.BOOLEAN) {
             return createBooleanValueObjectByRawValue(value);
         }
 
-        return ValueObjectFactory.create(value);
+        const result = ValueObjectFactory.create(value, false, this._dateSystem);
+        return result.isString() ? result.withDateSystem(this._dateSystem, this._readRegion) : result;
     }
 
     private _getPatternByCell(cell: ICellData) {
@@ -513,6 +581,11 @@ export class BaseReferenceObject extends ObjectClassType {
     }
 
     getCellData(row: number, column: number) {
+        const readCycleCell = this._calculationCache?.readCycleCell;
+        const cycleCell = readCycleCell?.(this.getUnitId(), this.getSheetId(), row, column);
+        if (cycleCell != null) {
+            return cycleCell;
+        }
         const activeSheetData = this.getCurrentActiveSheetData();
 
         const activeRuntimeData = this.getCurrentRuntimeSheetData();
@@ -521,11 +594,9 @@ export class BaseReferenceObject extends ObjectClassType {
 
         const activeRuntimeArrayFormulaCellData = this.getCurrentRuntimeActiveArrayFormulaCellData();
 
-        const activeArrayFormulaRangeMatrix = new ObjectMatrix<IRange>(this.getCurrentActiveArrayFormulaRange());
-
-        const activeRuntimeArrayFormulaRangeMatrix = new ObjectMatrix<IRange>(this.getCurrentRuntimeActiveArrayFormulaRange());
-
-        let cellData: Nullable<ICellData> = activeRuntimeData?.getValue(row, column) ||
+        const runtimeCell = activeRuntimeData?.getValue(row, column);
+        const clearsImportedSpill = runtimeCell === CLEAR_IMPORTED_SPILL_CELL;
+        let cellData: Nullable<ICellData> = (clearsImportedSpill ? null : runtimeCell) ||
             activeRuntimeArrayFormulaCellData?.getValue(row, column) ||
             this.getRuntimeFeatureCellValue(row, column);
 
@@ -533,49 +604,87 @@ export class BaseReferenceObject extends ObjectClassType {
             return cellData;
         }
 
-        cellData = activeArrayFormulaCellData?.getValue(row, column);
-
-        if (cellData) {
-            // Check if the cell is in the runtime array formula range. if so, do not return the original array formula cell data.
-            let isInRuntimeArrayFormulaRange = false;
-
-            activeArrayFormulaRangeMatrix.forValue((_row, _column, range) => {
-                if (row >= range.startRow && row <= range.endRow && column >= range.startColumn && column <= range.endColumn && activeRuntimeArrayFormulaRangeMatrix.getValue(_row, _column)) {
-                    isInRuntimeArrayFormulaRange = true;
-                    return false;
-                }
-            });
-
-            if (!isInRuntimeArrayFormulaRange) {
-                return cellData;
-            }
-
+        if (clearsImportedSpill) {
             return null;
         }
 
+        cellData = activeArrayFormulaCellData?.getValue(row, column);
+
+        if (cellData) {
+            const runtimeRanges = this.getCurrentRuntimeActiveArrayFormulaRange();
+            for (const [anchorRow, anchorColumn] of this._getImportedSpillAnchors(row, column)) {
+                const runtimeAnchor = activeRuntimeData?.getValue(anchorRow, anchorColumn);
+                const anchorCalculated = runtimeAnchor && !isFormulaString(runtimeAnchor.f) && !isFormulaId(runtimeAnchor.si);
+                if (runtimeRanges?.[anchorRow]?.[anchorColumn] || anchorCalculated) {
+                    return null;
+                }
+            }
+            return cellData;
+        }
+
         return activeSheetData?.cellData.getValue(row, column);
+    }
+
+    private _getImportedSpillAnchors(row: number, column: number): Iterable<[number, number]> {
+        const source = this.getCurrentActiveArrayFormulaRange();
+        if (!source) {
+            return [];
+        }
+        const cache = this._calculationCache;
+        if (cache && !cache.closed) {
+            return cache.getImportedSpillAnchors(this.getUnitId(), this.getSheetId(), source, row, column);
+        }
+
+        const anchors: [number, number][] = [];
+        new ObjectMatrix<IRange>(source).forValue((anchorRow, anchorColumn, range) => {
+            if (row >= range.startRow && row <= range.endRow && column >= range.startColumn && column <= range.endColumn) {
+                anchors.push([anchorRow, anchorColumn]);
+            }
+        });
+        return anchors;
     }
 
     getRuntimeFeatureCellValue(row: number, column: number) {
         return getRuntimeFeatureCell(row, column, this.getSheetId(), this.getUnitId(), this._runtimeFeatureCellData);
     }
 
-    getCellByPosition(rowRaw?: number, columnRaw?: number) {
-        let row = rowRaw;
-        let column = columnRaw;
-        const rangeData = this.getRangeData();
-        if (!row) {
-            row = rangeData.startRow;
+    isCellBlank(row: number, column: number): boolean {
+        const cell = this.getCellData(row, column);
+        if (!isNullCell(cell)) {
+            return false;
         }
 
-        if (!column) {
-            column = rangeData.startColumn;
+        const originalCell = this.getCurrentActiveSheetData()?.cellData.getValue(row, column);
+        if (isFormulaString(originalCell?.f) || isFormulaId(originalCell?.si)) {
+            return false;
         }
+
+        if (!cell) {
+            return true;
+        }
+
+        // Formula result matrices omit f/si. Only the result selected by getCellData is active.
+        if (
+            cell === this.getCurrentRuntimeActiveArrayFormulaCellData()?.getValue(row, column) ||
+            cell === this.getCurrentActiveArrayFormulaCellData()?.getValue(row, column) ||
+            cell === this.getRuntimeFeatureCellValue(row, column)
+        ) {
+            return false;
+        }
+
+        // Runtime sheet data also copies ordinary cells when an array formula is blocked.
+        return originalCell != null || cell !== this.getCurrentRuntimeSheetData()?.getValue(row, column);
+    }
+
+    getCellByPosition(rowRaw?: number, columnRaw?: number) {
+        const range = this.getRangePosition();
+        const row = rowRaw ?? range.startRow;
+        const column = columnRaw ?? range.startColumn;
 
         const cell = this.getCellData(row, column);
 
         if (!cell) {
-            return ErrorValueObject.create(ErrorType.VALUE);
+            return NullValueObject.create();
         }
 
         return this.getCellValueObject(cell);
@@ -623,9 +732,11 @@ export class BaseReferenceObject extends ObjectClassType {
     toArrayValueObject(useCache: boolean = true): ArrayValueObject {
         const { startRow, endRow, startColumn, endColumn } = this.getRangePosition();
 
-        const key = `${this.getUnitId()}_${this.getSheetId()}_${startRow}_${endRow}_${startColumn}_${endColumn}`;
+        // A cached range can be reused only when its string and formatted-number interpretation matches.
+        const key = `${this.getUnitId()}_${this.getSheetId()}_${startRow}_${endRow}_${startColumn}_${endColumn}_${this._dateSystem}`;
 
-        const array = FORMULA_REF_TO_ARRAY_CACHE.get(key);
+        const cache = this._checkIfWorksheetMiss() ? undefined : this._calculationCache;
+        const array = cache && !cache.closed ? cache.references.get(key) : undefined;
 
         if (array && useCache) {
             return array;
@@ -661,11 +772,14 @@ export class BaseReferenceObject extends ObjectClassType {
             sheetId: this.getSheetId(),
             row: startRow,
             column: startColumn,
+            useInvertedIndexCache: true,
         };
 
-        const arrayValueObject = ArrayValueObject.create(arrayValueObjectData);
+        const arrayValueObject = ArrayValueObject[createOwnedArray](arrayValueObjectData, this._dateSystem).withCalculationCache(this._calculationCache);
 
-        useCache && FORMULA_REF_TO_ARRAY_CACHE.set(key, arrayValueObject);
+        if (useCache && cache && !cache.closed) {
+            cache.references.set(key, arrayValueObject);
+        }
 
         return arrayValueObject;
     }
@@ -676,6 +790,10 @@ export class BaseReferenceObject extends ObjectClassType {
             sheetId: this.getSheetId(),
             unitId: this.getUnitId(),
         };
+    }
+
+    toUnitRanges(): IUnitRange[] {
+        return [this.toUnitRange()];
     }
 
     private _checkIfWorksheetMiss() {
@@ -696,8 +814,12 @@ export class BaseReferenceObject extends ObjectClassType {
             column: 0,
         };
 
-        return ArrayValueObject.create(arrayValueObjectData);
+        return ArrayValueObject[createOwnedArray](arrayValueObjectData, this._dateSystem).withCalculationCache(this._calculationCache);
     }
+}
+
+function isTypedEmptyStringCell(cell: Nullable<ICellData>): boolean {
+    return cell?.v === '' && (cell.t === CellValueType.STRING || cell.t === CellValueType.FORCE_STRING);
 }
 
 export class AsyncObject extends ObjectClassType {
@@ -751,6 +873,6 @@ export class AsyncArrayObject extends ObjectClassType {
             column: 0,
         };
 
-        return ArrayValueObject.create(arrayValueObjectData);
+        return ArrayValueObject[createOwnedArray](arrayValueObjectData);
     }
 }

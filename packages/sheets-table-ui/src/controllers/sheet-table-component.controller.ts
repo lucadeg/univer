@@ -15,35 +15,48 @@
  */
 
 import type { IDisposable, Nullable } from '@univerjs/core';
-import { Disposable, IContextService, Inject } from '@univerjs/core';
+import type { ISetWorksheetActiveOperationParams } from '@univerjs/sheets';
+import { Disposable, ICommandService, IContextService, Inject } from '@univerjs/core';
+import { SetWorksheetActiveOperation } from '@univerjs/sheets';
 import { SheetCanvasPopManagerService } from '@univerjs/sheets-ui';
-import { ComponentManager, IDialogService } from '@univerjs/ui';
+import { IDialogService } from '@univerjs/ui';
 import { distinctUntilChanged, startWith } from 'rxjs';
-import { SHEET_TABLE_RENAME_DIALOG, SHEETS_TABLE_FILTER_PANEL_OPENED_KEY, UNIVER_SHEET_TABLE_FILTER_PANEL_ID } from '../const';
-import { SheetTableFilterPanel } from '../views/components/SheetTableFilterPanel';
-import { SheetTableRenameDialog } from '../views/components/SheetTableRenameDialog';
+import { SHEETS_TABLE_FILTER_PANEL_OPENED_KEY, UNIVER_SHEET_TABLE_FILTER_PANEL_ID } from '../const';
 
-interface ITableFilterPanelInfo {
+export interface ITableFilterPanelInfo {
     unitId: string;
     subUnitId: string;
     tableId: string;
     column: number;
     row: number;
+    renderId?: string;
 }
 export class SheetsTableComponentController extends Disposable {
     private _popupDisposable?: Nullable<IDisposable>;
     private _currentTableFilterInfo: Nullable<ITableFilterPanelInfo> = null;
     constructor(
-
-        @Inject(ComponentManager) private readonly _componentManager: ComponentManager,
-        @IContextService private readonly _contextService: IContextService,
+        @IContextService protected readonly _contextService: IContextService,
         @Inject(SheetCanvasPopManagerService) private _sheetCanvasPopupService: SheetCanvasPopManagerService,
-        @Inject(IDialogService) private readonly _dialogService: IDialogService
-
+        @Inject(IDialogService) protected readonly _dialogService: IDialogService,
+        @ICommandService private readonly _commandService: ICommandService
     ) {
         super();
-        this._initComponents();
         this._initUIPopup();
+
+        // The panel edits one table of one worksheet; leaving the worksheet must close it, including when
+        // the switch is programmatic and therefore never triggers the outside-click handler.
+        this.disposeWithMe(this._commandService.onCommandExecuted((commandInfo) => {
+            if (commandInfo.id !== SetWorksheetActiveOperation.id) {
+                return;
+            }
+
+            const params = commandInfo.params as ISetWorksheetActiveOperationParams | undefined;
+            if (this._currentTableFilterInfo && params?.subUnitId === this._currentTableFilterInfo.subUnitId) {
+                return;
+            }
+
+            this.closeFilterPanel();
+        }));
     }
 
     public setCurrentTableFilterInfo(info: ITableFilterPanelInfo): void {
@@ -78,15 +91,6 @@ export class SheetsTableComponentController extends Disposable {
         return this._currentTableFilterInfo;
     }
 
-    private _initComponents() {
-        ([
-            [SHEETS_TABLE_FILTER_PANEL_OPENED_KEY, SheetTableFilterPanel],
-            [SHEET_TABLE_RENAME_DIALOG, SheetTableRenameDialog],
-        ] as const).forEach(([key, comp]) => {
-            this.disposeWithMe(this._componentManager.register(key, comp));
-        });
-    }
-
     private _initUIPopup() {
         this.disposeWithMe(this._contextService.subscribeContextValue$(SHEETS_TABLE_FILTER_PANEL_OPENED_KEY)
 
@@ -104,32 +108,35 @@ export class SheetsTableComponentController extends Disposable {
         this._contextService.setContextValue(SHEETS_TABLE_FILTER_PANEL_OPENED_KEY, false);
     }
 
-    private _openFilterPopup(): void {
+    protected _openFilterPopup(): void {
         const currentFilterModel = this._currentTableFilterInfo;
         if (!currentFilterModel) {
             throw new Error('[SheetsFilterUIController]: no filter model when opening filter popup!');
         }
 
-        const { row: startRow, column: col } = currentFilterModel;
+        const { row: startRow, column: col, unitId, subUnitId, renderId } = currentFilterModel;
         this._popupDisposable = this._sheetCanvasPopupService.attachPopupToCell(startRow, col, {
             componentKey: SHEETS_TABLE_FILTER_PANEL_OPENED_KEY,
             direction: 'horizontal',
+            onAnchorDisposed: () => this.closeFilterPanel(),
             onClickOutside: () => {
                 this._dialogService.close(UNIVER_SHEET_TABLE_FILTER_PANEL_ID);
                 this._contextService.setContextValue(SHEETS_TABLE_FILTER_PANEL_OPENED_KEY, false);
             },
             offset: [5, 0],
             portal: true,
-        });
+        }, unitId, subUnitId, undefined, renderId);
     }
 
     private _closeFilterPopup(): void {
+        this._dialogService.close(UNIVER_SHEET_TABLE_FILTER_PANEL_ID);
         this._popupDisposable?.dispose();
         this._popupDisposable = null;
         this.clearCurrentTableFilterInfo();
     }
 
     private _isSameFilterPanelInfo(a: Nullable<ITableFilterPanelInfo>, b: ITableFilterPanelInfo): boolean {
-        return Boolean(a && a.unitId === b.unitId && a.subUnitId === b.subUnitId && a.tableId === b.tableId && a.column === b.column && a.row === b.row);
+        return Boolean(a && a.unitId === b.unitId && a.subUnitId === b.subUnitId && a.tableId === b.tableId
+            && a.column === b.column && a.row === b.row && (a.renderId ?? a.unitId) === (b.renderId ?? b.unitId));
     }
 }

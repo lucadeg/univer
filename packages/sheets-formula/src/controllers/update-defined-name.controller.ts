@@ -16,16 +16,16 @@
 
 import type { IMutationInfo, Nullable, Workbook } from '@univerjs/core';
 import type { IDefinedNamesServiceParam, ISetDefinedNameMutationParam } from '@univerjs/engine-formula';
-import type { IFormulaReferenceMoveParam } from './utils/ref-range-formula';
-import type { IUnitRangeWithOffset } from './utils/ref-range-move';
 import {
     Disposable,
     Inject,
     IUniverInstanceService,
     UniverInstanceType,
 } from '@univerjs/core';
-import { deserializeRangeWithSheetWithCache, ErrorType, generateStringWithSequence, IDefinedNamesService, LexerTreeBuilder, sequenceNodeType, serializeRangeToRefString, SetDefinedNameMutation } from '@univerjs/engine-formula';
+import { deserializeRangeWithSheetWithCache, ErrorType, generateStringWithSequence, IDefinedNamesService, LexerTreeBuilder, refactorFormulaUnitQualifier, sequenceNodeType, serializeRangeToRefString, SetDefinedNameMutation } from '@univerjs/engine-formula';
 import { RemoveDefinedNameCommand, SetDefinedNameCommand, SheetInterceptorService } from '@univerjs/sheets';
+import type { IFormulaReferenceMoveParam } from './utils/ref-range-formula';
+import type { IUnitRangeWithOffset } from './utils/ref-range-move';
 import { FormulaReferenceMoveType, updateRefOffset } from './utils/ref-range-formula';
 import { getNewRangeByMoveParam } from './utils/ref-range-move';
 import { getReferenceMoveParams } from './utils/ref-range-param';
@@ -60,7 +60,7 @@ export class UpdateDefinedNameController extends Disposable {
                         };
                     }
 
-                    const workbook = this._univerInstanceService.getCurrentUnitForType<Workbook>(UniverInstanceType.UNIVER_SHEET);
+                    const workbook = this._univerInstanceService.getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET);
 
                     if (workbook == null) {
                         return {
@@ -76,6 +76,12 @@ export class UpdateDefinedNameController extends Disposable {
                             redos: [],
                             undos: [],
                         };
+                    }
+
+                    if (result.type === FormulaReferenceMoveType.SetUnitName) {
+                        result.oldUnitName = this._univerInstanceService
+                            .getUnit<Workbook>(result.unitId, UniverInstanceType.UNIVER_SHEET)
+                            ?.name;
                     }
 
                     return this._getUpdateDefinedNameMutations(workbook, result);
@@ -102,6 +108,15 @@ export class UpdateDefinedNameController extends Disposable {
         // eslint-disable-next-line max-lines-per-function
         Object.values(definedNames).forEach((item) => {
             const { formulaOrRefString } = item;
+            if (type === FormulaReferenceMoveType.SetUnitName) {
+                const { oldUnitName, unitName } = moveParams;
+                if (!oldUnitName || !unitName) return true;
+                const nextFormula = refactorFormulaUnitQualifier(formulaOrRefString, oldUnitName, unitName);
+                if (nextFormula === formulaOrRefString) return true;
+                redoMutations.push({ id: SetDefinedNameMutation.id, params: { unitId, ...item, formulaOrRefString: nextFormula } });
+                undoMutations.push({ id: SetDefinedNameMutation.id, params: { unitId, ...item } });
+                return true;
+            }
             const sequenceNodes = this._lexerTreeBuilder.sequenceNodesBuilder(formulaOrRefString);
             if (sequenceNodes == null) {
                 return true;

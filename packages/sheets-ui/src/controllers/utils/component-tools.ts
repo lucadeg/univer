@@ -28,8 +28,7 @@ import type {
     Viewport,
 } from '@univerjs/engine-render';
 import { UniverInstanceType, Workbook } from '@univerjs/core';
-import { SHEET_VIEWPORT_KEY, Vector2 } from '@univerjs/engine-render';
-
+import { getFocusedRenderForUnit, SHEET_VIEWPORT_KEY, Vector2 } from '@univerjs/engine-render';
 import { SHEET_VIEW_KEY } from '../../common/keys';
 
 export interface ISheetObjectParam {
@@ -48,6 +47,10 @@ function isRenderManagerService(renderManagerService: IRenderManagerService | IR
     return typeof (renderManagerService as IRenderContext).isMainScene === 'undefined';
 }
 
+export function isFocusedSheetRender(context: IRenderContext, renders: IRenderManagerService): boolean {
+    return !renders.getFocusedRenderByUnitId || getFocusedRenderForUnit(renders, context.unitId)?.scene === context.scene;
+}
+
 /**
  * Get render objects of a spreadsheet.
  */
@@ -55,18 +58,19 @@ export function getSheetObject(
     univerInstanceService: IUniverInstanceService | Workbook,
     renderManagerService: IRenderManagerService | IRenderContext
 ): Nullable<ISheetObjectParam> {
+    if (!univerInstanceService || !renderManagerService) return null;
+
     const workbook = univerInstanceService instanceof Workbook
         ? univerInstanceService
-        : univerInstanceService.getCurrentUnitForType<Workbook>(UniverInstanceType.UNIVER_SHEET);
+        : univerInstanceService.getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET);
     if (!workbook) return null;
 
     const unitId = workbook.getUnitId();
 
     let components, mainComponent, scene, engine;
     if (isRenderManagerService(renderManagerService)) {
-        const currentRender = renderManagerService.getRenderById(unitId);
+        const currentRender = getFocusedRenderForUnit(renderManagerService, unitId);
         if (currentRender == null) return null;
-        components = currentRender.components;
         components = currentRender.components;
         mainComponent = currentRender.mainComponent;
         scene = currentRender.scene;

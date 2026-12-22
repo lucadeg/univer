@@ -1,26 +1,10 @@
-/**
- * Copyright 2023-present DreamNum Co., Ltd.
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- *     http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
- */
-
-/* eslint-disable max-lines-per-function */
-import type { IPackageJson } from '../types';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
-import fs from 'fs-extra';
 import sortKeys from 'sort-keys';
 import * as ts from 'typescript';
-import { peerDepsMap } from '../data/peer-deps';
+import type { IPackageJson } from '../types.ts';
+import { peerDepsMap } from '../data/peer-deps.ts';
 
 type StringMap = Record<string, string>;
 type PeerDepValue = (typeof peerDepsMap)[keyof typeof peerDepsMap] & { optional?: boolean };
@@ -356,6 +340,14 @@ function deriveDependencyGroups(packageDir: string, packageJson: IPackageJson): 
         }
     }
 
+    const declaredDevDependencies: Record<string, string> = (packageJson as CleanupPackageJson).devDependencies ?? {};
+    if ('react' in declaredDevDependencies && !('react' in peerDeps)) {
+        const reactPeerDep = peerDepsMap.react;
+        if (reactPeerDep) {
+            peerDeps.react = reactPeerDep.version;
+        }
+    }
+
     return {
         dependencies: deps,
         devDependencies: devDeps,
@@ -367,6 +359,7 @@ function deriveDependencyGroups(packageDir: string, packageJson: IPackageJson): 
 function applyPublishManifest(pkg: CleanupPackageJson, packageDir: string) {
     const hasLocales = fs.existsSync(path.resolve(packageDir, 'src/locale'));
     const hasFacade = fs.existsSync(path.resolve(packageDir, 'src/facade/index.ts'));
+    const hasWorker = fs.existsSync(path.resolve(packageDir, 'src/worker.ts'));
 
     pkg.publishConfig = {
         access: 'public',
@@ -388,6 +381,15 @@ function applyPublishManifest(pkg: CleanupPackageJson, packageDir: string) {
 
     pkg.exports ||= {};
 
+    if (hasWorker) {
+        pkg.exports['./worker'] = './src/worker.ts';
+        pkg.publishConfig.exports['./worker'] = {
+            import: './lib/es/worker.js',
+            require: './lib/cjs/worker.js',
+            types: './lib/types/worker.d.ts',
+        };
+    }
+
     if (hasLocales) {
         pkg.exports['./locale/*'] = './src/locale/*.ts';
         pkg.publishConfig.exports['./locale/*'] = {
@@ -405,6 +407,10 @@ function applyPublishManifest(pkg: CleanupPackageJson, packageDir: string) {
             types: './lib/types/facade/index.d.ts',
         };
         pkg.publishConfig.exports['./lib/facade'] = pkg.publishConfig.exports['./facade'];
+    }
+
+    if (pkg.exports['./compat/*'] === './compat/*') {
+        pkg.publishConfig.exports['./compat/*'] = './compat/*';
     }
 
     pkg.publishConfig.exports['./lib/*'] = './lib/*';
@@ -426,9 +432,28 @@ function assignPeerDependencies(pkg: CleanupPackageJson, peerDeps: StringMap) {
     pkg.peerDependencies = merged;
 }
 
+function readJsonFile<T>(filePath: string): T {
+    return JSON.parse(fs.readFileSync(filePath, 'utf8')) as T;
+}
+
+function writeJsonFile(filePath: string, value: unknown) {
+    const content = `${JSON.stringify(value, null, 4)}\n`;
+    if (fs.readFileSync(filePath, 'utf8') === content) {
+        return;
+    }
+
+    const temporaryPath = `${filePath}.${randomUUID()}.tmp`;
+    try {
+        fs.writeFileSync(temporaryPath, content);
+        fs.renameSync(temporaryPath, filePath);
+    } finally {
+        fs.rmSync(temporaryPath, { force: true });
+    }
+}
+
 export function cleanupPackageJson(packageDir: string, packageJson: IPackageJson) {
     const pkgPath = path.resolve(packageDir, 'package.json');
-    const pkg = fs.readJSONSync(pkgPath) as CleanupPackageJson;
+    const pkg = readJsonFile<CleanupPackageJson>(pkgPath);
     const dependencyGroups = deriveDependencyGroups(packageDir, packageJson);
 
     applyPublishManifest(pkg, packageDir);
@@ -438,5 +463,5 @@ export function cleanupPackageJson(packageDir: string, packageJson: IPackageJson
     // This rewrite only owns @univerjs-managed entries; unrelated dev deps stay intact.
     assignDependencyGroup(pkg, 'devDependencies', dependencyGroups.devDependencies);
 
-    fs.writeJSONSync(pkgPath, pkg, { spaces: 4 });
+    writeJsonFile(pkgPath, pkg);
 }

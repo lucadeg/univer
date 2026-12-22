@@ -19,6 +19,7 @@ export {
     DeleteCommentCommand,
     DeleteCommentTreeCommand,
     ResolveCommentCommand,
+    SetCommentReactionCommand,
     UpdateCommentCommand,
 } from './commands/commands/comment.command';
 export type {
@@ -43,16 +44,40 @@ export type {
     IUpdateCommentPayload,
     IUpdateCommentRefMutationParams,
 } from './commands/mutations/comment.mutation';
+export {
+    createThreadCommentResourceHook,
+} from './common/tc-resource';
 export { getDT } from './common/utils';
 export type { IUniverThreadCommentConfig } from './config/config';
-export { SHEET_UNIVER_THREAD_COMMENT_PLUGIN, ThreadCommentResourceController } from './controllers/tc-resource.controller';
-export { type CommentUpdate, type IThreadInfo, ThreadCommentModel } from './models/thread-comment.model';
+export { ThreadCommentModel } from './models/thread-comment.model';
+export type { CommentUpdate, IThreadCommentQuery, IThreadInfo } from './models/thread-comment.model';
 export { UniverThreadCommentPlugin } from './plugin';
+export { IThreadCommentAuthzService, ThreadCommentAuthzService } from './services/tc-authz.service';
+export type { IThreadCommentAuthz, IThreadCommentAuthzTarget, ThreadCommentWriteAction } from './services/tc-authz.service';
+export { IThreadCommentDataSourceService, ThreadCommentDataSourceService } from './services/tc-datasource.service';
+export type { IThreadCommentDataSource, ThreadCommentJSON } from './services/tc-datasource.service';
+export { isThreadCommentDocumentBody, normalizeThreadCommentContent, ThreadCommentFacadeService } from './services/thread-comment-api.service';
+export type {
+    ICreateThreadCommentOptions,
+    IDeleteThreadCommentOptions,
+    IFacadeThreadCommentInfo,
+    IReplyThreadCommentOptions,
+    IResolveThreadCommentOptions,
+    IUpdateThreadCommentOptions,
+    ThreadCommentContent,
+} from './services/thread-comment-api.service';
 export {
-    type IThreadCommentDataSource,
-    IThreadCommentDataSourceService,
-    ThreadCommentDataSourceService,
-    type ThreadCommentJSON,
-} from './services/tc-datasource.service';
+    deserializeThreadCommentAnchor,
+    isThreadCommentAnchor,
+    serializeThreadCommentAnchor,
+    ThreadCommentAnchorKind,
+} from './types/comment-anchor';
+export type {
+    IThreadCommentAnchor,
+    IThreadCommentBaseRecordAnchor,
+    IThreadCommentElementAnchor,
+    IThreadCommentPositionAnchor,
+} from './types/comment-anchor';
+export type { ISetThreadCommentReactionOptions, IThreadCommentReaction, IThreadCommentReactionResult, IThreadCommentReactionTarget } from './types/comment-reaction';
 export { TC_PLUGIN_NAME } from './types/const';
 export type { IBaseComment, IThreadComment, IThreadCommentMention } from './types/interfaces/i-thread-comment';

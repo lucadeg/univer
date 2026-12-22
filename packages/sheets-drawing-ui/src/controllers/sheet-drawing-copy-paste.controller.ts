@@ -14,46 +14,56 @@
  * limitations under the License.
  */
 
-import type { IMutationInfo, IRange, Nullable } from '@univerjs/core';
+import type { IMutationInfo, IRange, Nullable, Workbook } from '@univerjs/core';
 import type { IDrawingJsonUndo1 } from '@univerjs/drawing';
 import type { IDiscreteRange } from '@univerjs/sheets';
-import type { IDeleteDrawingCommandParams, ISheetDrawing, ISheetImage } from '@univerjs/sheets-drawing';
+import type { IRemoveSheetDrawingCommandParams, ISheetDrawing, ISheetImage } from '@univerjs/sheets-drawing';
 import type { IPasteHookValueType, ISheetDiscreteRangeLocation } from '@univerjs/sheets-ui';
-import { Disposable, DrawingTypeEnum, generateRandomId, ICommandService, Inject } from '@univerjs/core';
-import { IDrawingManagerService, ImageSourceType } from '@univerjs/drawing';
+import {
+    BooleanNumber,
+    CustomCommandExecutionError,
+    DrawingTypeEnum,
+    generateRandomId,
+    ICommandService,
+    ImageSourceType,
+    Inject,
+    IUniverInstanceService,
+    RxDisposable,
+    SheetTypes,
+    Tools,
+    UniverInstanceType,
+} from '@univerjs/core';
+import { IDrawingManagerService } from '@univerjs/drawing';
+import { writeImageSourceToClipboard } from '@univerjs/drawing-ui';
 import { IRenderManagerService } from '@univerjs/engine-render';
-import { attachRangeWithCoord, discreteRangeToRange, SheetSkeletonService } from '@univerjs/sheets';
-import { DrawingApplyType, RemoveSheetDrawingCommand, SetDrawingApplyMutation, SheetDrawingAnchorType, transformToAxisAlignPosition, transformToDrawingPosition } from '@univerjs/sheets-drawing';
+import {
+    attachRangeWithCoord,
+    discreteRangeToRange,
+    SheetPermissionCheckController,
+    SheetSkeletonService,
+    virtualizeDiscreteRanges,
+} from '@univerjs/sheets';
+import {
+    canEditDrawing,
+    DrawingApplyType,
+    RemoveSheetDrawingCommand,
+    SetDrawingApplyMutation,
+    SheetDrawingAnchorType,
+    transformDrawingsToChartSheet,
+    transformToAxisAlignPosition,
+} from '@univerjs/sheets-drawing';
 import {
     COPY_TYPE,
     ISheetClipboardService,
     PREDEFINED_HOOK_NAME_PASTE,
-    virtualizeDiscreteRanges,
+    SHEET_VIEW_KEY,
+    SheetCutCommand,
+    SheetPasteCommand,
 } from '@univerjs/sheets-ui';
 import { IClipboardInterfaceService } from '@univerjs/ui';
+import { takeUntil, timer } from 'rxjs';
 import { InsertFloatImageCommand } from '../commands/commands/insert-image.command';
-
-const IMAGE_PNG_MIME_TYPE = 'image/png';
-
-function base64ToBlob(base64: string) {
-    const arr = base64.split(',');
-    const binStr = atob(arr[1]);
-    const len = binStr.length;
-    const bytes = new Uint8Array(len);
-
-    for (let i = 0; i < len; i++) {
-        bytes[i] = binStr.charCodeAt(i);
-    }
-
-    return new Blob([bytes], { type: IMAGE_PNG_MIME_TYPE });
-}
-
-function copyBase64ToClipboard(base64: string) {
-    const item = new ClipboardItem({ [IMAGE_PNG_MIME_TYPE]: base64ToBlob(base64) });
-    navigator.clipboard.write([item]).catch((err) => {
-        console.error('Could not copy image using clipboard API: ', err);
-    });
-}
+import { assertDrawingPastePermission, canCopyDrawing } from '../services/drawing-permission';
 
 function focusDocument() {
     function createInputElement() {
@@ -87,7 +97,12 @@ const specialPastes: IPasteHookValueType[] = [
     PREDEFINED_HOOK_NAME_PASTE.SPECIAL_PASTE_FORMULA,
 ];
 
-export class SheetsDrawingCopyPasteController extends Disposable {
+export class SheetsDrawingCopyPasteController extends RxDisposable {
+    override dispose(): void {
+        this._copyInfo = null;
+        super.dispose();
+    }
+
     private _copyInfo: Nullable<{
         drawings: ISheetDrawing[];
         copyRange?: IRange;
@@ -101,7 +116,9 @@ export class SheetsDrawingCopyPasteController extends Disposable {
         @Inject(SheetSkeletonService) private readonly _sheetSkeletonService: SheetSkeletonService,
         @IDrawingManagerService private readonly _drawingService: IDrawingManagerService,
         @IClipboardInterfaceService private readonly _clipboardInterfaceService: IClipboardInterfaceService,
-        @ICommandService private readonly _commandService: ICommandService
+        @ICommandService private readonly _commandService: ICommandService,
+        @IUniverInstanceService private readonly _instanceService: IUniverInstanceService,
+        @Inject(SheetPermissionCheckController) private readonly _permissions: SheetPermissionCheckController
     ) {
         super();
         this._initCopyPaste();
@@ -111,65 +128,68 @@ export class SheetsDrawingCopyPasteController extends Disposable {
         return this._drawingService.getFocusDrawings() as ISheetDrawing[];
     }
 
-    // eslint-disable-next-line max-lines-per-function
     private _initCopyPaste() {
-        this._sheetClipboardService.addClipboardHook({
+        this.disposeWithMe(this._sheetClipboardService.addClipboardHook({
             id: 'SHEET_IMAGE_UI_PLUGIN',
 
-            onBeforeCopy: (unitId, subUnitId, range, copyType) => {
+            onBeforeCopyFocusedObject: (unitId, subUnitId, copyType) => {
                 this._copyInfo = null;
-
-                const focusDrawings = this._focusedDrawings;
-                if (focusDrawings.length > 0) {
-                    // handle single drawing copy
-                    const [drawing] = focusDrawings;
-
-                    if (drawing.drawingType !== DrawingTypeEnum.DRAWING_IMAGE) {
-                        return;
-                    }
-
-                    if (copyType === COPY_TYPE.CUT) {
-                        const params: IDeleteDrawingCommandParams = {
-                            unitId,
-                            drawings: [drawing],
-                        };
-                        // Delete the drawing when it is cut
-                        this._commandService.executeCommand(RemoveSheetDrawingCommand.id, params);
-                    }
-
-                    setTimeout(() => {
-                        // Rewrite the clipboard content to prevent the default copy behavior, prevent to call the 'onPasteCells'
-                        const dispose = focusDocument();
-                        if (drawing.drawingType === DrawingTypeEnum.DRAWING_IMAGE
-                            && (drawing as ISheetImage).imageSourceType === ImageSourceType.BASE64) {
-                            copyBase64ToClipboard((drawing as ISheetImage).source);
-                        } else {
-                            this._clipboardInterfaceService.writeText('');
-                        }
-                        dispose();
-                    }, 200);
-
-                    const newCopyInfo = {
-                        unitId: drawing.unitId,
-                        subUnitId: drawing.subUnitId,
-                        drawings: [drawing],
-                    };
-
-                    this._copyInfo = newCopyInfo;
-                } else {
-                    // handle copy range that contained drawings
-                    const newCopyInfo = this._createDrawingsCopyInfoByRange(unitId, subUnitId, range);
-                    this._copyInfo = newCopyInfo;
+                const drawings = this._focusedDrawings.filter((drawing) => drawing.drawingType === DrawingTypeEnum.DRAWING_IMAGE);
+                if (drawings.length === 0) {
+                    return false;
                 }
+
+                const [drawing] = drawings;
+
+                if (copyType === COPY_TYPE.CUT) {
+                    const worksheet = this._instanceService.getUnit<Workbook>(unitId, UniverInstanceType.UNIVER_SHEET)?.getSheetBySheetId(subUnitId);
+                    // Image CUT deletes immediately and then replaces the clipboard with native image data.
+                    // Chart Sheet cannot consume that fallback, so reject before removing the source image.
+                    if (worksheet?.getConfig().type === SheetTypes.CHART) {
+                        return false;
+                    }
+                    if (!canCopyDrawing(this._permissions, drawing)
+                        || !this._commandService.syncExecuteCommand<IRemoveSheetDrawingCommandParams>(RemoveSheetDrawingCommand.id, { unitId, drawings })) {
+                        throw new CustomCommandExecutionError(SheetCutCommand.id);
+                    }
+                }
+
+                timer(200).pipe(takeUntil(this.dispose$)).subscribe(() => {
+                    // Rewrite the clipboard content to prevent the default copy behavior, prevent to call the 'onPasteCells'
+                    const dispose = focusDocument();
+                    if (drawing.drawingType === DrawingTypeEnum.DRAWING_IMAGE
+                        && (drawing as ISheetImage).imageSourceType === ImageSourceType.BASE64) {
+                        void writeImageSourceToClipboard((drawing as ISheetImage).source);
+                    } else {
+                        this._clipboardInterfaceService.writeText('');
+                    }
+                    dispose();
+                });
+
+                this._copyInfo = {
+                    unitId: drawing.unitId,
+                    subUnitId: drawing.subUnitId,
+                    drawings,
+                };
+                return true;
             },
 
-            onPasteCells: (pasteFrom, pasteTo, data, payload) => {
-                if (!this._copyInfo) {
+            onBeforeCopy: (unitId, subUnitId, range) => {
+                this._copyInfo = this._createDrawingsCopyInfoByRange(unitId, subUnitId, range);
+            },
+
+            onPasteCells: (pasteFrom, pasteTo, _data, payload) => {
+                if (!payload.copyId) {
+                    this._copyInfo = null;
+                    return { redos: [], undos: [] };
+                }
+
+                if (!pasteFrom || !this._copyInfo) {
                     return { redos: [], undos: [] };
                 }
 
                 const { copyType = COPY_TYPE.COPY, pasteType } = payload;
-                const { range: copyRange, unitId: fromUnitId, subUnitId: fromSubUnitId } = pasteFrom || {};
+                const { range: copyRange, unitId: fromUnitId, subUnitId: fromSubUnitId } = pasteFrom;
                 const { range: pasteRange, unitId: toUnitId, subUnitId: toSubUnitId } = pasteTo;
 
                 const mutations = this._copyInfo.copyRange
@@ -182,40 +202,48 @@ export class SheetsDrawingCopyPasteController extends Disposable {
                 return mutations;
             },
 
-            onPastePlainText: (pasteTo: ISheetDiscreteRangeLocation, clipText: string) => {
+            onPastePlainText: (_pasteTo: ISheetDiscreteRangeLocation, _clipText: string) => {
+                this._copyInfo = null;
                 return { undos: [], redos: [] };
             },
 
             onPasteUnrecognized: (pasteTo: ISheetDiscreteRangeLocation) => {
-                if (this._copyInfo) {
-                    return this._generateSingleDrawingPasteMutations({ pasteTo, pasteType: PREDEFINED_HOOK_NAME_PASTE.DEFAULT_PASTE }, COPY_TYPE.COPY);
-                } else {
+                if (!this._copyInfo || this._copyInfo.copyRange) {
                     return { undos: [], redos: [] };
                 }
+
+                const mutations = this._generateSingleDrawingPasteMutations({ pasteTo, pasteType: PREDEFINED_HOOK_NAME_PASTE.DEFAULT_PASTE }, COPY_TYPE.COPY);
+                this._copyInfo = null;
+                return mutations;
             },
 
             onPasteFiles: (pasteTo: ISheetDiscreteRangeLocation, files) => {
-                if (this._copyInfo) {
-                    return this._generateSingleDrawingPasteMutations({ pasteTo, pasteType: PREDEFINED_HOOK_NAME_PASTE.DEFAULT_PASTE }, COPY_TYPE.COPY);
-                } else {
-                    // Paste image from external
-                    const images = files.filter((file) => file.type.includes('image'));
-                    if (images.length) {
-                        return {
-                            undos: [],
-                            redos: [
-                                {
-                                    id: InsertFloatImageCommand.id,
-                                    params: { files: images },
-                                },
-                            ],
-                        };
+                if (this._copyInfo && !this._copyInfo.copyRange) {
+                    const mutations = this._generateSingleDrawingPasteMutations({ pasteTo, pasteType: PREDEFINED_HOOK_NAME_PASTE.DEFAULT_PASTE }, COPY_TYPE.COPY);
+                    this._copyInfo = null;
+                    return mutations;
+                }
+
+                const images = files.filter((file) => file.type.includes('image'));
+                if (images.length) {
+                    if (!canEditDrawing(this._permissions, pasteTo.unitId, pasteTo.subUnitId)) {
+                        throw new CustomCommandExecutionError(SheetPasteCommand.id);
                     }
+                    this._copyInfo = null;
+                    return {
+                        undos: [],
+                        redos: [
+                            {
+                                id: InsertFloatImageCommand.id,
+                                params: { files: images },
+                            },
+                        ],
+                    };
                 }
 
                 return { undos: [], redos: [] };
             },
-        });
+        }));
     }
 
     private _createDrawingsCopyInfoByRange(unitId: string, subUnitId: string, range: IRange) {
@@ -228,17 +256,18 @@ export class SheetsDrawingCopyPasteController extends Disposable {
         const { startX, endX, startY, endY } = selectionRect;
         const drawings = this._drawingService.getDrawingData(unitId, subUnitId);
 
-        const containedDrawings: ISheetDrawing[] = this._focusedDrawings.slice();
+        const containedDrawings: ISheetDrawing[] = [];
 
         Object.keys(drawings).forEach((drawingId) => {
             const drawing = drawings[drawingId];
             if (drawing.drawingType !== DrawingTypeEnum.DRAWING_IMAGE) {
                 return;
             }
-            const { transform } = drawing;
-            if ((drawing as ISheetDrawing).anchorType !== SheetDrawingAnchorType.Both) {
+            const anchorType = (drawing as ISheetDrawing).anchorType ?? SheetDrawingAnchorType.Position;
+            if (anchorType === SheetDrawingAnchorType.None) {
                 return;
             }
+            const { transform } = drawing;
             if (!transform) {
                 return;
             }
@@ -275,7 +304,12 @@ export class SheetsDrawingCopyPasteController extends Disposable {
             return { redos: [], undos: [] };
         }
 
+        assertDrawingPastePermission(this._permissions, this._copyInfo!, pasteTo, copyType === COPY_TYPE.CUT);
         const { unitId, subUnitId, range } = pasteTo;
+        const worksheet = this._instanceService.getUnit<Workbook>(unitId, UniverInstanceType.UNIVER_SHEET)?.getSheetBySheetId(subUnitId);
+        if (worksheet?.getConfig().type === SheetTypes.CHART) {
+            return this._generateChartSheetImagePasteMutations(pasteTo);
+        }
         const pasteToSkeleton = this._sheetSkeletonService.getSkeleton(unitId, subUnitId);
         if (!pasteToSkeleton) {
             return { redos: [], undos: [] };
@@ -284,12 +318,23 @@ export class SheetsDrawingCopyPasteController extends Disposable {
         const copyInfo = this._copyInfo!;
         const { drawings } = copyInfo;
         const pasteRange = discreteRangeToRange(range);
+        let drawingAnchor: { left: number; top: number } | undefined;
+        if (drawings.length > 1) {
+            let anchorLeft = Infinity;
+            let anchorTop = Infinity;
+            for (const drawing of drawings) {
+                const { left = 0, top = 0 } = drawing.transform ?? {};
+                anchorLeft = Math.min(anchorLeft, left);
+                anchorTop = Math.min(anchorTop, top);
+            }
+            drawingAnchor = { left: anchorLeft, top: anchorTop };
+        }
 
         return this._generateMutations(drawings, {
             unitId,
             subUnitId,
             isCut: copyType === COPY_TYPE.CUT,
-            getTransform: (transform, sheetTransform) => {
+            getTransform: (transform, axisAlignSheetTransform) => {
                 const pasteRect = attachRangeWithCoord(pasteToSkeleton, {
                     startRow: pasteRange.startRow,
                     endRow: pasteRange.endRow,
@@ -299,15 +344,49 @@ export class SheetsDrawingCopyPasteController extends Disposable {
 
                 const newTransform = {
                     ...transform,
-                    left: pasteRect?.startX,
-                    top: pasteRect?.startY,
+                    left: drawingAnchor && pasteRect
+                        ? pasteRect.startX + (transform?.left ?? 0) - drawingAnchor.left
+                        : pasteRect?.startX,
+                    top: drawingAnchor && pasteRect
+                        ? pasteRect.startY + (transform?.top ?? 0) - drawingAnchor.top
+                        : pasteRect?.startY,
                 };
 
                 return {
                     transform: newTransform,
-                    sheetTransform: transformToDrawingPosition(newTransform, pasteToSkeleton) ?? sheetTransform,
-                    axisAlignSheetTransform: transformToAxisAlignPosition(newTransform, pasteToSkeleton) ?? sheetTransform,
+                    axisAlignSheetTransform: transformToAxisAlignPosition(newTransform, pasteToSkeleton) ?? axisAlignSheetTransform,
                 };
+            },
+        });
+    }
+
+    private _generateChartSheetImagePasteMutations(pasteTo: ISheetDiscreteRangeLocation) {
+        const { unitId, subUnitId } = pasteTo;
+        const worksheet = this._instanceService.getUnit<Workbook>(unitId, UniverInstanceType.UNIVER_SHEET)!.getSheetBySheetId(subUnitId)!;
+        const source = this._copyInfo!;
+        if (source.drawings.some((drawing) =>
+            !Tools.diffValue(drawing, this._drawingService.getDrawingByParam(drawing)))) {
+            throw new CustomCommandExecutionError(SheetPasteCommand.id);
+        }
+        const frame = this._renderManagerService.getRenderUnitById(unitId)?.components.get(SHEET_VIEW_KEY.CHART_PAGE);
+        const originals = this._copyInfo!.drawings;
+        const placed = frame && transformDrawingsToChartSheet(originals, {
+            left: frame.left,
+            top: frame.top,
+            width: frame.width,
+            height: frame.height,
+        }, worksheet.getConfig().rightToLeft === BooleanNumber.TRUE);
+        if (!placed) {
+            return { redos: [], undos: [] };
+        }
+        const copies = new Map(placed.map((drawing) => [drawing.drawingId, drawing]));
+        return this._generateMutations(originals, {
+            unitId,
+            subUnitId,
+            isCut: false,
+            getTransform: (_transform, _axisAlignSheetTransform, drawing) => {
+                const copy = copies.get(drawing.drawingId)!;
+                return { anchorType: copy.anchorType, transform: copy.transform, axisAlignSheetTransform: copy.axisAlignSheetTransform };
             },
         });
     }
@@ -315,10 +394,10 @@ export class SheetsDrawingCopyPasteController extends Disposable {
     private _generateMutations(drawings: ISheetDrawing[], payload: {
         unitId: string;
         subUnitId: string;
-        getTransform: (transform: ISheetDrawing['transform'], sheetTransform: ISheetDrawing['sheetTransform']) => {
+        getTransform: (transform: ISheetDrawing['transform'], axisAlignSheetTransform: ISheetDrawing['axisAlignSheetTransform'], drawing: ISheetDrawing) => {
+            anchorType?: SheetDrawingAnchorType;
             transform: ISheetDrawing['transform'];
-            sheetTransform: ISheetDrawing['sheetTransform'];
-            axisAlignSheetTransform: ISheetDrawing['sheetTransform'];
+            axisAlignSheetTransform: ISheetDrawing['axisAlignSheetTransform'];
         };
         isCut: boolean;
     }) {
@@ -335,19 +414,17 @@ export class SheetsDrawingCopyPasteController extends Disposable {
         const { _drawingService } = this;
 
         drawings.forEach((drawing) => {
-            const { transform, sheetTransform } = drawing;
+            const { transform, axisAlignSheetTransform } = drawing;
             if (!transform) {
                 return;
             }
-            const transformContext = getTransform(transform, sheetTransform);
+            const transformContext = getTransform(transform, axisAlignSheetTransform, drawing);
             const drawingObject: Partial<ISheetDrawing> = {
                 ...drawing,
+                ...transformContext,
+                drawingId: isCut ? drawing.drawingId : generateRandomId(),
                 unitId,
                 subUnitId,
-                drawingId: isCut ? drawing.drawingId : generateRandomId(),
-                transform: transformContext.transform,
-                sheetTransform: transformContext.sheetTransform,
-                axisAlignSheetTransform: transformContext.axisAlignSheetTransform,
             };
 
             if (isCut) {
@@ -382,7 +459,6 @@ export class SheetsDrawingCopyPasteController extends Disposable {
         return { redos, undos };
     }
 
-    // eslint-disable-next-line max-lines-per-function
     private _generateRangeDrawingsPasteMutations(
         pasteContext: {
             unitId: string;
@@ -408,6 +484,7 @@ export class SheetsDrawingCopyPasteController extends Disposable {
             return { redos: [], undos: [] };
         }
 
+        assertDrawingPastePermission(this._permissions, this._copyInfo, { unitId: toUnitId, subUnitId: toSubUnitId }, copyType === COPY_TYPE.CUT);
         const toSkeleton = this._sheetSkeletonService.getSkeleton(toUnitId, toSubUnitId);
         if (!toSkeleton) {
             return { redos: [], undos: [] };
@@ -450,13 +527,11 @@ export class SheetsDrawingCopyPasteController extends Disposable {
 
         const leftOffset = pasteRect.startX - copyRect.startX;
         const topOffset = pasteRect.startY - copyRect.startY;
-        const rowOffset = pasteRow - copyRow;
-        const columnOffset = pasteCol - copyCol;
 
         return this._generateMutations(drawings, {
             unitId: toUnitId,
             subUnitId: toSubUnitId,
-            getTransform: (transform, sheetTransform) => {
+            getTransform: (transform, axisAlignSheetTransform) => {
                 const newTransform = {
                     ...transform,
                     left: (transform?.left ?? 0) + leftOffset,
@@ -465,20 +540,18 @@ export class SheetsDrawingCopyPasteController extends Disposable {
 
                 return {
                     transform: newTransform,
-                    sheetTransform: {
-                        ...sheetTransform,
-                        to: {
-                            ...sheetTransform.to,
-                            row: sheetTransform.to.row + rowOffset,
-                            column: sheetTransform.to.column + columnOffset,
-                        },
+                    axisAlignSheetTransform: axisAlignSheetTransform && {
                         from: {
-                            ...sheetTransform.from,
-                            row: sheetTransform.from.row + rowOffset,
-                            column: sheetTransform.from.column + columnOffset,
+                            ...axisAlignSheetTransform.from,
+                            row: axisAlignSheetTransform.from.row + pasteRow - copyRow,
+                            column: axisAlignSheetTransform.from.column + pasteCol - copyCol,
+                        },
+                        to: {
+                            ...axisAlignSheetTransform.to,
+                            row: axisAlignSheetTransform.to.row + pasteRow - copyRow,
+                            column: axisAlignSheetTransform.to.column + pasteCol - copyCol,
                         },
                     },
-                    axisAlignSheetTransform: transformToAxisAlignPosition(newTransform, toSkeleton) ?? sheetTransform,
                 };
             },
             isCut: copyType === COPY_TYPE.CUT,

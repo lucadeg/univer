@@ -8,9 +8,9 @@
 
 ## Package Overview
 
-| Package | UMD global | CSS | Locales | Facade entry |
-| --- | --- | :---: | :---: | :---: |
-| `@univerjs/data-validation` | `UniverDataValidation` | No | No | No |
+| Package | UMD global | CSS | Locales | Facade entry | Worker entry |
+| --- | --- | :---: | :---: | :---: | :---: |
+| `@univerjs/data-validation` | `UniverDataValidation` | No | Yes | No | No |
 
 ## Installation
 
@@ -20,12 +20,21 @@ pnpm add @univerjs/data-validation
 npm install @univerjs/data-validation
 ```
 
-Keep all `@univerjs/*` packages on the same version.
-
 ## Usage
 
+Start with the [integration setup](https://docs.univer.ai/) for your document type, including its required plugins, styles, and locale resources. The snippet below assumes that setup is complete.
+
 ```ts
+import { LocaleType, mergeLocales, Univer } from '@univerjs/core';
 import { UniverDataValidationPlugin } from '@univerjs/data-validation';
+import DataValidationEnUS from '@univerjs/data-validation/locale/en-US';
+
+const univer = new Univer({
+    locale: LocaleType.EN_US,
+    locales: {
+        [LocaleType.EN_US]: mergeLocales(DataValidationEnUS),
+    },
+});
 
 univer.registerPlugin(UniverDataValidationPlugin);
 ```
@@ -35,4 +44,3 @@ univer.registerPlugin(UniverDataValidationPlugin);
 - [Documentation](https://docs.univer.ai)
 - [NPM package](https://npmjs.com/package/@univerjs/data-validation)
 - [GitHub repository](https://github.com/dream-num/univer)
-

@@ -14,10 +14,10 @@
  * limitations under the License.
  */
 
-import type { ICellData, IDisposable, IRange, Nullable, Workbook } from '@univerjs/core';
+import type { ICellData, IRange, Workbook } from '@univerjs/core';
 import type { IImageData } from '@univerjs/drawing';
 import { createIdentifier, Disposable, IImageIoService, ImageSourceType, Inject, IUniverInstanceService, IURLImageService, UniverInstanceType } from '@univerjs/core';
-import { SheetsSelectionsService } from '@univerjs/sheets';
+import { isCellImage, SheetsSelectionsService } from '@univerjs/sheets';
 
 declare global {
     // eslint-disable-next-line ts/naming-convention
@@ -143,13 +143,6 @@ export interface IBatchSaveImagesService {
      * Get all column indices that are within the current selection
      */
     getSelectionColumnIndices(): Set<number>;
-
-    /**
-     * Register a custom image downloader for URL images
-     * @param downloader The downloader function that takes a URL and returns a base64 string
-     * @returns A disposable object to unregister the downloader
-     */
-    registerURLImageDownloader(downloader: (url: string) => Promise<string>): IDisposable;
 }
 
 export const IBatchSaveImagesService = createIdentifier<IBatchSaveImagesService>('sheets-drawing-ui.batch-save-images.service');
@@ -186,22 +179,16 @@ function rangeToA1Notation(range: IRange): string {
 }
 
 /**
- * Check if a cell has image
- */
-function cellHasImage(cell: Nullable<ICellData>): boolean {
-    return !!(cell?.p?.drawingsOrder?.length && cell?.p?.drawingsOrder?.length > 0);
-}
-
-/**
  * Get image data from cell
  */
 function getCellImageData(cell: ICellData): IImageData | null {
-    if (!cell.p?.drawingsOrder?.length || !cell.p?.drawings) {
+    const documentData = cell.p;
+    const drawingId = documentData?.drawingsOrder?.[0];
+    if (!isCellImage(documentData) || !drawingId || !documentData?.drawings) {
         return null;
     }
 
-    const drawingId = cell.p.drawingsOrder[0];
-    const drawing = cell.p.drawings[drawingId];
+    const drawing = documentData.drawings[drawingId];
 
     if (!drawing || !('source' in drawing) || !('imageSourceType' in drawing)) {
         return null;
@@ -251,6 +238,17 @@ async function imageSourceToBlob(source: string, imageSourceType: ImageSourceTyp
     throw new Error('UUID image type requires additional handling');
 }
 
+async function resolveDownloadName(fileName: string, blob: Blob): Promise<string> {
+    let isWebP = blob.type === 'image/webp';
+    // Signed downloads may carry a generic content type and an opaque file ID.
+    if (!blob.type || blob.type === 'application/octet-stream') {
+        const header = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
+        isWebP = String.fromCharCode(...header.subarray(0, 4)) === 'RIFF'
+            && String.fromCharCode(...header.subarray(8, 12)) === 'WEBP';
+    }
+    return isWebP ? fileName.replace(/\.\w+$/, '.webp') : fileName;
+}
+
 export class BatchSaveImagesService extends Disposable implements IBatchSaveImagesService {
     constructor(
         @IUniverInstanceService private readonly _univerInstanceService: IUniverInstanceService,
@@ -261,15 +259,8 @@ export class BatchSaveImagesService extends Disposable implements IBatchSaveImag
         super();
     }
 
-    /**
-     * @deprecated Use IURLImageService directly
-     */
-    registerURLImageDownloader(downloader: (url: string) => Promise<string>): IDisposable {
-        return this._urlImageService.registerURLImageDownloader(downloader);
-    }
-
     getCellImagesInSelection(): ICellImageInfo[] {
-        const workbook = this._univerInstanceService.getCurrentUnitForType<Workbook>(UniverInstanceType.UNIVER_SHEET);
+        const workbook = this._univerInstanceService.getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET);
         if (!workbook) return [];
 
         const worksheet = workbook.getActiveSheet();
@@ -288,7 +279,7 @@ export class BatchSaveImagesService extends Disposable implements IBatchSaveImag
                 for (let col = startColumn; col <= endColumn; col++) {
                     const cell = cellMatrix.getValue(row, col);
 
-                    if (cellHasImage(cell)) {
+                    if (isCellImage(cell?.p)) {
                         const imageData = getCellImageData(cell!);
                         if (imageData) {
                             images.push({
@@ -325,7 +316,7 @@ export class BatchSaveImagesService extends Disposable implements IBatchSaveImag
                 for (let col = startColumn; col <= endColumn; col++) {
                     const cell = cellMatrix.getValue(row, col);
 
-                    if (cellHasImage(cell)) {
+                    if (isCellImage(cell?.p)) {
                         const imageData = getCellImageData(cell!);
                         if (imageData) {
                             images.push({
@@ -346,7 +337,7 @@ export class BatchSaveImagesService extends Disposable implements IBatchSaveImag
     }
 
     getDataColumns(): Array<{ index: number; label: string }> {
-        const workbook = this._univerInstanceService.getCurrentUnitForType<Workbook>(UniverInstanceType.UNIVER_SHEET);
+        const workbook = this._univerInstanceService.getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET);
         if (!workbook) return [];
 
         const worksheet = workbook.getActiveSheet();
@@ -505,7 +496,7 @@ export class BatchSaveImagesService extends Disposable implements IBatchSaveImag
     }
 
     generateFileName(imageInfo: ICellImageInfo, config: IBatchSaveImagesConfig): string {
-        const workbook = this._univerInstanceService.getCurrentUnitForType<Workbook>(UniverInstanceType.UNIVER_SHEET);
+        const workbook = this._univerInstanceService.getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET);
         const extension = getFileExtension(imageInfo.source, imageInfo.imageSourceType);
         const parts: string[] = [];
 
@@ -586,41 +577,14 @@ export class BatchSaveImagesService extends Disposable implements IBatchSaveImag
     }
 
     async saveImages(images: ICellImageInfo[], config: IBatchSaveImagesConfig): Promise<void> {
-        // Request directory access using File System Access API
-        const dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
-        // Track file names to handle duplicates
-        const fileNameCounts = new Map<string, number>();
-
-        for (const imageInfo of images) {
-            let fileName = this.generateFileName(imageInfo, config);
-
-            // Handle duplicate file names
-            const baseName = fileName.replace(/\.\w+$/, '');
-            const ext = fileName.match(/\.\w+$/)?.[0] || '.png';
-
-            const count = fileNameCounts.get(baseName) || 0;
-            if (count > 0) {
-                fileName = `${baseName}_${count}${ext}`;
-            }
-            fileNameCounts.set(baseName, count + 1);
-
-            try {
-                // Get image blob
-                const blob = await this._getImageBlob(imageInfo);
-
-                // Create file and write
-                const fileHandle = await dirHandle.getFileHandle(fileName, { create: true });
-                const writable = await fileHandle.createWritable();
-                await writable.write(blob);
-                await writable.close();
-            } catch (error) {
-                console.error(`Failed to save image ${fileName}:`, error);
-                throw error;
-            }
-        }
+        return this._saveImages(images, (image) => this.generateFileName(image, config));
     }
 
     async saveImagesWithContext(images: ICellImageInfo[], config: IBatchSaveImagesConfig, unitId: string, subUnitId: string): Promise<void> {
+        return this._saveImages(images, (image) => this.generateFileNameWithContext(image, config, unitId, subUnitId));
+    }
+
+    private async _saveImages(images: ICellImageInfo[], getName: (image: ICellImageInfo) => string): Promise<void> {
         // Request directory access using File System Access API
         const dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
 
@@ -628,7 +592,8 @@ export class BatchSaveImagesService extends Disposable implements IBatchSaveImag
         const fileNameCounts = new Map<string, number>();
 
         for (const imageInfo of images) {
-            let fileName = this.generateFileNameWithContext(imageInfo, config, unitId, subUnitId);
+            const blob = await this._getImageBlob(imageInfo);
+            let fileName = await resolveDownloadName(getName(imageInfo), blob);
 
             // Handle duplicate file names
             const baseName = fileName.replace(/\.\w+$/, '');
@@ -641,9 +606,6 @@ export class BatchSaveImagesService extends Disposable implements IBatchSaveImag
             fileNameCounts.set(baseName, count + 1);
 
             try {
-                // Get image blob
-                const blob = await this._getImageBlob(imageInfo);
-
                 // Create file and write
                 const fileHandle = await dirHandle.getFileHandle(fileName, { create: true });
                 const writable = await fileHandle.createWritable();
@@ -663,11 +625,11 @@ export class BatchSaveImagesService extends Disposable implements IBatchSaveImag
         try {
             const blob = await this._getImageBlob(imageInfo);
 
-            // Create download link
+            const downloadName = await resolveDownloadName(fileName, blob);
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = fileName;
+            a.download = downloadName;
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);

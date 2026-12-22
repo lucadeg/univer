@@ -17,11 +17,25 @@
 import type enUS from './en-US';
 
 const locale: typeof enUS = {
-    'sheets-table': {
+    'sheets-table-ui': {
+        defaultStyleNumber: 'Стандартный стиль {0}',
+        customStyleNumber: 'Пользовательский стиль {0}',
+        removeCustomStyle: 'Удалить пользовательский стиль {0}',
+        calculatedColumn: 'Вычисляемый столбец',
+        columnFormula: 'Формула',
+        columnFormulaHint: 'Сразу заменяет {0} ячеек данных без заголовка и итогов. Остановка сохраняет текущие ячейки. Действие можно отменить.',
+        applyColumnFormula: 'Применить ко всему столбцу',
+        stopColumnFormula: 'Остановить автозаполнение',
+        columnFormulaApplied: 'Настройка применена',
+        settings: 'Настройки таблицы',
+        showFilterButtons: 'Показывать кнопки фильтра',
+        columnFilterButtons: 'Кнопки фильтра столбцов',
+        filterButtonsHint: 'При скрытии кнопок сохраняются текущие условия фильтрации.',
+        settingsError: 'Не удалось сохранить. Возможно, таблица изменилась. Откройте настройки заново.',
         title: 'Таблица',
         selectRange: 'Выбрать диапазон таблицы',
         rename: 'Переименовать таблицу',
-        renamePlaceholder: 'Enter table name',
+        renamePlaceholder: 'Введите имя таблицы',
         updateRange: 'Обновить диапазон таблицы',
         tableRangeWithMergeError: 'Диапазон таблицы не может перекрываться с объединенными ячейками',
         tableRangeWithOtherTableError: 'Диапазон таблицы не может перекрываться с другими таблицами',
@@ -39,13 +53,16 @@ const locale: typeof enUS = {
         footer: 'Нижний колонтитул',
         firstLine: 'Первая строка',
         secondLine: 'Вторая строка',
-        columnPrefix: 'Столбец',
-        tablePrefix: 'Таблица',
         tableNameError: 'Имя таблицы не может содержать пробелы, не может начинаться с цифры и не может совпадать с именем существующей таблицы',
         columnMenu: {
-            'insert-left': 'Insert 1 table column left',
-            'insert-right': 'Insert 1 table column right',
-            delete: 'Delete table column',
+            'insert-left': 'Вставить 1 столбец слева',
+            'insert-right': 'Вставить 1 столбец справа',
+            delete: 'Удалить столбец таблицы',
+        },
+
+        sort: {
+            'sort-asc': 'По возрастанию',
+            'sort-desc': 'По убыванию',
         },
 
         insert: {
@@ -139,12 +156,20 @@ const locale: typeof enUS = {
             },
         },
         filter: {
+            title: 'Фильтр',
             'by-values': 'По значениям',
+            'by-colors': 'По цветам',
             'by-conditions': 'По условиям',
+            back: 'Назад',
+            resize: 'Изменить размер',
+            'filter-by-cell-fill-color': 'Цвет заливки ячейки',
+            'filter-by-cell-text-color': 'Цвет текста ячейки',
+            'filter-by-color-none': 'Этот столбец содержит только один цвет',
             'clear-filter': 'Очистить фильтр',
             cancel: 'Отмена',
             confirm: 'Подтвердить',
             'search-placeholder': 'Используйте пробел для разделения ключевых слов',
+            'input-values-placeholder': 'Введите значения',
             'select-all': 'Выбрать все',
         },
     },

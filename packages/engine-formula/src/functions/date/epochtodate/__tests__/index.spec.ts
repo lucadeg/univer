@@ -14,23 +14,41 @@
  * limitations under the License.
  */
 
-import { describe, expect, it } from 'vitest';
+import { DateSystem } from '@univerjs/core';
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { Epochtodate } from '../index';
+import { getRegisteredFunction } from '../../../__tests__/registered-function-case';
 import { ErrorType } from '../../../../basics/error-type';
 import { ArrayValueObject, transformToValueObject } from '../../../../engine/value-object/array-value-object';
 import { ErrorValueObject } from '../../../../engine/value-object/base-value-object';
 import { BooleanValueObject, NullValueObject, NumberValueObject, StringValueObject } from '../../../../engine/value-object/primitive-object';
 import { getObjectValue } from '../../../util';
 import { FUNCTION_NAMES_DATE } from '../../function-names';
-import { Epochtodate } from '../index';
 
 describe('Test epochtodate function', () => {
-    const testFunction = new Epochtodate(FUNCTION_NAMES_DATE.EPOCHTODATE);
+    let testFunction: Epochtodate;
+
+    beforeEach(() => {
+        testFunction = getRegisteredFunction(FUNCTION_NAMES_DATE.EPOCHTODATE);
+    });
 
     describe('Epochtodate', () => {
         it('value is normal', () => {
             const timestamp = NumberValueObject.create(1655906710);
             const result = testFunction.calculate(timestamp);
             expect(getObjectValue(result)).toBe(44734.58692129629);
+        });
+
+        it('uses the configured date system for Unix epoch', () => {
+            const timestamp = NumberValueObject.create(0);
+
+            testFunction.setDateSystem(DateSystem.Date1900);
+            expect(getObjectValue(testFunction.calculate(timestamp))).toBe(25569);
+
+            testFunction.setDateSystem(DateSystem.Date1904);
+            expect(getObjectValue(testFunction.calculate(timestamp))).toBe(24107);
+
+            testFunction.setDateSystem(DateSystem.Date1900);
         });
 
         it('Timestamp value test', () => {

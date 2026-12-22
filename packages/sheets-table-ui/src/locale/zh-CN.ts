@@ -17,7 +17,21 @@
 import type enUS from './en-US';
 
 const locale: typeof enUS = {
-    'sheets-table': {
+    'sheets-table-ui': {
+        defaultStyleNumber: '默认样式 {0}',
+        customStyleNumber: '自定义样式 {0}',
+        removeCustomStyle: '删除自定义样式 {0}',
+        calculatedColumn: '计算列',
+        columnFormula: '公式',
+        columnFormulaHint: '应用后立即覆盖此列的 {0} 个数据单元格，不包含表头和汇总行。停止自动填充会保留现有单元格。操作可撤销。',
+        applyColumnFormula: '应用到整列',
+        stopColumnFormula: '停止自动填充',
+        columnFormulaApplied: '列设置已应用',
+        settings: '表格设置',
+        showFilterButtons: '显示筛选按钮',
+        columnFilterButtons: '各列筛选按钮',
+        filterButtonsHint: '隐藏按钮会保留已有筛选条件。',
+        settingsError: '保存失败，表格可能已发生变化。请重新打开设置后重试。',
         title: '表格',
         selectRange: '选择表格范围',
         rename: '重命名表格',
@@ -39,13 +53,16 @@ const locale: typeof enUS = {
         footer: '页脚',
         firstLine: '第一行',
         secondLine: '第二行',
-        columnPrefix: '列',
-        tablePrefix: '表格',
         tableNameError: '表格名称不能包含空格， 不能以数字开头，不能和已有表格名称重复',
         columnMenu: {
             'insert-left': '向左插入 1 个表格列',
             'insert-right': '向右插入 1 个表格列',
             delete: '删除表格列',
+        },
+
+        sort: {
+            'sort-asc': '升序',
+            'sort-desc': '降序',
         },
 
         insert: {
@@ -140,12 +157,20 @@ const locale: typeof enUS = {
             },
         },
         filter: {
+            title: '筛选',
             'by-values': '按值',
+            'by-colors': '按颜色',
             'by-conditions': '按条件',
+            back: '返回',
+            resize: '调整大小',
+            'filter-by-cell-fill-color': '单元格填充颜色',
+            'filter-by-cell-text-color': '单元格文本颜色',
+            'filter-by-color-none': '此列仅包含一种颜色',
             'clear-filter': '清除筛选',
             cancel: '取消',
             confirm: '确认',
             'search-placeholder': '使用空格分隔关键字',
+            'input-values-placeholder': '请输入',
             'select-all': '全选',
         },
     },

@@ -15,49 +15,31 @@
  */
 
 import type enUS from './en-US';
-import array from './function-list/array/sk-SK';
-import compatibility from './function-list/compatibility/sk-SK';
-import cube from './function-list/cube/sk-SK';
-import database from './function-list/database/sk-SK';
-import date from './function-list/date/sk-SK';
-import engineering from './function-list/engineering/sk-SK';
-import financial from './function-list/financial/sk-SK';
-import information from './function-list/information/sk-SK';
-import logical from './function-list/logical/sk-SK';
-import lookup from './function-list/lookup/sk-SK';
-import math from './function-list/math/sk-SK';
-import statistical from './function-list/statistical/sk-SK';
-import text from './function-list/text/sk-SK';
-import univer from './function-list/univer/sk-SK';
-import web from './function-list/web/sk-SK';
 
 const locale: typeof enUS = {
-    shortcut: {
-        'sheets-formula-ui': {
+    'sheets-formula-ui': {
+        calculation: {
+            circularTitle: 'Kruhový odkaz',
+            title: 'Možnosti výpočtu',
+            enable: 'Povoliť iteratívny výpočet',
+            iterations: 'Maximálny počet iterácií (1–{0})',
+            change: 'Maximálna zmena',
+            workbook: 'Nastavenia platia pre aktuálny zošit.',
+            invalidIterations: 'Maximálny počet iterácií musí byť celé číslo od 1 do {0}.',
+            invalidChange: 'Maximálna zmena musí byť konečné kladné číslo.',
+            cancel: 'Zrušiť',
+            confirm: 'OK',
+            circular: 'Vzorec obsahuje kruhový odkaz. Otvorte možnosti výpočtu a povoľte iteratívny výpočet.',
+            action: 'Iteratívny výpočet',
+        },
+
+        shortcut: {
             'quick-sum': 'Rýchly súčet',
         },
-    },
-    formula: {
+
         insert: {
             tooltip: 'Funkcie',
             common: 'Bežné funkcie',
-        },
-        functionList: {
-            ...financial,
-            ...date,
-            ...math,
-            ...statistical,
-            ...lookup,
-            ...database,
-            ...text,
-            ...logical,
-            ...information,
-            ...engineering,
-            ...cube,
-            ...compatibility,
-            ...web,
-            ...array,
-            ...univer,
         },
         prompt: {
             helpExample: 'PRÍKLAD',
@@ -108,9 +90,28 @@ const locale: typeof enUS = {
             allFunctions: 'Všetky funkcie',
             syntax: 'SYNTAX',
         },
+        mobileFunction: {
+            title: 'Vložiť funkciu',
+            recommended: 'Odporúčané',
+            recent: 'Nedávne',
+            details: 'Podrobnosti',
+            insert: 'Vložiť funkciu',
+            empty: 'Žiadne funkcie',
+            close: 'Zavrieť',
+        },
         operation: {
             copyFormulaOnly: 'Kopírovať iba vzorec',
             pasteFormula: 'Prilepiť vzorec',
+        },
+
+        rangeSelector: {
+            title: 'Vyberte rozsah údajov',
+            removeRange: 'Odstrániť rozsah {0}',
+            addAnotherRange: 'Pridať rozsah',
+            buttonTooltip: 'Vybrať rozsah údajov',
+            placeHolder: 'Vyberte rozsah alebo zadajte.',
+            confirm: 'Potvrdiť',
+            cancel: 'Zrušiť',
         },
     },
 };

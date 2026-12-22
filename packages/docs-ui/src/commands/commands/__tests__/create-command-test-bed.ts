@@ -14,12 +14,11 @@
  * limitations under the License.
  */
 
-/* eslint-disable ts/no-explicit-any */
-
-import type { Ctor, Dependency, DependencyIdentifier, DocumentDataModel, IDocumentData, Nullable } from '@univerjs/core';
-import type { DocumentSkeleton, IRender, IRenderContext, IRenderModule } from '@univerjs/engine-render';
+import type { Dependency, DocumentDataModel, IDocumentData, Nullable } from '@univerjs/core';
+import type { DocumentSkeleton, IRenderContext, IRenderModule } from '@univerjs/engine-render';
 import {
     BooleanNumber,
+    DisposableCollection,
     DOCS_NORMAL_EDITOR_UNIT_ID_KEY,
     ILogService,
     Inject,
@@ -32,12 +31,18 @@ import {
     Univer,
     UniverInstanceType,
 } from '@univerjs/core';
-import { DocSelectionManagerService, DocSkeletonManagerService, DocStateEmitService } from '@univerjs/docs';
-import { DocumentViewModel, IRenderManagerService } from '@univerjs/engine-render';
+import {
+    DocBlockMoveValidatorService,
+    DocSelectionManagerService,
+    DocSkeletonManagerService,
+    DocStateChangeManagerService,
+    DocStateEmitService,
+} from '@univerjs/docs';
+import { DocumentViewModel, IRenderManagerService, RenderManagerService } from '@univerjs/engine-render';
 import { BehaviorSubject, takeUntil } from 'rxjs';
+import { DocHtmlExportService } from '../../../services/clipboard/udm-to-html/doc-html-export.service';
 import { DocIMEInputManagerService } from '../../../services/doc-ime-input-manager.service';
 import { DocMenuStyleService } from '../../../services/doc-menu-style.service';
-import { DocStateChangeManagerService } from '../../../services/doc-state-change-manager.service';
 import { DocSelectionRenderService } from '../../../services/selection/doc-selection-render.service';
 
 const TEST_DOCUMENT_DATA_EN: IDocumentData = {
@@ -69,16 +74,11 @@ const TEST_DOCUMENT_DATA_EN: IDocumentData = {
             },
         ],
         paragraphs: [
-            {
-                startIndex: 22,
-            },
-            {
-                startIndex: 68,
-                paragraphStyle: {
-                    spaceAbove: { v: 20 },
-                    indentFirstLine: { v: 20 },
-                },
-            },
+            { paragraphId: 'para_docs_ui_fixture_7', startIndex: 22 },
+            { paragraphId: 'para_docs_ui_fixture_8', startIndex: 68, paragraphStyle: {
+                spaceAbove: { v: 20 },
+                indentFirstLine: { v: 20 },
+            } },
         ],
         sectionBreaks: [],
         customBlocks: [],
@@ -114,14 +114,16 @@ export function createCommandTestBed(docData?: IDocumentData, dependencies?: Dep
             const injector = this._injector;
             injector.get(IUndoRedoService);
 
-            injector.add([IRenderManagerService, { useClass: MockRenderManagerService as unknown as Ctor<IRenderManagerService> }]);
+            injector.add([IRenderManagerService, { useClass: RenderManagerService }]);
 
             injector.add([DocSelectionManagerService]);
+            injector.add([DocBlockMoveValidatorService]);
             injector.add([DocMenuStyleService]);
             injector.add([DocStateEmitService]);
             injector.add([DocStateChangeManagerService]);
             injector.add([DocIMEInputManagerService]);
             injector.add([DocSelectionRenderService]);
+            injector.add([DocHtmlExportService]);
 
             dependencies?.forEach((d) => injector.add(d));
         }
@@ -142,12 +144,12 @@ export function createCommandTestBed(docData?: IDocumentData, dependencies?: Dep
     // Refer to packages/sheets-ui/src/services/clipboard/__tests__/clipboard-test-bed.ts
     const fakeDocSkeletonManager = new MockDocSkeletonManagerService({
         unit: doc,
-        unitId: 'test-doc',
+        unitId: doc.getUnitId(),
         type: UniverInstanceType.UNIVER_DOC,
-        engine: null as any,
-        scene: null as any,
-        mainComponent: null as any,
-        components: null as any,
+        engine: null!,
+        scene: null!,
+        mainComponent: null!,
+        components: null!,
         isMainScene: true,
         activated$: new BehaviorSubject(true),
         activate: () => {},
@@ -155,8 +157,25 @@ export function createCommandTestBed(docData?: IDocumentData, dependencies?: Dep
     }, univerInstanceService);
 
     injector.add([DocSkeletonManagerService, { useValue: fakeDocSkeletonManager as unknown as DocSkeletonManagerService }]);
+    const renderManagerService = get(IRenderManagerService);
+    if (renderManagerService.getRenderUnitById(doc.getUnitId()) == null) {
+        renderManagerService.addRender(doc.getUnitId(), {
+            unitId: doc.getUnitId(),
+            type: UniverInstanceType.UNIVER_DOC,
+            engine: new DisposableCollection() as unknown as IRenderContext['engine'],
+            scene: new DisposableCollection() as unknown as IRenderContext['scene'],
+            mainComponent: null!,
+            components: new Map(),
+            isMainScene: true,
+            activated$: new BehaviorSubject(true),
+            with: injector.get.bind(injector),
+            activate: () => {},
+            deactivate: () => {},
+            isDisposed: () => false,
+        });
+    }
 
-    univerInstanceService.focusUnit('test-doc');
+    univerInstanceService.focusUnit(doc.getUnitId());
 
     const logService = get(ILogService);
     logService.setLogLevel(LogLevel.SILENT);
@@ -167,20 +186,6 @@ export function createCommandTestBed(docData?: IDocumentData, dependencies?: Dep
         doc,
         injector,
     };
-}
-
-// These services are for document build and manage doc skeletons.
-
-export class MockRenderManagerService implements Pick<IRenderManagerService, 'getRenderById'> {
-    constructor(
-        @Inject(Injector) private readonly _injector: Injector
-    ) { }
-
-    getRenderById(_unitId: string): Nullable<IRender> {
-        return {
-            with: <T>(identifier: DependencyIdentifier<T>) => this._injector.get(identifier),
-        } as unknown as IRender;
-    }
 }
 
 export class MockDocSkeletonManagerService extends RxDisposable implements IRenderModule {

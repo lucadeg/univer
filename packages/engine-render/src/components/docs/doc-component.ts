@@ -14,14 +14,25 @@
  * limitations under the License.
  */
 
-import type { IDocumentSkeletonGlyph, IDocumentSkeletonLine, IDocumentSkeletonPage } from '../../basics/i-document-skeleton-cached';
+import type {
+    IDocumentSkeletonGlyph,
+    IDocumentSkeletonLine,
+    IDocumentSkeletonPage,
+} from '../../basics/i-document-skeleton-cached';
 import type { IBoundRectNoAngle, IViewportInfo } from '../../basics/vector2';
 import type { UniverRenderingContext } from '../../context';
 import type { DOCS_EXTENSION_TYPE } from './doc-extension';
 import type { DocumentSkeleton } from './layout/doc-skeleton';
 import { RENDER_CLASS_TYPE } from '../../basics/const';
 import { PageLayoutType } from '../../basics/i-document-skeleton-cached';
+import { transformBoundingCoord } from '../../basics/position';
+import { Vector2 } from '../../basics/vector2';
 import { RenderComponent } from '../component';
+
+/** Paint-only physical clipping supplied by a host; never used to calculate document layout. */
+export interface IDocumentRenderBounds extends IViewportInfo {
+    glyphClipBound?: IBoundRectNoAngle;
+}
 
 export interface IPageMarginLayout {
     pageMarginLeft: number;
@@ -30,7 +41,15 @@ export interface IPageMarginLayout {
 }
 
 export interface IDocumentsConfig extends IPageMarginLayout {
+    /** Page fields inside an embedded document use its host's pagination. Runtime only. */
+    pageFieldContext?: Pick<IDocumentSkeletonPage, 'pageNumber' | 'pageNumberFormat'> & { pageCount: number };
     hasEditor?: boolean;
+    backgroundFillColor?: string;
+    pageFillColor?: string;
+    pageStrokeColor?: string;
+    marginStrokeColor?: string;
+    /** Called after an image used by a text fill finishes loading. */
+    onTextFillImageLoaded?: () => void;
 }
 
 export abstract class DocComponent extends RenderComponent<
@@ -42,7 +61,11 @@ export abstract class DocComponent extends RenderComponent<
 
     pageMarginTop: number = 0;
 
+    pageAlignmentWidth?: number;
+
     pageLayoutType: PageLayoutType = PageLayoutType.VERTICAL;
+
+    readonly onTextFillImageLoaded: () => void;
 
     constructor(
         oKey: string,
@@ -51,6 +74,11 @@ export abstract class DocComponent extends RenderComponent<
     ) {
         super(oKey);
 
+        this.onTextFillImageLoaded = () => {
+            // Picture text fills are unavailable during the first paint; loading must invalidate the document.
+            this.makeDirty(true);
+            config?.onTextFillImageLoaded?.();
+        };
         this._setConfig(config);
     }
 
@@ -82,7 +110,7 @@ export abstract class DocComponent extends RenderComponent<
         }
     }
 
-    override render(mainCtx: UniverRenderingContext, bounds?: Partial<IViewportInfo>) {
+    override render(mainCtx: UniverRenderingContext, bounds?: Partial<IDocumentRenderBounds>) {
         if (!this.visible) {
             this.makeDirty(false);
             return this;
@@ -97,7 +125,25 @@ export abstract class DocComponent extends RenderComponent<
         mainCtx.save();
 
         mainCtx.transform(m[0], m[1], m[2], m[3], m[4], m[5]);
-        this._draw(mainCtx, bounds);
+        // Viewport bounds are in scene coordinates; page culling and painting use document coordinates.
+        const toLocal = (rect: IBoundRectNoAngle): IBoundRectNoAngle => {
+            const { minX, maxX, minY, maxY } = transformBoundingCoord(this, {
+                tl: Vector2.create(rect.left, rect.top),
+                tr: Vector2.create(rect.right, rect.top),
+                bl: Vector2.create(rect.left, rect.bottom),
+                br: Vector2.create(rect.right, rect.bottom),
+                dx: rect.right - rect.left,
+                dy: rect.bottom - rect.top,
+            });
+            return { left: minX, right: maxX, top: minY, bottom: maxY };
+        };
+        this._draw(mainCtx, bounds && {
+            ...bounds,
+            viewBound: bounds.viewBound && toLocal(bounds.viewBound),
+            cacheBound: bounds.cacheBound && toLocal(bounds.cacheBound),
+            diffBounds: bounds.diffBounds?.map(toLocal),
+            diffCacheBounds: bounds.diffCacheBounds?.map(toLocal),
+        });
         mainCtx.restore();
     }
 
@@ -146,5 +192,5 @@ export abstract class DocComponent extends RenderComponent<
         return false;
     }
 
-    protected abstract _draw(ctx: UniverRenderingContext, bounds?: Partial<IViewportInfo>): void;
+    protected abstract _draw(ctx: UniverRenderingContext, bounds?: Partial<IDocumentRenderBounds>): void;
 }

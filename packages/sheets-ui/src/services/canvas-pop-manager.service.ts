@@ -14,15 +14,62 @@
  * limitations under the License.
  */
 
-import type { DrawingTypeEnum, ICommandInfo, INeedCheckDisposable, IRange, Nullable, Workbook, Worksheet } from '@univerjs/core';
-import type { BaseObject, IBoundRectNoAngle, IRender, IShapeProps, Shape, SpreadsheetSkeleton, Viewport } from '@univerjs/engine-render';
+import type {
+    DrawingTypeEnum,
+    ICommandInfo,
+    IDisposable,
+    INeedCheckDisposable,
+    Injector,
+    IPosition,
+    IRange,
+    Nullable,
+    Workbook,
+    Worksheet,
+} from '@univerjs/core';
+import type {
+    BaseObject,
+    IBoundRectNoAngle,
+    IRender,
+    IShapeProps,
+    Shape,
+    SpreadsheetSkeleton,
+    Viewport,
+} from '@univerjs/engine-render';
 import type { ISetWorksheetRowAutoHeightMutationParams, ISheetLocationBase } from '@univerjs/sheets';
 import type { IPopup } from '@univerjs/ui';
-import { Disposable, DisposableCollection, fromEventSubject, ICommandService, Inject, IUniverInstanceService, toDisposable, UniverInstanceType } from '@univerjs/core';
-import { IRenderManagerService, RENDER_CLASS_TYPE } from '@univerjs/engine-render';
-import { COMMAND_LISTENER_SKELETON_CHANGE, IRefSelectionsService, RefRangeService, SetFrozenMutation, SetSelectionsOperation, SetWorksheetRowAutoHeightMutation, SheetsSelectionsService } from '@univerjs/sheets';
+import type { Observable } from 'rxjs';
+import {
+    Disposable,
+    DisposableCollection,
+    fromEventSubject,
+    ICommandService,
+    Inject,
+    IUniverInstanceService,
+    toDisposable,
+    UniverInstanceType,
+} from '@univerjs/core';
+import { IRenderManagerService, RENDER_CLASS_TYPE, SHEET_VIEWPORT_KEY } from '@univerjs/engine-render';
+import {
+    COMMAND_LISTENER_SKELETON_CHANGE,
+    IRefSelectionsService,
+    RefRangeService,
+    SetFrozenMutation,
+    SetSelectionsOperation,
+    SetWorksheetRowAutoHeightMutation,
+    SheetsSelectionsService,
+} from '@univerjs/sheets';
 import { ICanvasPopupService } from '@univerjs/ui';
-import { BehaviorSubject, map, throttleTime } from 'rxjs';
+import {
+    animationFrameScheduler,
+    BehaviorSubject,
+    combineLatest,
+    defer,
+    map,
+    ReplaySubject,
+    startWith,
+    takeUntil,
+    throttleTime,
+} from 'rxjs';
 import { SetScrollOperation } from '../commands/operations/scroll.operation';
 import { SetZoomRatioOperation } from '../commands/operations/set-zoom-ratio.operation';
 import { getViewportByCell, transformBound2OffsetBound } from '../common/utils';
@@ -30,6 +77,8 @@ import { ISheetSelectionRenderService } from './selection/base-selection-render.
 import { SheetSkeletonManagerService } from './sheet-skeleton-manager.service';
 
 export interface ICanvasPopup extends Omit<IPopup, 'anchorRect' | 'anchorRect$' | 'unitId' | 'subUnitId' | 'canvasElement'> {
+    /** Close owner UI state when the anchor's rendering pane is removed. */
+    onAnchorDisposed?: () => void;
     mask?: boolean;
     extraProps?: Record<string, unknown>;
     showOnSelectionMoving?: boolean;
@@ -37,6 +86,7 @@ export interface ICanvasPopup extends Omit<IPopup, 'anchorRect' | 'anchorRect$' 
 
 interface IPopupMenuItem {
     label: string;
+    icon?: string;
     index: number;
     commandId: string;
     commandParams: ICommandInfo['params'];
@@ -44,10 +94,17 @@ interface IPopupMenuItem {
 }
 type getPopupMenuItemCallback = (unitId: string, subUnitId: string, drawingId: string, drawingType: DrawingTypeEnum) => IPopupMenuItem[];
 
+interface IRenderedPositionObservable extends Observable<IPosition> {
+    getValue(): IPosition;
+}
+
 export class SheetCanvasPopManagerService extends Disposable {
-    // the DrawingTypeEnum should refer from drawing package, here we just use type, so no need to import the drawing package
     private _popupMenuFeatureMap = new Map<DrawingTypeEnum, getPopupMenuItemCallback>();
+    private _popupMenuTitleMap = new Map<DrawingTypeEnum, string>();
+    private _popupMenuIconMap = new Map<DrawingTypeEnum, string | undefined>();
     private _popupMenuOffsetMap = new Map<DrawingTypeEnum, { offsetX: number; offsetY: number }>();
+    private readonly _popupDisposables = new Set<IDisposable>();
+
     constructor(
         @Inject(ICanvasPopupService) private readonly _globalPopupManagerService: ICanvasPopupService,
         @IRenderManagerService private readonly _renderManagerService: IRenderManagerService,
@@ -91,8 +148,17 @@ export class SheetCanvasPopManagerService extends Disposable {
     /**
      * Register a feature menu callback for a specific drawing type.such as image, chart, etc.
      */
-    registerFeatureMenu(type: DrawingTypeEnum, getPopupMenuCallBack: getPopupMenuItemCallback) {
+    registerFeatureMenu(
+        type: DrawingTypeEnum,
+        getPopupMenuCallBack: getPopupMenuItemCallback,
+        title?: string,
+        icon?: string
+    ) {
         this._popupMenuFeatureMap.set(type, getPopupMenuCallBack);
+        this._popupMenuIconMap.set(type, icon);
+        if (title) {
+            this._popupMenuTitleMap.set(type, title);
+        }
     }
 
     /**
@@ -120,9 +186,21 @@ export class SheetCanvasPopManagerService extends Disposable {
         }
     }
 
+    getFeatureMenuTitle(drawingType: DrawingTypeEnum): Nullable<string> {
+        return this._popupMenuTitleMap.get(drawingType);
+    }
+
+    getFeatureMenuIcon(drawingType: DrawingTypeEnum): Nullable<string> {
+        return this._popupMenuIconMap.get(drawingType);
+    }
+
     override dispose(): void {
+        Array.from(this._popupDisposables).forEach((disposable) => disposable.dispose());
+        this._popupDisposables.clear();
         super.dispose();
         this._popupMenuFeatureMap.clear();
+        this._popupMenuTitleMap.clear();
+        this._popupMenuIconMap.clear();
         this._popupMenuOffsetMap.clear();
     }
 
@@ -141,7 +219,6 @@ export class SheetCanvasPopManagerService extends Disposable {
 
             // We should take the scale into account when canvas is scaled by CSS.
             const widthOfCanvas = pxToNum(canvasElement.style.width); // declared width
-            // const { top, left, width } = canvasClientRect; // real width affected by scale
             const scaleAdjust = canvasClientRect.width / widthOfCanvas;
             const canvasScale = currentRender.scene.getAncestorScale().scaleX;
 
@@ -223,7 +300,6 @@ export class SheetCanvasPopManagerService extends Disposable {
 
             // We should take the scale into account when canvas is scaled by CSS.
             const widthOfCanvas = pxToNum(canvasElement.style.width); // declared width
-            // const { top, left, width } = canvasClientRect; // real width affected by scale
             const scaleAdjust = canvasClientRect.width / widthOfCanvas;
             const position = {
                 left: (offsetBound.left * scaleAdjust) + canvasClientRect.left,
@@ -238,51 +314,46 @@ export class SheetCanvasPopManagerService extends Disposable {
         const position = calc();
         const position$ = new BehaviorSubject(position);
         const disposable = new DisposableCollection();
+        const updatePosition = () => position$.next(calc());
+        const viewMain = currentRender.scene.getViewport(SHEET_VIEWPORT_KEY.VIEW_MAIN);
 
         disposable.add(this._commandService.onCommandExecuted((commandInfo) => {
             if (shouldUpdatePosition(commandInfo.id)) {
-                position$.next(calc());
+                updatePosition();
             }
         }));
 
+        if (viewMain) {
+            disposable.add(viewMain.onScrollAfter$.subscribeEvent(updatePosition));
+        }
+
+        return { position, position$, disposable };
+    }
+
+    private _createRenderedPositionObserver(currentRender: IRender, renderedPosition$: IRenderedPositionObservable) {
+        const disposed$ = new ReplaySubject<void>(1);
+        const getPosition = () => transformRenderedPositionToClientRect(renderedPosition$.getValue(), currentRender);
+        const changes$ = combineLatest([
+            renderedPosition$,
+            currentRender.engine.clientRect$.pipe(startWith(undefined)),
+        ]).pipe(
+            throttleTime(0, animationFrameScheduler, { leading: false, trailing: true }),
+            map(([position]) => transformRenderedPositionToClientRect(position, currentRender))
+        );
+        // Let the popup schedule the end of its initial throttle window before scheduling layout updates.
+        const position$ = defer(() => changes$.pipe(startWith(getPosition()))).pipe(takeUntil(disposed$));
+
         return {
-            position,
+            position: getPosition(),
             position$,
-            disposable,
+            disposable: toDisposable(() => {
+                disposed$.next();
+                disposed$.complete();
+            }),
         };
     }
 
-    /**
-     * attach a popup to canvas object
-     * @param targetObject target canvas object
-     * @param popup popup item
-     * @returns disposable
-     */
-    attachPopupToObject(targetObject: BaseObject, popup: ICanvasPopup): INeedCheckDisposable {
-        const workbook = this._univerInstanceService.getCurrentUnitForType<Workbook>(UniverInstanceType.UNIVER_SHEET)!;
-        const worksheet = workbook.getActiveSheet();
-        if (!worksheet || (this._isSelectionMoving && !popup.showOnSelectionMoving)) {
-            return {
-                dispose: () => {
-                    // empty
-                },
-                canDispose: () => true,
-            };
-        }
-
-        const unitId = workbook.getUnitId();
-        const subUnitId = worksheet.getSheetId();
-        const skeleton = this._renderManagerService.getRenderById(unitId)?.with(SheetSkeletonManagerService).ensureSkeleton(subUnitId);
-
-        const currentRender = this._renderManagerService.getRenderById(unitId);
-        if (!currentRender || !skeleton) {
-            return {
-                dispose: () => {
-                    // empty
-                },
-                canDispose: () => true,
-            };
-        }
+    private _getObjectPopupBound(targetObject: BaseObject): IBoundRectNoAngle {
         const { left, top, width, height } = targetObject;
 
         let offsetX = 0;
@@ -297,30 +368,81 @@ export class SheetCanvasPopManagerService extends Disposable {
             offsetY = offset.offsetY;
         }
 
-        const bound: IBoundRectNoAngle = {
+        return {
             left,
             right: left + width + offsetX,
             top: top + offsetY,
             bottom: top + height,
         };
+    }
 
-        const { position, position$, disposable } = this._createPositionObserver(bound, currentRender, skeleton, worksheet);
+    /**
+     * attach a popup to canvas object
+     * @param targetObject target canvas object
+     * @param popup popup item
+     * @returns disposable
+     */
+    attachPopupToObject(
+        targetObject: BaseObject,
+        popup: ICanvasPopup,
+        renderedPosition$?: IRenderedPositionObservable
+    ): INeedCheckDisposable {
+        const workbook = this._univerInstanceService.getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET)!;
+        const worksheet = workbook.getActiveSheet();
+        if (!worksheet || (this._isSelectionMoving && !popup.showOnSelectionMoving)) {
+            return createNoopCheckDisposable();
+        }
 
+        const unitId = workbook.getUnitId();
+        const subUnitId = worksheet.getSheetId();
+        const skeleton = this._renderManagerService.getRenderUnitById(unitId)?.with(SheetSkeletonManagerService).ensureSkeleton(subUnitId);
+        const currentRender = this._renderManagerService.getRenderUnitById(unitId);
+        const viewMain = currentRender?.scene.getViewport(SHEET_VIEWPORT_KEY.VIEW_MAIN);
+        if (!currentRender) {
+            return createNoopCheckDisposable();
+        }
+        const gridObserver = skeleton && this._createPositionObserver(
+            this._getObjectPopupBound(targetObject),
+            currentRender,
+            skeleton,
+            worksheet
+        );
+        const observer = gridObserver ?? (
+            renderedPosition$ && this._createRenderedPositionObserver(currentRender, renderedPosition$)
+        );
+        if (!observer) {
+            return createNoopCheckDisposable();
+        }
+        const { position, position$, disposable } = observer;
+        const popupInjector = this._resolveEmbeddedPopupInjector(unitId, currentRender);
+        const canvasElement = currentRender.engine.getCanvasElement();
+        const scaleAdjust = canvasElement.getBoundingClientRect().width / pxToNum(canvasElement.style.width);
+        const { scaleX, scaleY } = currentRender.scene.getAncestorScale();
         const id = this._globalPopupManagerService.addPopup({
             ...popup,
             unitId,
             subUnitId,
+            connectorInjector: popupInjector,
             anchorRect: position,
             anchorRect$: position$,
-            canvasElement: currentRender.engine.getCanvasElement(),
+            canvasElement,
+            boundaryInsets: popup.constrainToCanvas
+                ? {
+                    left: (viewMain?.left ?? (skeleton ? skeleton.rowHeaderWidth * scaleX : 0)) * scaleAdjust,
+                    top: (viewMain?.top ?? (skeleton ? skeleton.columnHeaderHeight * scaleY : 0)) * scaleAdjust,
+                }
+                : popup.boundaryInsets,
         });
+        const disposableCollection = new DisposableCollection();
+        disposableCollection.add(disposable);
+        disposableCollection.add(toDisposable(() => {
+            this._globalPopupManagerService.removePopup(id);
+            gridObserver?.position$.complete();
+        }));
+        const trackedDisposable = this._trackPopupDisposable(disposableCollection, currentRender.renderId ?? unitId, popup);
 
         return {
-            dispose: () => {
-                this._globalPopupManagerService.removePopup(id);
-                position$.complete();
-                disposable.dispose();
-            },
+            dispose: () => trackedDisposable.dispose(),
             canDispose: () => this._globalPopupManagerService.activePopupId !== id,
         };
     }
@@ -328,7 +450,7 @@ export class SheetCanvasPopManagerService extends Disposable {
 
     // #region attach to position
     attachPopupByPosition(bound: IBoundRectNoAngle, popup: ICanvasPopup, location: ISheetLocationBase): Nullable<INeedCheckDisposable> {
-        let workbook = this._univerInstanceService.getCurrentUnitForType<Workbook>(UniverInstanceType.UNIVER_SHEET)!;
+        let workbook = this._univerInstanceService.getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET)!;
         let worksheet = workbook.getActiveSheet();
         if (!worksheet) {
             return null;
@@ -344,9 +466,9 @@ export class SheetCanvasPopManagerService extends Disposable {
             return;
         }
 
-        const skeleton = this._renderManagerService.getRenderById(unitId)?.with(SheetSkeletonManagerService).ensureSkeleton(subUnitId);
+        const skeleton = this._renderManagerService.getRenderUnitById(unitId)?.with(SheetSkeletonManagerService).ensureSkeleton(subUnitId);
 
-        const currentRender = this._renderManagerService.getRenderById(unitId);
+        const currentRender = this._renderManagerService.getRenderUnitById(unitId);
         if (!currentRender || !skeleton) {
             return null;
         }
@@ -359,27 +481,32 @@ export class SheetCanvasPopManagerService extends Disposable {
             skeleton,
             currentRender,
         });
+        const popupInjector = this._resolveEmbeddedPopupInjector(unitId, currentRender);
         const id = this._globalPopupManagerService.addPopup({
             ...popup,
             unitId,
             subUnitId,
+            connectorInjector: popupInjector,
             anchorRect: position,
             anchorRect$: position$,
             hiddenRects$: rects$,
             canvasElement: currentRender.engine.getCanvasElement(),
         });
+        const disposableCollection = new DisposableCollection();
+        disposableCollection.add(disposable);
+        disposableCollection.add(rectsObserverDisposable);
+        disposableCollection.add(toDisposable(() => {
+            this._globalPopupManagerService.removePopup(id);
+            position$.complete();
+            //@ts-ignore
+            workbook = null;
+            //@ts-ignore
+            worksheet = null;
+        }));
+        const trackedDisposable = this._trackPopupDisposable(disposableCollection, currentRender.renderId ?? unitId, popup);
 
         return {
-            dispose: () => {
-                this._globalPopupManagerService.removePopup(id);
-                position$.complete();
-                disposable.dispose();
-                rectsObserverDisposable.dispose();
-                //@ts-ignore
-                workbook = null;
-                //@ts-ignore
-                worksheet = null;
-            },
+            dispose: () => trackedDisposable.dispose(),
             canDispose: () => this._globalPopupManagerService.activePopupId !== id,
         };
     }
@@ -387,7 +514,35 @@ export class SheetCanvasPopManagerService extends Disposable {
 
     // #region attach to absolute position
     attachPopupToAbsolutePosition(bound: IBoundRectNoAngle, popup: ICanvasPopup, _unitId?: string, _subUnitId?: string) {
-        const workbook = this._univerInstanceService.getCurrentUnitForType<Workbook>(UniverInstanceType.UNIVER_SHEET)!;
+        const position$ = new BehaviorSubject(bound);
+        const disposable = this._attachAbsolutePopup(
+            bound,
+            position$.asObservable(),
+            popup,
+            _unitId,
+            _subUnitId,
+            () => position$.complete()
+        );
+        if (!disposable) {
+            position$.complete();
+        }
+
+        return disposable;
+    }
+
+    attachPopupToDynamicAbsolutePosition(bound: IBoundRectNoAngle, anchorRect$: Observable<IBoundRectNoAngle>, popup: ICanvasPopup, _unitId?: string, _subUnitId?: string) {
+        return this._attachAbsolutePopup(bound, anchorRect$, popup, _unitId, _subUnitId);
+    }
+
+    private _attachAbsolutePopup(
+        bound: IBoundRectNoAngle,
+        anchorRect$: Observable<IBoundRectNoAngle>,
+        popup: ICanvasPopup,
+        _unitId?: string,
+        _subUnitId?: string,
+        onDispose?: () => void
+    ) {
+        const workbook = this._univerInstanceService.getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET)!;
         const worksheet = workbook.getActiveSheet();
         if (!worksheet) {
             return null;
@@ -399,9 +554,9 @@ export class SheetCanvasPopManagerService extends Disposable {
             return null;
         }
 
-        const skeleton = this._renderManagerService.getRenderById(unitId)?.with(SheetSkeletonManagerService).ensureSkeleton(subUnitId);
+        const skeleton = this._renderManagerService.getRenderUnitById(unitId)?.with(SheetSkeletonManagerService).ensureSkeleton(subUnitId);
 
-        const currentRender = this._renderManagerService.getRenderById(unitId);
+        const currentRender = this._renderManagerService.getRenderUnitById(unitId);
         if (!currentRender || !skeleton) {
             return null;
         }
@@ -410,21 +565,25 @@ export class SheetCanvasPopManagerService extends Disposable {
             return;
         }
 
-        const position$ = new BehaviorSubject(bound);
+        const popupInjector = this._resolveEmbeddedPopupInjector(unitId, currentRender);
         const id = this._globalPopupManagerService.addPopup({
             ...popup,
             unitId,
             subUnitId,
+            connectorInjector: popupInjector,
             anchorRect: bound,
-            anchorRect$: position$.asObservable(),
+            anchorRect$,
             canvasElement: currentRender.engine.getCanvasElement(),
         });
+        const disposableCollection = new DisposableCollection();
+        disposableCollection.add(toDisposable(() => {
+            this._globalPopupManagerService.removePopup(id);
+            onDispose?.();
+        }));
+        const trackedDisposable = this._trackPopupDisposable(disposableCollection, currentRender.renderId ?? unitId, popup);
 
         return {
-            dispose: () => {
-                this._globalPopupManagerService.removePopup(id);
-                position$.complete();
-            },
+            dispose: () => trackedDisposable.dispose(),
             canDispose: () => this._globalPopupManagerService.activePopupId !== id,
         };
     }
@@ -441,9 +600,9 @@ export class SheetCanvasPopManagerService extends Disposable {
      * @param _unitId
      * @param _subUnitId
      * @param viewport
-     * @returns
+     * @returns A disposable that detaches the popup, or `null` if it cannot be attached.
      */
-    attachPopupToCell(row: number, col: number, popup: ICanvasPopup, _unitId?: string, _subUnitId?: string, viewport?: Viewport): Nullable<INeedCheckDisposable> {
+    attachPopupToCell(row: number, col: number, popup: ICanvasPopup, _unitId?: string, _subUnitId?: string, viewport?: Viewport, renderId?: string): Nullable<INeedCheckDisposable> {
         let workbook = _unitId
             ? this._univerInstanceService.getUnit<Workbook>(_unitId)
             : this._univerInstanceService.getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET);
@@ -456,11 +615,11 @@ export class SheetCanvasPopManagerService extends Disposable {
 
         const unitId = workbook.getUnitId();
         const subUnitId = worksheet.getSheetId();
-        const currentRender = this._renderManagerService.getRenderById(unitId);
+        const currentRender = this._renderManagerService.getRenderUnitById(renderId ?? unitId);
         const skeleton = currentRender?.with(SheetSkeletonManagerService).ensureSkeleton(subUnitId);
         const sheetSelectionRenderService = currentRender?.with(ISheetSelectionRenderService);
 
-        if (!currentRender || !skeleton || !sheetSelectionRenderService) {
+        if (!currentRender || (renderId && currentRender.unitId !== unitId) || !skeleton || !sheetSelectionRenderService) {
             return null;
         }
 
@@ -481,10 +640,12 @@ export class SheetCanvasPopManagerService extends Disposable {
             skeleton,
             currentRender,
         });
+        const popupInjector = this._resolveEmbeddedPopupInjector(unitId, currentRender);
         const id = this._globalPopupManagerService.addPopup({
             ...popup,
             unitId,
             subUnitId,
+            connectorInjector: popupInjector,
             anchorRect: position,
             anchorRect$: position$,
             canvasElement: currentRender.engine.getCanvasElement(),
@@ -500,9 +661,10 @@ export class SheetCanvasPopManagerService extends Disposable {
 
         // If the range changes, the popup should change with it. And if the range vanished, the popup should be removed.
         const watchedRange: IRange = { startRow: row, endRow: row, startColumn: col, endColumn: col };
+        const trackedDisposable = this._trackPopupDisposable(disposableCollection, currentRender.renderId ?? unitId, popup);
         disposableCollection.add(this._refRangeService.watchRange(unitId, subUnitId, watchedRange, (_, after) => {
             if (!after) {
-                disposableCollection.dispose();
+                trackedDisposable.dispose();
             } else {
                 updateRowCol(after.startRow, after.startColumn);
             }
@@ -510,7 +672,7 @@ export class SheetCanvasPopManagerService extends Disposable {
 
         return {
             dispose() {
-                disposableCollection.dispose();
+                trackedDisposable.dispose();
                 //@ts-ignore
                 worksheet = null;
                 //@ts-ignore
@@ -530,7 +692,7 @@ export class SheetCanvasPopManagerService extends Disposable {
      * @param showOnSelectionMoving
      */
     attachRangePopup(range: IRange, popup: ICanvasPopup, _unitId?: string, _subUnitId?: string, viewport?: Viewport, showOnSelectionMoving = false): Nullable<INeedCheckDisposable> {
-        const workbook = this._univerInstanceService.getCurrentUnitForType<Workbook>(UniverInstanceType.UNIVER_SHEET)!;
+        const workbook = this._univerInstanceService.getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET)!;
         const worksheet = workbook.getActiveSheet();
         if (!worksheet) {
             return null;
@@ -541,7 +703,7 @@ export class SheetCanvasPopManagerService extends Disposable {
         if ((_unitId && unitId !== _unitId) || (_subUnitId && subUnitId !== _subUnitId)) {
             return null;
         }
-        const currentRender = this._renderManagerService.getRenderById(unitId);
+        const currentRender = this._renderManagerService.getRenderUnitById(unitId);
         const skeleton = currentRender?.with(SheetSkeletonManagerService).ensureSkeleton(subUnitId);
         const sheetSelectionRenderService = currentRender?.with(ISheetSelectionRenderService);
 
@@ -567,10 +729,12 @@ export class SheetCanvasPopManagerService extends Disposable {
             skeleton,
             currentRender,
         });
+        const popupInjector = this._resolveEmbeddedPopupInjector(unitId, currentRender);
         const id = this._globalPopupManagerService.addPopup({
             ...popup,
             unitId,
             subUnitId,
+            connectorInjector: popupInjector,
             anchorRect: position,
             anchorRect$: position$,
             canvasElement: currentRender.engine.getCanvasElement(),
@@ -587,9 +751,10 @@ export class SheetCanvasPopManagerService extends Disposable {
 
         // If the range changes, the popup should change with it. And if the range vanished, the popup should be removed.
         const watchedRange = { ...range };
+        const trackedDisposable = this._trackPopupDisposable(disposableCollection, currentRender.renderId ?? unitId, popup);
         disposableCollection.add(this._refRangeService.watchRange(unitId, subUnitId, watchedRange, (_, after) => {
             if (!after) {
-                disposableCollection.dispose();
+                trackedDisposable.dispose();
             } else {
                 updateRange(after);
             }
@@ -597,9 +762,44 @@ export class SheetCanvasPopManagerService extends Disposable {
 
         return {
             dispose() {
-                disposableCollection.dispose();
+                trackedDisposable.dispose();
             },
             canDispose: () => this._globalPopupManagerService.activePopupId !== id,
+        };
+    }
+
+    private _resolveEmbeddedPopupInjector(unitId: string, currentRender: IRender): Injector | undefined {
+        return this._univerInstanceService.getUnitCreateOptions(unitId)?.embeddedRender === true
+            ? currentRender.getInjector?.()
+            : undefined;
+    }
+
+    private _trackPopupDisposable(disposable: DisposableCollection, renderId: string, popup: ICanvasPopup): IDisposable {
+        let disposed = false;
+        const trackedDisposables = this._popupDisposables;
+        const trackedDisposable = {
+            dispose: () => {
+                if (disposed) {
+                    return;
+                }
+
+                disposed = true;
+                trackedDisposables.delete(trackedDisposable);
+                disposable.dispose();
+            },
+        };
+
+        trackedDisposables.add(trackedDisposable);
+        disposable.add(this._renderManagerService.disposed$.subscribe((disposedRenderId) => {
+            if (disposedRenderId === renderId) {
+                trackedDisposable.dispose();
+                if (!this._commandService.disposed()) {
+                    popup.onAnchorDisposed?.();
+                }
+            }
+        }));
+        return {
+            dispose: () => trackedDisposable.dispose(),
         };
     }
 
@@ -626,7 +826,10 @@ export class SheetCanvasPopManagerService extends Disposable {
         const updatePosition = () => position$.next(this._calcCellPositionByCell(row, col, currentRender, skeleton, activeViewport));
 
         const disposable = new DisposableCollection();
-        disposable.add(currentRender.engine.clientRect$.subscribe(() => updatePosition()));
+        disposable.add(currentRender.engine.clientRect$.subscribe({
+            next: () => updatePosition(),
+            error: () => {},
+        }));
         disposable.add(fromEventSubject(currentRender.engine.onTransformChange$).pipe(throttleTime(16)).subscribe(() => updatePosition()));
         disposable.add(this._commandService.onCommandExecuted((commandInfo) => {
             if (commandInfo.id === SetWorksheetRowAutoHeightMutation.id) {
@@ -714,8 +917,7 @@ export class SheetCanvasPopManagerService extends Disposable {
 
     /**
      * Unlike _createCellPositionObserver, this accept a range not a single cell.
-     * @param initialRow
-     * @param initialCol
+     * @param range
      * @param currentRender
      * @param skeleton
      * @param activeViewport
@@ -741,7 +943,10 @@ export class SheetCanvasPopManagerService extends Disposable {
         };
 
         const disposable = new DisposableCollection();
-        disposable.add(currentRender.engine.clientRect$.subscribe(() => updatePosition()));
+        disposable.add(currentRender.engine.clientRect$.subscribe({
+            next: () => updatePosition(),
+            error: () => {},
+        }));
 
         disposable.add(this._commandService.onCommandExecuted((commandInfo) => {
             if (commandInfo.id === SetWorksheetRowAutoHeightMutation.id) {
@@ -757,6 +962,8 @@ export class SheetCanvasPopManagerService extends Disposable {
             }
         }));
 
+        disposable.add(activeViewport.onScrollAfter$.subscribeEvent(() => updatePosition()));
+
         const updateRange = (newRange: IRange) => {
             startRow = newRange.startRow;
             startColumn = newRange.startColumn;
@@ -765,7 +972,6 @@ export class SheetCanvasPopManagerService extends Disposable {
 
             updatePosition();
         };
-        // const position$ = combineLatest(topLeftPos$, rightBottomPos$);
         const position$ = topLeftPos$.pipe(
             map((topLeft) => {
                 const rightBottomCoord = this._calcCellPositionByCell(endRow, endColumn, currentRender, skeleton, activeViewport);
@@ -793,6 +999,26 @@ export class SheetCanvasPopManagerService extends Disposable {
             disposable,
         };
     }
+}
+
+function transformRenderedPositionToClientRect(position: IPosition, currentRender: IRender): IBoundRectNoAngle {
+    const canvasElement = currentRender.engine.getCanvasElement();
+    const canvasClientRect = canvasElement.getBoundingClientRect();
+    const scaleAdjust = canvasClientRect.width / pxToNum(canvasElement.style.width);
+
+    return {
+        left: position.startX * scaleAdjust + canvasClientRect.left,
+        right: position.endX * scaleAdjust + canvasClientRect.left,
+        top: position.startY * scaleAdjust + canvasClientRect.top,
+        bottom: position.endY * scaleAdjust + canvasClientRect.top,
+    };
+}
+
+function createNoopCheckDisposable(): INeedCheckDisposable {
+    return {
+        dispose: () => undefined,
+        canDispose: () => true,
+    };
 }
 
 function pxToNum(width: string): number {

@@ -20,8 +20,11 @@ import { RxDisposable } from '@univerjs/core';
 import { BehaviorSubject } from 'rxjs';
 
 interface IDocChangeState {
+    layoutState?: unknown;
     actions: JSONXActions;
     textRanges: Nullable<ITextRangeWithStyle[]>;
+    options?: { [key: string]: boolean };
+    isEditing?: boolean;
 }
 
 export interface IDocStateChangeParams {
@@ -32,6 +35,7 @@ export interface IDocStateChangeParams {
     undoState: IDocChangeState;
     segmentId?: string;
     noHistory?: boolean;
+    skipHistory?: boolean;
     debounce?: boolean;
 }
 

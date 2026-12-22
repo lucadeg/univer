@@ -35,20 +35,20 @@ function createSheetComponents() {
 describe('component tools', () => {
     it('getSheetObject returns null when no workbook or render is available', () => {
         const noWorkbookInstance = {
-            getCurrentUnitForType: vi.fn(() => null),
+            getCurrentUnitOfType: vi.fn(() => null),
         };
         const renderManager = {
-            getRenderById: vi.fn(),
+            getRenderUnitById: vi.fn(),
         };
         expect(getSheetObject(noWorkbookInstance as any, renderManager as any)).toBeNull();
-        expect(renderManager.getRenderById).not.toHaveBeenCalled();
+        expect(renderManager.getRenderUnitById).not.toHaveBeenCalled();
 
         const workbook = { getUnitId: () => 'unit-1' };
         const noRenderInstance = {
-            getCurrentUnitForType: () => workbook,
+            getCurrentUnitOfType: () => workbook,
         };
         expect(getSheetObject(noRenderInstance as any, renderManager as any)).toBeNull();
-        expect(renderManager.getRenderById).toHaveBeenCalledWith('unit-1');
+        expect(renderManager.getRenderUnitById).toHaveBeenCalledWith('unit-1');
     });
 
     it('getSheetObject extracts spreadsheet components from render manager', () => {
@@ -61,10 +61,10 @@ describe('component tools', () => {
             engine: { id: 'engine' },
         };
         const instance = {
-            getCurrentUnitForType: () => workbook,
+            getCurrentUnitOfType: () => workbook,
         };
         const renderManager = {
-            getRenderById: () => render,
+            getRenderUnitById: () => render,
         };
 
         const sheetObject = getSheetObject(instance as any, renderManager as any);
@@ -78,6 +78,16 @@ describe('component tools', () => {
         });
     });
 
+    it('uses the focused companion geometry when both panes render the workbook', () => {
+        const instance = { getCurrentUnitOfType: () => ({ getUnitId: () => 'unit-1' }) };
+        const primary = { ...createSheetComponents(), mainComponent: { id: 'primary' }, scene: {}, engine: {} };
+        const companion = { ...createSheetComponents(), mainComponent: { id: 'companion' }, scene: {}, engine: {} };
+        const renders = { getRenderUnitById: () => primary, getFocusedRenderByUnitId: () => companion };
+
+        expect(getSheetObject(instance as any, renders as any)?.spreadsheet).toBe(companion.mainComponent);
+        expect(getSheetObject(instance as any, renders as any)?.scene).toBe(companion.scene);
+    });
+
     it('getSheetObject supports render context input', () => {
         const workbook = { getUnitId: () => 'unit-1' };
         const { components, rowHeader, columnHeader, leftTop } = createSheetComponents();
@@ -89,7 +99,7 @@ describe('component tools', () => {
             engine: { id: 'engine' },
         };
         const instance = {
-            getCurrentUnitForType: () => workbook,
+            getCurrentUnitOfType: () => workbook,
         };
 
         const sheetObject = getSheetObject(instance as any, renderContext as any);

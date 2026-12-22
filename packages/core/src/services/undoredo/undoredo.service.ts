@@ -15,16 +15,17 @@
  */
 
 import type { Observable } from 'rxjs';
+import { BehaviorSubject } from 'rxjs';
 import type { IAccessor, IDisposable } from '../../common/di';
 import type { Nullable } from '../../shared/types';
 import type { ICommand, IMutationInfo } from '../command/command.service';
-
-import { BehaviorSubject } from 'rxjs';
 import { DOCS_FORMULA_BAR_EDITOR_UNIT_ID_KEY, DOCS_NORMAL_EDITOR_UNIT_ID_KEY } from '../../common/const';
 import { createIdentifier } from '../../common/di';
+import { UniverInstanceType } from '../../common/unit';
 import { Disposable, toDisposable } from '../../shared/lifecycle';
 import { CommandType, ICommandService, sequenceExecute } from '../command/command.service';
-import { EDITOR_ACTIVATED, FOCUSING_FX_BAR_EDITOR, FOCUSING_SHEET } from '../context/context';
+import { IConfigService } from '../config/config.service';
+import { EDITOR_ACTIVATED, FOCUSING_FX_BAR_EDITOR, FOCUSING_SHAPE_TEXT_EDITOR, FOCUSING_SHEET } from '../context/context';
 import { IContextService } from '../context/context.service';
 import { IUniverInstanceService } from '../instance/instance.service';
 
@@ -44,11 +45,21 @@ export interface IUndoRedoItem {
 export interface IUndoRedoService {
     undoRedoStatus$: Observable<IUndoRedoStatus>;
 
+    /** Read a unit's history counts without changing the focused unit. */
+    getUndoRedoStatus(unitId: string): IUndoRedoStatus;
+
     pushUndoRedo(item: IUndoRedoItem): void;
 
-    /** Pitch the top redo element of the currently focused Univer document instance. */
+    /**
+     * Group undo redo items pushed while the returned scope is active.
+     * Reusing the same group id joins consecutive scopes without exposing the
+     * group to commands or undo redo items.
+     */
+    beginUndoRedoGroup(unitId: string, groupId: string, mode?: 'replace' | 'append'): IDisposable;
+
+    /** Read the top undo entry for the focused editor or unit. */
     pitchTopUndoElement(): Nullable<IUndoRedoItem>;
-    /** Pitch the top undo element of the currently focused Univer document instance. */
+    /** Read the top redo entry for the focused editor or unit. */
     pitchTopRedoElement(): Nullable<IUndoRedoItem>;
 
     popUndoToRedo(): void;
@@ -98,7 +109,8 @@ export interface IUndoRedoStatus {
     redos: number;
 }
 
-const STACK_CAPACITY = 20;
+export const DEFAULT_UNDO_REDO_HISTORY_LIMIT = 50;
+export const UNDO_REDO_HISTORY_LIMIT_CONFIG_KEY = 'undoRedo.historyLimit';
 
 abstract class MultiImplementationCommand implements IDisposable {
     dispose(): void {
@@ -174,14 +186,20 @@ export class LocalUndoRedoService extends Disposable implements IUndoRedoService
     protected readonly _redoStacks = new Map<string, IUndoRedoItem[]>();
 
     private _batchingStatus = new Map<string, BatchingStatus>();
+    private readonly _activeGroups = new Map<string, { id: string; mode: 'replace' | 'append' }>();
+    private readonly _itemGroups = new WeakMap<IUndoRedoItem, string>();
+
+    private readonly _historyLimit: number;
 
     constructor(
         @IUniverInstanceService protected readonly _univerInstanceService: IUniverInstanceService,
         @ICommandService protected readonly _commandService: ICommandService,
-        @IContextService private readonly _contextService: IContextService
+        @IContextService private readonly _contextService: IContextService,
+        @IConfigService configService: IConfigService
     ) {
         super();
 
+        this._historyLimit = configService.getConfig<number>(UNDO_REDO_HISTORY_LIMIT_CONFIG_KEY) ?? DEFAULT_UNDO_REDO_HISTORY_LIMIT;
         this.undoRedoStatus$ = this._undoRedoStatus$.asObservable();
 
         this.disposeWithMe(this._commandService.registerCommand(UndoCommand));
@@ -189,6 +207,27 @@ export class LocalUndoRedoService extends Disposable implements IUndoRedoService
 
         this.disposeWithMe(toDisposable(() => this._undoRedoStatus$.complete()));
         this.disposeWithMe(toDisposable(this._univerInstanceService.focused$.subscribe(() => this._updateStatus())));
+        this.disposeWithMe(toDisposable(this._univerInstanceService.unitDisposed$.subscribe((unit) => {
+            const unitId = unit.getUnitId();
+            this._undoStacks.delete(unitId);
+            this._redoStacks.delete(unitId);
+            this._batchingStatus.delete(unitId);
+            this._activeGroups.delete(unitId);
+            this._updateStatus();
+        })));
+        this.disposeWithMe(toDisposable(() => {
+            this._undoStacks.clear();
+            this._redoStacks.clear();
+            this._batchingStatus.clear();
+            this._activeGroups.clear();
+        }));
+    }
+
+    getUndoRedoStatus(unitId: string): IUndoRedoStatus {
+        return {
+            undos: this._undoStacks.get(unitId)?.length ?? 0,
+            redos: this._redoStacks.get(unitId)?.length ?? 0,
+        };
     }
 
     pushUndoRedo(item: IUndoRedoItem): void {
@@ -196,14 +235,27 @@ export class LocalUndoRedoService extends Disposable implements IUndoRedoService
 
         const redoStack = this._getRedoStack(unitID, true);
         const undoStack = this._getUndoStack(unitID, true);
+        const historyLimit = this._historyLimit;
 
         // redo stack should be cleared when pushing an undo
         redoStack.length = 0;
 
-        // should try to append first and then
-        if (this._batchingStatus.has(item.unitID)) {
+        const activeGroup = this._activeGroups.get(unitID);
+        const lastItem = this._pitchUndoElement(unitID);
+        if (activeGroup) {
+            if (lastItem && this._itemGroups.get(lastItem) === activeGroup.id) {
+                if (activeGroup.mode === 'replace') {
+                    lastItem.redoMutations = item.redoMutations;
+                } else {
+                    lastItem.redoMutations.push(...item.redoMutations);
+                    lastItem.undoMutations.unshift(...item.undoMutations);
+                }
+            } else {
+                appendNewItem(item);
+                this._itemGroups.set(item, activeGroup.id);
+            }
+        } else if (this._batchingStatus.has(item.unitID)) {
             const batchingStatus = this._batchingStatus.get(item.unitID)!;
-            const lastItem = this._pitchUndoElement(item.unitID);
             if (batchingStatus === BatchingStatus.WAITING || !lastItem) {
                 appendNewItem(item);
                 this._batchingStatus.set(item.unitID, BatchingStatus.CREATED);
@@ -216,12 +268,26 @@ export class LocalUndoRedoService extends Disposable implements IUndoRedoService
 
         function appendNewItem(item: IUndoRedoItem) {
             undoStack.push(item);
-            if (undoStack.length > STACK_CAPACITY) {
+            if (undoStack.length > historyLimit) {
                 undoStack.splice(0, 1);
             }
         }
 
         this._updateStatus();
+    }
+
+    beginUndoRedoGroup(unitId: string, groupId: string, mode: 'replace' | 'append' = 'replace'): IDisposable {
+        if (this._activeGroups.has(unitId) || this._batchingStatus.has(unitId)) {
+            throw new Error('[LocalUndoRedoService]: cannot group undo redo twice at the same time!');
+        }
+
+        const group = { id: groupId, mode };
+        this._activeGroups.set(unitId, group);
+        return toDisposable(() => {
+            if (this._activeGroups.get(unitId) === group) {
+                this._activeGroups.delete(unitId);
+            }
+        });
     }
 
     clearUndoRedo(unitID: string): void {
@@ -262,6 +328,7 @@ export class LocalUndoRedoService extends Disposable implements IUndoRedoService
         const undoStack = this._getUndoStackForFocused();
         const element = undoStack.pop();
         if (element) {
+            this._itemGroups.delete(element);
             // Only push to redo stack if redoMutations is not empty
             if (element.redoMutations.length > 0) {
                 const redoStack = this._getRedoStackForFocused();
@@ -275,6 +342,7 @@ export class LocalUndoRedoService extends Disposable implements IUndoRedoService
         const redoStack = this._getRedoStackForFocused();
         const element = redoStack.pop();
         if (element) {
+            this._itemGroups.delete(element);
             const undoStack = this._getUndoStackForFocused();
             undoStack.push(element);
             this._updateStatus();
@@ -288,12 +356,13 @@ export class LocalUndoRedoService extends Disposable implements IUndoRedoService
         // if the last item is the one we want to rollback
         if (item && item.id === id) {
             stack.pop();
+            this._itemGroups.delete(item);
             sequenceExecute(item.undoMutations, this._commandService);
         }
     }
 
     __tempBatchingUndoRedo(unitId: string): IDisposable {
-        if (this._batchingStatus.has(unitId)) {
+        if (this._batchingStatus.has(unitId) || this._activeGroups.has(unitId)) {
             throw new Error('[LocalUndoRedoService]: cannot batching undo redo twice at the same time!');
         }
 
@@ -367,10 +436,15 @@ export class LocalUndoRedoService extends Disposable implements IUndoRedoService
 
         const isFocusSheet = this._contextService.getContextValue(FOCUSING_SHEET);
         const isFocusFormulaEditor = this._contextService.getContextValue(FOCUSING_FX_BAR_EDITOR);
+        const isFocusShapeEditor = this._contextService.getContextValue(FOCUSING_SHAPE_TEXT_EDITOR);
         const isFocusEditor = this._contextService.getContextValue(EDITOR_ACTIVATED);
 
+        if (isFocusEditor && isFocusShapeEditor) {
+            return this._univerInstanceService.getCurrentUnitOfType(UniverInstanceType.UNIVER_DOC)?.getUnitId() ?? '';
+        }
+
         if (isFocusSheet) {
-            if (isFocusFormulaEditor) {
+            if (isFocusFormulaEditor && isFocusEditor) {
                 unitID = DOCS_FORMULA_BAR_EDITOR_UNIT_ID_KEY;
             } else if (isFocusEditor) {
                 unitID = DOCS_NORMAL_EDITOR_UNIT_ID_KEY;

@@ -8,9 +8,9 @@
 
 ## Package Overview
 
-| Package | UMD global | CSS | Locales | Facade entry |
-| --- | --- | :---: | :---: | :---: |
-| `@univerjs/rpc` | `UniverRpc` | No | No | No |
+| Package | UMD global | CSS | Locales | Facade entry | Worker entry |
+| --- | --- | :---: | :---: | :---: | :---: |
+| `@univerjs/rpc` | `UniverRpc` | No | No | No | Yes |
 
 ## Installation
 
@@ -20,24 +20,36 @@ pnpm add @univerjs/rpc
 npm install @univerjs/rpc
 ```
 
-Keep all `@univerjs/*` packages on the same version.
-
 ## Usage
+
+Start with the [integration setup](https://docs.univer.ai/) for your document type, including its required plugins, styles, and locale resources. The snippet below assumes that setup is complete.
 
 ```ts
 import { UniverRPCMainThreadPlugin } from '@univerjs/rpc';
 
-univer.registerPlugin(UniverRPCMainThreadPlugin);
+const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+univer.registerPlugin(UniverRPCMainThreadPlugin, { workerURL: worker });
+univer.onDispose(() => worker.terminate());
 ```
 
-Exported plugin classes:
+Main-thread plugin classes:
 
 - `UniverRPCMainThreadPlugin`
-- `UniverRPCWorkerThreadPlugin`
+
+### Worker usage
+
+On the main thread, import `UniverRPCMainThreadPlugin` from `@univerjs/rpc`. Set `workerURL` to the worker URL or instance.
+
+In the worker entry, import `UniverRPCWorkerThreadPlugin` from `@univerjs/rpc/worker`:
+
+```ts
+import { UniverRPCWorkerThreadPlugin } from '@univerjs/rpc/worker';
+
+univer.registerPlugin(UniverRPCWorkerThreadPlugin);
+```
 
 ## Resources
 
 - [Documentation](https://docs.univer.ai)
 - [NPM package](https://npmjs.com/package/@univerjs/rpc)
 - [GitHub repository](https://github.com/dream-num/univer)
-

@@ -61,16 +61,6 @@ export function calculateGcd(a: number, b: number): number {
     return _a;
 }
 
-export function calculateLcm(a: number, b: number): number {
-    const den = calculateGcd(a, b);
-
-    if (den === 0) {
-        return 0;
-    }
-
-    return Math.abs(a * b) / den;
-}
-
 export function calculateMdeterm(matrix: number[][]): number {
     const n = matrix.length;
 
@@ -98,41 +88,13 @@ export function calculateMdeterm(matrix: number[][]): number {
 }
 
 export function calculateMinverse(matrix: number[][]): number[][] | null {
-    const det = calculateMdeterm(matrix);
+    const { smallPivotDetected, luMatrix, permutation } = performLUDecomposition(matrix, false, Number.EPSILON);
 
-    if (det === 0) {
+    if (smallPivotDetected) {
         return null; // Matrix is irreversible
     }
 
-    if (matrix.length === 1) {
-        return [[1 / det]];
-    }
-
-    const adjugate = adjoint(matrix);
-    const inverseMatrix = adjugate.map((row) => row.map((value) => value / det));
-
-    return inverseMatrix;
-}
-
-function minor(matrix: number[][], row: number, col: number): number[][] {
-    return matrix
-        .filter((_, r) => r !== row)
-        .map((row) => row.filter((_, c) => c !== col));
-}
-
-function adjoint(matrix: number[][]): number[][] {
-    const n = matrix.length;
-    const adj = Array.from({ length: n }, () => new Array(n).fill(0));
-
-    for (let i = 0; i < n; i++) {
-        for (let j = 0; j < n; j++) {
-            const sign = ((i + j) % 2 === 0 ? 1 : -1);
-            const res = sign * calculateMdeterm(minor(matrix, i, j));
-            adj[j][i] = (res === 0 ? 0 : res); // deal with -0 case
-        }
-    }
-
-    return adj;
+    return transformMatrix(luMatrix, permutation);
 }
 
 export function calculateMmult(matrix1: number[][], matrix2: number[][]): number[][] {
@@ -155,8 +117,8 @@ export function inverseMatrixByLUD(matrix: number[][]) {
     return transformMatrix(luMatrix, permutation);
 }
 
-function performLUDecomposition(matrix: number[][]) {
-    const decomposedMatrix = matrixTranspose(matrix);
+function performLUDecomposition(matrix: number[][], transpose: boolean = true, minimumPivot: number = 1e-11) {
+    const decomposedMatrix = transpose ? matrixTranspose(matrix) : matrix.map((row) => [...row]);
     const numRows = decomposedMatrix.length;
     const numCols = decomposedMatrix[0].length;
     let isRowSwap = true;
@@ -195,7 +157,9 @@ function performLUDecomposition(matrix: number[][]) {
             }
         }
 
-        if (Math.abs(luMatrix[pivotRow][c]) < 1e-11) {
+        const pivot = Math.abs(luMatrix[pivotRow][c]);
+
+        if (!Number.isFinite(pivot) || pivot <= minimumPivot) {
             smallPivotDetected = true;
             break;
         }
@@ -699,3 +663,18 @@ export const romanFormArray: number[][] = [
     [1, 4, 5, 9, 10, 40, 45, 49, 50, 90, 95, 99, 100, 400, 450, 490, 495, 500, 900, 950, 990, 995, 1000, 4000],
     [1, 4, 5, 9, 10, 40, 45, 49, 50, 90, 95, 99, 100, 400, 450, 490, 495, 499, 500, 900, 950, 990, 995, 999, 1000, 4000],
 ];
+
+const exponentBits = new DataView(new ArrayBuffer(8));
+
+export function cancelsToZero(left: number, right: number, result: number, subtract: boolean): boolean {
+    const difference = Math.abs(result);
+    if (left === 0 || right === 0 ||
+        ((left < 0) === (right < 0)) !== subtract ||
+        difference > Math.abs(left) * (8 * Number.EPSILON)) {
+        return false;
+    }
+    exponentBits.setFloat64(0, left);
+    const exponent = (exponentBits.getUint32(0) >>> 20) & 0x7FF;
+    // Eight binary spacings at the exponent of the first operand.
+    return difference < 2 ** (exponent - 1072);
+}

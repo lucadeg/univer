@@ -15,12 +15,14 @@
  */
 
 import type { ICommand, IMutationInfo } from '@univerjs/core';
+import { CommandType, ICommandService, ILogService, IUndoRedoService, sequenceExecute, Tools } from '@univerjs/core';
+import { SheetInterceptorService } from '@univerjs/sheets';
 import type { IDeleteSheetTableParams } from '../mutations/delete-sheet-table.mutation';
-import { CommandType, ICommandService, ILogService, IUndoRedoService, sequenceExecute } from '@univerjs/core';
-
-import { TableManager } from '../../model/table-manager';
+import { hasTableDxfStyles } from '../../models/table-dxf';
+import { TableManager } from '../../models/table-manager';
 import { AddSheetTableMutation } from '../mutations/add-sheet-table.mutation';
 import { DeleteSheetTableMutation } from '../mutations/delete-sheet-table.mutation';
+import { SetSheetTableFilterMutation } from '../mutations/set-table-filter.mutation';
 
 export const DeleteSheetTableCommand: ICommand<IDeleteSheetTableParams> = {
     id: 'sheet.command.delete-table',
@@ -45,7 +47,19 @@ export const DeleteSheetTableCommand: ICommand<IDeleteSheetTableParams> = {
             return false;
         }
 
+        const sheetInterceptorService = accessor.get(SheetInterceptorService);
+        const interceptorCommands = sheetInterceptorService.onCommandExecute({
+            id: DeleteSheetTableCommand.id,
+            params: {
+                ...params,
+                tableName: tableConfig.name,
+            },
+        });
+
+        redos.push(...(interceptorCommands.preRedos ?? []));
         redos.push({ id: DeleteSheetTableMutation.id, params: { ...params } });
+        redos.push(...interceptorCommands.redos);
+        undos.push(...(interceptorCommands.preUndos ?? []));
         undos.push({
             id: AddSheetTableMutation.id,
             params: {
@@ -54,9 +68,26 @@ export const DeleteSheetTableCommand: ICommand<IDeleteSheetTableParams> = {
                 tableId: params.tableId,
                 name: tableConfig.name,
                 range: tableConfig.range,
-                options: tableConfig.options,
+                ...(hasTableDxfStyles(tableConfig) ? { meta: Tools.deepClone(tableConfig.meta) } : {}),
+                options: hasTableDxfStyles(tableConfig)
+                    ? { ...tableConfig.options, columns: Tools.deepClone(tableConfig.columns) }
+                    : { ...tableConfig.options, columns: tableConfig.columns },
             },
         });
+        tableConfig.filters.tableColumnFilterList?.forEach((tableFilter, column) => {
+            if (tableFilter) {
+                undos.push({
+                    id: SetSheetTableFilterMutation.id,
+                    params: {
+                        unitId: params.unitId,
+                        tableId: params.tableId,
+                        column,
+                        tableFilter,
+                    },
+                });
+            }
+        });
+        undos.push(...interceptorCommands.undos);
 
         const res = sequenceExecute(redos, commandService);
 

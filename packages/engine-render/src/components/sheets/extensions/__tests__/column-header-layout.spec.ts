@@ -119,6 +119,64 @@ describe('column header layout extension', () => {
         expect(ctx.fillText).toHaveBeenCalled();
     });
 
+    it('omits column labels that cannot occupy four screen pixels', () => {
+        const layout = new ColumnHeaderLayout();
+        const ctx = createCtx();
+        const compressedColumnCount = 228;
+        const skeleton = {
+            rowColumnSegment: { startRow: 0, endRow: 0, startColumn: 0, endColumn: compressedColumnCount },
+            columnHeaderHeight: 20,
+            rowHeightAccumulation: [20],
+            columnWidthAccumulation: Array.from(
+                { length: compressedColumnCount + 1 },
+                (_, column) => column < compressedColumnCount ? (column + 1) * 2 : compressedColumnCount * 2 + 20
+            ),
+            columnTotalWidth: compressedColumnCount * 2 + 20,
+            rowTotalHeight: 20,
+            worksheet: {
+                getSheetId: vi.fn(() => 'sheet-main'),
+            },
+        } as any;
+
+        layout.draw(ctx, { scaleX: 1, scaleY: 1 } as any, skeleton);
+
+        expect(ctx.fillText).toHaveBeenCalledOnce();
+        expect(ctx.fillText).toHaveBeenCalledWith('HU', expect.any(Number), expect.any(Number));
+        expect(ctx.stroke).toHaveBeenCalledTimes(compressedColumnCount + 2);
+
+        ctx.fillText.mockClear();
+        layout.draw(ctx, { scaleX: 2, scaleY: 1 } as any, skeleton);
+        expect(ctx.fillText).toHaveBeenCalledTimes(compressedColumnCount + 1);
+    });
+
+    it('clips default column labels to their header cells', () => {
+        const layout = new ColumnHeaderLayout({
+            columnsCfg: {
+                0: 'AA',
+                1: 'AB',
+            },
+        });
+        const ctx = createCtx();
+        const skeleton = {
+            rowColumnSegment: { startRow: 0, endRow: 0, startColumn: 0, endColumn: 1 },
+            columnHeaderHeight: 20,
+            rowHeightAccumulation: [20],
+            columnWidthAccumulation: [8, 16],
+            columnTotalWidth: 16,
+            rowTotalHeight: 20,
+            worksheet: {
+                getSheetId: vi.fn(() => 'sheet-main'),
+            },
+        } as any;
+
+        layout.draw(ctx, { scaleX: 1, scaleY: 1 } as any, skeleton);
+
+        expect(ctx.fillText).toHaveBeenCalledTimes(2);
+        expect(ctx.rectByPrecision).toHaveBeenNthCalledWith(1, 0, 0, 8, 20);
+        expect(ctx.rectByPrecision).toHaveBeenNthCalledWith(2, 8, 0, 8, 20);
+        expect(ctx.clip).toHaveBeenCalledTimes(2);
+    });
+
     it('uses gapConfig default colors when drawing column gaps', () => {
         const layout = new ColumnHeaderLayout();
         const ctx = createCtx();

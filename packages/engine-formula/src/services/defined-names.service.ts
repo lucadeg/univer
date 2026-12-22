@@ -18,7 +18,8 @@ import type { IUnitRange, Nullable, Workbook, Worksheet } from '@univerjs/core';
 import type { Observable } from 'rxjs';
 import { createIdentifier, Disposable, IUniverInstanceService } from '@univerjs/core';
 import { Subject } from 'rxjs';
-import { handleRefStringInfo, serializeRange } from '../engine/utils/reference';
+import { operatorToken } from '../basics/token';
+import { getReferenceAreas, serializeRange } from '../engine/utils/reference';
 
 export interface IDefinedNamesServiceParam {
     id: string;
@@ -55,7 +56,7 @@ export interface IDefinedNamesService {
 
     getDefinedNameMap(unitId: string): Nullable<IDefinedNameMapItem>;
 
-    getValueByName(unitId: string, name: string): Nullable<IDefinedNamesServiceParam>;
+    getValueByName(unitId: string, name: string, sheetId?: Nullable<string>): Nullable<IDefinedNamesServiceParam>;
 
     getValueById(unitId: string, id: string): Nullable<IDefinedNamesServiceParam>;
 
@@ -90,9 +91,9 @@ export interface IDefinedNamesService {
 
 export class DefinedNamesService extends Disposable implements IDefinedNamesService {
     // 18.2.6 definedNames (Defined Names)
-    private _definedNameMap: IDefinedNameMap = {};
+    private _definedNameMap: IDefinedNameMap = Object.create(null);
     // Cache for name-to-definition mapping, here name key is ignored case sensitivity
-    private _nameCacheMap: { [unitId: string]: { [name: string]: IDefinedNamesServiceParam } } = {};
+    private _nameCacheMap: { [unitId: string]: { [name: string]: IDefinedNamesServiceParam } } = Object.create(null);
     //
     private _definedNamesIsEmpty: boolean = true;
 
@@ -122,16 +123,23 @@ export class DefinedNamesService extends Disposable implements IDefinedNamesServ
 
     override dispose(): void {
         super.dispose();
-        this._definedNameMap = {};
-        this._nameCacheMap = {};
+        this._definedNameMap = Object.create(null);
+        this._nameCacheMap = Object.create(null);
         this._update$.complete();
         this._currentRange$.complete();
         this._focusRange$.complete();
     }
 
     getWorksheetByRef(unitId: string, ref: string) {
-        const { sheetName } = handleRefStringInfo(ref);
-        return this._univerInstanceService.getUnit<Workbook>(unitId)?.getSheetBySheetName(sheetName);
+        const workbook = this._univerInstanceService.getUnit<Workbook>(unitId);
+        if (!workbook) {
+            return;
+        }
+        const [first] = getReferenceAreas(ref.startsWith(operatorToken.EQUALS) ? ref.slice(1) : ref);
+        if (!first) {
+            return;
+        }
+        return first.sheetName ? workbook.getSheetBySheetName(first.sheetName) : workbook.getActiveSheet(true);
     }
 
     focusRange(unitId: string, id: string) {
@@ -157,7 +165,7 @@ export class DefinedNamesService extends Disposable implements IDefinedNamesServ
     }
 
     registerDefinedNames(unitId: string, params: IDefinedNameMapItem) {
-        this._definedNameMap[unitId] = params;
+        this._definedNameMap[unitId] = Object.assign(Object.create(null), params);
         this._updateCache(unitId);
 
         const definedNames = Object.values(params);
@@ -175,7 +183,7 @@ export class DefinedNamesService extends Disposable implements IDefinedNamesServ
     registerDefinedName(unitId: string, param: IDefinedNamesServiceParam) {
         const unitMap = this._definedNameMap[unitId];
         if (unitMap === undefined) {
-            this._definedNameMap[unitId] = {};
+            this._definedNameMap[unitId] = Object.create(null);
         }
         this._definedNameMap[unitId][param.id] = param;
 
@@ -224,7 +232,36 @@ export class DefinedNamesService extends Disposable implements IDefinedNamesServ
         return this._definedNameMap[unitId];
     }
 
-    getValueByName(unitId: string, name: string) {
+    getValueByName(unitId: string, name: string, sheetId?: Nullable<string>) {
+        const nameMap = this._definedNameMap[unitId];
+        if (nameMap === undefined) {
+            return null;
+        }
+
+        if (sheetId) {
+            const normalizedName = name.toLowerCase();
+            let workbookScope: Nullable<IDefinedNamesServiceParam> = null;
+            let firstMatch: Nullable<IDefinedNamesServiceParam> = null;
+            for (const item of Object.values(nameMap)) {
+                if (item.name.toLowerCase() !== normalizedName) {
+                    continue;
+                }
+                if (firstMatch == null) {
+                    firstMatch = item;
+                }
+                if (item.localSheetId === sheetId) {
+                    return item;
+                }
+                if (item.localSheetId === 'AllDefaultWorkbook' || item.localSheetId == null) {
+                    if (workbookScope == null) {
+                        workbookScope = item;
+                    }
+                }
+            }
+
+            return workbookScope ?? firstMatch;
+        }
+
         // Check cache first
         const cachedMap = this._nameCacheMap[unitId];
         if (cachedMap) {
@@ -232,16 +269,24 @@ export class DefinedNamesService extends Disposable implements IDefinedNamesServ
         }
 
         // If not in cache, traverse the nameMap
-        const nameMap = this._definedNameMap[unitId];
-        if (nameMap === undefined) {
-            return null;
-        }
-
         let result = null;
+        const normalizedName = name.toLowerCase();
         for (const item of Object.values(nameMap)) {
-            if (item.name === name) {
+            if (
+                item.name.toLowerCase() === normalizedName &&
+                (item.localSheetId === 'AllDefaultWorkbook' || item.localSheetId == null)
+            ) {
                 result = item;
                 break;
+            }
+        }
+
+        if (!result) {
+            for (const item of Object.values(nameMap)) {
+                if (item.name.toLowerCase() === normalizedName) {
+                    result = item;
+                    break;
+                }
             }
         }
 
@@ -294,11 +339,14 @@ export class DefinedNamesService extends Disposable implements IDefinedNamesServ
             return;
         }
 
-        this._nameCacheMap[unitId] = {};
+        this._nameCacheMap[unitId] = Object.create(null);
 
         // Cache all name mappings for this unitId
         for (const item of Object.values(nameMap)) {
-            this._nameCacheMap[unitId][item.name.toLowerCase()] = item;
+            const normalizedName = item.name.toLowerCase();
+            if (item.localSheetId === 'AllDefaultWorkbook' || item.localSheetId == null || this._nameCacheMap[unitId][normalizedName] == null) {
+                this._nameCacheMap[unitId][normalizedName] = item;
+            }
         }
     }
 

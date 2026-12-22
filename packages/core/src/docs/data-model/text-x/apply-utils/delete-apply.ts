@@ -14,12 +14,17 @@
  * limitations under the License.
  */
 
-import type { IDocumentBody } from '../../../../types/interfaces';
-import { deleteContent } from '../../../../shared';
+import type { IDocumentBody } from '../../../../types/interfaces/i-document-data';
+import { deleteContent } from '../../../../shared/doc-tool';
 import {
+    deleteBlockRanges,
+    deleteColumnGroups,
     deleteCustomBlocks,
     deleteCustomDecorations,
     deleteCustomRanges,
+    deleteDocxExportExcludedRanges,
+    deleteDocxRawBlocks,
+    deleteDocxRawCustomBlocks,
     deleteParagraphs,
     deleteSectionBreaks,
     deleteTables,
@@ -32,6 +37,15 @@ export function updateAttributeByDelete(body: IDocumentBody, textLength: number,
     const startIndex = currentIndex;
     const endIndex = currentIndex + textLength;
 
+    const removedRenderedPageBreaks = body.renderedPageBreaks
+        ?.filter((offset) => offset >= startIndex && offset < endIndex)
+        .map((offset) => offset - startIndex);
+    if (body.renderedPageBreaks != null) {
+        body.renderedPageBreaks = body.renderedPageBreaks
+            .filter((offset) => offset < startIndex || offset >= endIndex)
+            .map((offset) => offset >= endIndex ? offset - textLength : offset);
+    }
+
     const removeTextRuns = deleteTextRuns(body, textLength, currentIndex);
 
     const removeParagraphs = deleteParagraphs(body, textLength, currentIndex);
@@ -40,7 +54,17 @@ export function updateAttributeByDelete(body: IDocumentBody, textLength: number,
 
     const removeCustomBlocks = deleteCustomBlocks(body, textLength, currentIndex);
 
+    const removeDocxRawCustomBlocks = deleteDocxRawCustomBlocks(body, textLength, currentIndex);
+
+    const removeDocxRawBlocks = deleteDocxRawBlocks(body, textLength, currentIndex);
+
+    const removeDocxExportExcludedRanges = deleteDocxExportExcludedRanges(body, textLength, currentIndex);
+
     const removeTables = deleteTables(body, textLength, currentIndex);
+
+    const removeColumnGroups = deleteColumnGroups(body, textLength, currentIndex);
+
+    const removeBlockRanges = deleteBlockRanges(body, textLength, currentIndex);
 
     const removeCustomRanges = deleteCustomRanges(body, textLength, currentIndex);
 
@@ -54,11 +78,17 @@ export function updateAttributeByDelete(body: IDocumentBody, textLength: number,
 
     return {
         dataStream: removeDataStream,
+        renderedPageBreaks: removedRenderedPageBreaks,
         textRuns: removeTextRuns,
         paragraphs: removeParagraphs,
         sectionBreaks: removeSectionBreaks,
         customBlocks: removeCustomBlocks,
+        docxRawCustomBlocks: removeDocxRawCustomBlocks,
+        docxRawBlocks: removeDocxRawBlocks,
+        docxExportExcludedRanges: removeDocxExportExcludedRanges,
         tables: removeTables,
+        columnGroups: removeColumnGroups,
+        blockRanges: removeBlockRanges,
         customRanges: removeCustomRanges,
         customDecorations: removeCustomDecorations,
     };

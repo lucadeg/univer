@@ -15,21 +15,27 @@
  */
 
 import type {
-    ICellInfo,
-    ICellWithCoord,
+    IDocumentStyle,
     IPosition,
     IRange,
     IRangeWithCoord,
     IScale,
-    IStyleBase,
+    ITextStyle,
     Nullable,
+} from '@univerjs/core';
+import {
+    BaselineOffset,
+    ColorKit,
+    DEFAULT_STYLES,
+    FontStyleType,
+    LocaleType,
+    Rectangle,
+    Tools,
 } from '@univerjs/core';
 import type { IDocumentSkeletonFontStyle } from './i-document-skeleton-cached';
 import type { IBoundRectNoAngle } from './vector2';
-
-import { BaselineOffset, ColorKit, DEFAULT_STYLES, FontStyleType, getCellInfoInMergeData, Rectangle, Tools } from '@univerjs/core';
-import * as cjk from 'cjk-regex';
 import { FontCache } from '../components/docs/layout/shaping-engine/font-cache';
+import { cjk } from './cjk-regexp';
 import { DEFAULT_FONTFACE_PLANE } from './const';
 
 const DEG180 = 180;
@@ -38,6 +44,20 @@ const PI_OVER_DEG180 = Math.PI / DEG180;
 const DEG180_OVER_PI = DEG180 / Math.PI;
 const RGB_PAREN = 'rgb(';
 const RGBA_PAREN = 'rgba(';
+const SCROLLABLE_OVERFLOW_EPSILON = 0.5;
+const DOCUMENT_FONT_FAMILY_FALLBACKS = {
+    // Word uses Calibri for unavailable automatic-family fonts, independently of document/theme defaults.
+    auto: 'Calibri',
+    decorative: 'fantasy',
+    modern: 'monospace',
+    roman: 'serif',
+    script: 'cursive',
+    swiss: 'sans-serif',
+};
+
+export function hasScrollableOverflow(contentSize: number, viewportSize: number): boolean {
+    return contentSize - viewportSize > SCROLLABLE_OVERFLOW_EPSILON;
+}
 
 // TODO :move to core @jerry
 export const getColor = (RgbArray: number[], opacity?: number): string => {
@@ -127,6 +147,9 @@ export const cancelRequestFrame = (requestID: number, requester?: any) => {
 
 export const createCanvasElement = (): HTMLCanvasElement => {
     const canvas = document.createElement('canvas');
+    // TODO: Remove this fallback when canvas/docs rendering fully supports RTL.
+    // Keep canvas text rendering isolated from an RTL ancestor's inherited direction.
+    canvas.dir = 'ltr';
     // on some environments canvas.style is readonly
     try {
         (canvas as any).style = canvas.style || {};
@@ -245,9 +268,109 @@ export function fixLineWidthByScale(num: number, scale: number) {
     return Math.round(num * scale) / scale;
 }
 
-// eslint-disable-next-line max-lines-per-function
+export function resolveDocumentDefaultFont(
+    textStyle: ITextStyle,
+    documentStyle: IDocumentStyle | undefined,
+    locale: string
+): ITextStyle {
+    const group = documentStyle?.defaultFontTheme;
+    if (textStyle.ff || !group) {
+        return textStyle;
+    }
+    const family = documentStyle.latinFontScheme?.[group];
+    if (family) {
+        return { ...textStyle, ff: family };
+    }
+    // A missing Word theme inherits the application's Office font scheme, not the editor's generic font.
+    const fallback = locale === LocaleType.ZH_CN
+        ? { major: '等线 Light', minor: '等线' }
+        : { major: 'Calibri Light', minor: 'Calibri' };
+    return { ...textStyle, ff: fallback[group] };
+}
+
+// The final entry is the fallback for CJK content without a more specific script.
+const EAST_ASIAN_CONTENT_SCRIPTS: ReadonlyArray<{ script: string; pattern?: RegExp }> = [
+    { script: 'Jpan', pattern: /[\u3041-\u30FF\u31F0-\u31FF\uFF66-\uFF9F]/ },
+    { script: 'Hang', pattern: /[\u1100-\u11FF\u3131-\u318E\uA960-\uA97C\uAC00-\uD7FB\uFFA0-\uFFDC]/ },
+    { script: 'Hans' },
+];
+
+type EastAsianThemeFonts = string | Record<string, string> | undefined;
+
+function getEastAsianThemeFonts(
+    textStyle: ITextStyle,
+    scheme: IDocumentStyle['eastAsiaFontScheme'],
+    binding: ITextStyle['eastAsiaFontTheme']
+): EastAsianThemeFonts {
+    if (!scheme || !binding) return;
+    const fonts = scheme[binding];
+    if (!fonts || fonts.fontFamily) return fonts?.fontFamily;
+    const language = (scheme.language ?? textStyle.altLang ?? '').toLowerCase();
+    let script: string | undefined;
+    if (/^zh(?:-|$)/.test(language)) {
+        script = /(?:^|-)hans(?:-|$)/.test(language)
+            ? 'Hans'
+            : /(?:^|-)(?:hant|tw|hk|mo)(?:-|$)/.test(language) ? 'Hant' : 'Hans';
+    } else if (/^ja(?:-|$)/.test(language)) {
+        script = 'Jpan';
+    } else if (/^ko(?:-|$)/.test(language)) {
+        script = 'Hang';
+    }
+    return script ? fonts.scriptFonts?.[script] : fonts.scriptFonts;
+}
+
+function getEastAsianFontForContent(fonts: EastAsianThemeFonts, content?: string): string | undefined {
+    if (typeof fonts !== 'object') return fonts;
+    if (content && cjk.hasCJK(content)) {
+        for (const { script, pattern } of EAST_ASIAN_CONTENT_SCRIPTS) {
+            if (!pattern || pattern.test(content)) return fonts[script];
+        }
+    }
+}
+
+export function resolveTextStyleEastAsiaFont(
+    textStyle: ITextStyle,
+    scheme?: IDocumentStyle['eastAsiaFontScheme'],
+    content?: string
+): ITextStyle {
+    const fonts = getEastAsianThemeFonts(textStyle, scheme, textStyle.eastAsiaFontTheme);
+    const family = getEastAsianFontForContent(fonts, content);
+    return family ? { ...textStyle, eastAsiaFontFamily: family } : textStyle;
+}
+
+function getEastAsianGlyphFontStack(textStyle: ITextStyle, baseFamily: string, fallback?: string): string | undefined {
+    const preferred = [textStyle.eastAsiaFontFamily?.trim(), fallback !== textStyle.eastAsiaFontFamily ? fallback : undefined].filter(Boolean);
+    return preferred.length ? [...preferred, baseFamily].join(', ') : undefined;
+}
+
+/** The CJK glyph uses its script font before the resolved paragraph font stack. */
+export function getEastAsianGlyphFontFamily(textStyle: ITextStyle, baseFamily: string, scheme?: IDocumentStyle['eastAsiaFontScheme'], content?: string): string | undefined {
+    const fonts = getEastAsianThemeFonts(textStyle, scheme, textStyle.eastAsiaFontTheme ?? 'minor');
+    return getEastAsianGlyphFontStack(textStyle, baseFamily, getEastAsianFontForContent(fonts, content));
+}
+
+/** Collect the stacks shaping can select, including the authored stack for hinted punctuation. */
+export function collectEastAsianGlyphFontFamilies(
+    textStyle: ITextStyle,
+    baseFamily: string,
+    scheme: IDocumentStyle['eastAsiaFontScheme'],
+    families: Set<string>
+): void {
+    const fonts = getEastAsianThemeFonts(textStyle, scheme, textStyle.eastAsiaFontTheme ?? 'minor');
+    const fallbacks = typeof fonts === 'object'
+        ? [undefined, ...EAST_ASIAN_CONTENT_SCRIPTS.map(({ script }) => fonts[script])]
+        : [fonts];
+    for (const fallback of fallbacks) {
+        const family = getEastAsianGlyphFontStack(textStyle, baseFamily, fallback);
+        if (family) families.add(family);
+    }
+}
+
 export function getFontStyleString(
-    textStyle?: Nullable<IStyleBase>
+    textStyle?: Nullable<ITextStyle>,
+    fontFamilyFallbacks?: Record<string, string>,
+    fontFamilyClasses?: IDocumentStyle['fontFamilyClasses'],
+    wordScriptSizeRatio?: number
 ): IDocumentSkeletonFontStyle {
     const defaultFont = DEFAULT_STYLES.ff;
 
@@ -283,30 +406,38 @@ export function getFontStyleString(
     // font-size/line-height
     let originFontSize = defaultFontSize;
     if (textStyle.fs) {
-        originFontSize = Math.ceil(textStyle.fs);
+        originFontSize = textStyle.fs;
     }
     let fontSize = originFontSize;
 
-    let fontFamilyResult = defaultFont;
-    if (textStyle.ff) {
-        let fontFamily = textStyle.ff;
-
-        fontFamily = fontFamily.replace(/"/g, '').replace(/'/g, '');
-
-        if (fontFamily.indexOf(' ') > -1) {
-            fontFamily = `"${fontFamily}"`;
-        }
-
-        // if (fontFamily != null && document.fonts && !document.fonts.check('12px ' + fontFamily)) {
-        //     menuButton.addFontToList(fontFamily);
-        // }
-
-        if (fontFamily == null) {
-            fontFamily = defaultFont;
-        }
-
-        fontFamilyResult = fontFamily;
+    const authoredFamilies = textStyle.ff?.trim() || defaultFont;
+    const family = authoredFamilies.split(',')[0].trim().replace(/^['"]|['"]$/g, '');
+    const classification = fontFamilyClasses?.[family];
+    const fallback = classification && DOCUMENT_FONT_FAMILY_FALLBACKS[classification];
+    const familyGroups = [authoredFamilies];
+    if (textStyle.eastAsiaFontFamily?.trim()) {
+        familyGroups.push(textStyle.eastAsiaFontFamily);
     }
+
+    const expanded: string[] = [];
+    for (const [index, group] of familyGroups.entries()) {
+        // The automatic Latin substitute precedes the separate East Asian font slot.
+        if (index > 0 && classification === 'auto' && fallback && !expanded.includes(fallback)) {
+            expanded.push(fallback);
+        }
+        const families = group.split(',').map((family) => family.trim().replace(/^['"]|['"]$/g, ''));
+        for (const family of families) {
+            let current: string | undefined = family;
+            while (typeof current === 'string' && current && !expanded.includes(current)) {
+                expanded.push(current);
+                current = fontFamilyFallbacks?.[current];
+            }
+        }
+    }
+    if (fallback && !expanded.includes(fallback)) {
+        expanded.push(fallback);
+    }
+    const fontFamilyResult = normalizeFontFamily(expanded.join(', '), defaultFont);
 
     const { va: baselineOffset } = textStyle;
 
@@ -314,10 +445,15 @@ export function getFontStyleString(
         baselineOffset === BaselineOffset.SUBSCRIPT ||
         baselineOffset === BaselineOffset.SUPERSCRIPT
     ) {
-        const baselineOffsetInfo = FontCache.getBaselineOffsetInfo(fontFamilyResult, fontSize);
+        const useWordScriptMetrics = wordScriptSizeRatio != null && Number.isFinite(wordScriptSizeRatio) && wordScriptSizeRatio > 0;
+        const baselineOffsetInfo = FontCache.getBaselineOffsetInfo(fontFamilyResult, fontSize, useWordScriptMetrics ? wordScriptSizeRatio : undefined);
         const { sbr, spr } = baselineOffsetInfo;
 
         fontSize *= baselineOffset === BaselineOffset.SUBSCRIPT ? sbr : spr;
+        if (useWordScriptMetrics) {
+            // Word rounds the font's precise OS/2 script size to half-points.
+            fontSize = Math.max(0.5, Math.round(fontSize * 2) / 2);
+        }
     }
 
     const fontStringPure = `${italic} ${bold} ${fontSize}pt ${fontFamilyResult}`;
@@ -325,6 +461,9 @@ export function getFontStyleString(
     const fontString = `${fontStringPure}, ${DEFAULT_FONTFACE_PLANE} `;
 
     return {
+        ...(textStyle.kerning != null && Number.isFinite(textStyle.kerning) && textStyle.kerning >= 0
+            ? { fontKerning: textStyle.kerning > 0 && originFontSize >= textStyle.kerning ? 'normal' as const : 'none' as const }
+            : {}),
         fontCache: fontStringPure,
         fontString,
         fontSize,
@@ -333,21 +472,30 @@ export function getFontStyleString(
     };
 }
 
-// Whether it contains CJK characters, excluding symbols
-const CJK_LETTER_REG = cjk.letters().toRegExp();
-export function hasCJKText(text: string) {
-    return CJK_LETTER_REG.test(text);
+/** Office display casing preserves one source character instead of expanding forms such as ß to SS. */
+export function getTextWithCaps(content: string, caps?: boolean): string {
+    if (!caps) {
+        return content;
+    }
+    return Array.from(content, (char) => {
+        const upper = char.toUpperCase();
+        return Array.from(upper).length === 1 ? upper : char;
+    }).join('');
 }
 
-// Whether it contains CJK characters that support vertical layout, including punctuation
-const CJK_ALL_REG = cjk.all().toRegExp();
-export function hasCJK(text: string) {
-    return CJK_ALL_REG.test(text);
-}
+function normalizeFontFamily(fontFamily: Nullable<string>, defaultFont: string): string {
+    if (!fontFamily?.trim()) {
+        return defaultFont;
+    }
 
-const CJK_PUNCTUATION_REG = cjk.punctuations().toRegExp();
-export function hasCJKPunctuation(text: string) {
-    return CJK_PUNCTUATION_REG.test(text);
+    return fontFamily
+        .split(',')
+        .map((item) => item.trim().replace(/^['"]|['"]$/g, ''))
+        .filter(Boolean)
+        .map((family) => /^[\p{L}_-][\p{L}\p{N}_-]*$/u.test(family)
+            ? family
+            : `"${family.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`)
+        .join(', ');
 }
 
 export function hasAllLatin(text: string) {
@@ -391,10 +539,15 @@ export function hasLatinExtendedB(text: string) {
 }
 
 // Emoji check logic
-const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+export const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
 export function getFirstGrapheme(text: string): string | null {
-    const it = segmenter.segment(text)[Symbol.iterator]();
+    // One UTF-16 code unit cannot span multiple graphemes. CJK letter glyphs
+    // already arrive individually, so avoid allocating a segment iterator.
+    if (text.length <= 1) {
+        return text || null;
+    }
+    const it = graphemeSegmenter.segment(text)[Symbol.iterator]();
     return it.next().value?.segment ?? null;
 }
 
@@ -418,6 +571,12 @@ export function isEmojiGrapheme(grapheme: string): boolean {
 }
 
 export function startWithEmoji(text: string): boolean {
+    const firstCodeUnit = text.charCodeAt(0);
+    const canStartKeycapEmoji = firstCodeUnit === 0x23 || firstCodeUnit === 0x2A || (firstCodeUnit >= 0x30 && firstCodeUnit <= 0x39);
+    if (firstCodeUnit <= 0x7F && !canStartKeycapEmoji) {
+        return false;
+    }
+
     const first = getFirstGrapheme(text);
     return first ? isEmojiGrapheme(first) : false;
 }
@@ -434,6 +593,12 @@ export function hasTibetan(text: string) {
     return pattern.test(text);
 }
 
+export function hasThai(text: string) {
+    const pattern = /[\u0E00-\u0E7F]/;
+
+    return pattern.test(text);
+}
+
 export function hasSpace(text: string) {
     const pattern = /\s+/g;
 
@@ -445,6 +610,10 @@ export function isCjkLeftAlignedPunctuation(text: string) {
     const LEFT_ALIGNED_PUNCTUATION = ['”', '’', '，', '。', '．', '、', '：', '；', '？', '！', '》', '）', '』', '」', '】', '〗', '〕', '〉', '］', '｝'];
 
     return LEFT_ALIGNED_PUNCTUATION.indexOf(text) > -1;
+}
+
+export function isWesternHangingPunctuation(text: string): boolean {
+    return /^[!%),.:;?\]}’”]$/.test(text);
 }
 
 // See <https://www.w3.org/TR/clreq/#punctuation_width_adjustment>
@@ -542,119 +711,6 @@ export function getCellPositionByIndex(
         startX,
         endX,
     };
-}
-
-/**
- * @deprecated use same function in @univerjs/core
- * @description Get the cell position information of the specified row and column, including the position information of the cell and the merge information of the cell
- * @param {number} row The row index of the cell
- * @param {number} column The column index of the cell
- * @param {number[]} rowHeightAccumulation The accumulated height of each row
- * @param {number[]} columnWidthAccumulation The accumulated width of each column
- * @param {ICellInfo} mergeDataInfo The merge information of the cell
- * @returns {ICellWithCoord} The cell position information of the specified row and column, including the position information of the cell and the merge information of the cell
- */
-function getCellWithCoordByIndexCore(
-    row: number,
-    column: number,
-    rowHeightAccumulation: number[],
-    columnWidthAccumulation: number[],
-    mergeDataInfo: ICellInfo
-): ICellWithCoord {
-    row = Tools.clamp(row, 0, rowHeightAccumulation.length - 1);
-    column = Tools.clamp(column, 0, columnWidthAccumulation.length - 1);
-    // eslint-disable-next-line prefer-const
-    let { startY, endY, startX, endX } = getCellPositionByIndex(
-        row,
-        column,
-        rowHeightAccumulation,
-        columnWidthAccumulation
-    );
-
-    const { isMerged, isMergedMainCell, startRow, startColumn, endRow, endColumn } = mergeDataInfo;
-
-    let mergeInfo = {
-        startRow,
-        startColumn,
-        endRow,
-        endColumn,
-
-        startY: 0,
-        endY: 0,
-        startX: 0,
-        endX: 0,
-    };
-
-    const rowAccumulationCount = rowHeightAccumulation.length - 1;
-    const columnAccumulationCount = columnWidthAccumulation.length - 1;
-
-    if (isMerged && startRow !== -1 && startColumn !== -1) {
-        const mergeStartY = rowHeightAccumulation[startRow - 1] || 0;
-        const mergeEndY = rowHeightAccumulation[endRow] || rowHeightAccumulation[rowAccumulationCount];
-
-        const mergeStartX = columnWidthAccumulation[startColumn - 1] || 0;
-        const mergeEndX = columnWidthAccumulation[endColumn] || columnWidthAccumulation[columnAccumulationCount];
-        mergeInfo = {
-            ...mergeInfo,
-            startY: mergeStartY,
-            endY: mergeEndY,
-            startX: mergeStartX,
-            endX: mergeEndX,
-        };
-    } else if (!isMerged && endRow !== -1 && endColumn !== -1) {
-        const mergeEndY = rowHeightAccumulation[endRow] || rowHeightAccumulation[rowAccumulationCount];
-        const mergeEndX = columnWidthAccumulation[endColumn] || columnWidthAccumulation[columnAccumulationCount];
-
-        mergeInfo = {
-            ...mergeInfo,
-            startY,
-            endY: mergeEndY,
-            startX,
-            endX: mergeEndX,
-        };
-    }
-
-    return {
-        isMerged,
-        isMergedMainCell,
-        actualRow: row,
-        actualColumn: column,
-        startY,
-        endY,
-        startX,
-        endX,
-        mergeInfo,
-    };
-}
-
-/**
- * @deprecated please use getCellWithCoordByIndexCore in @univerjs/core instead
- */
-const getCellByIndexWithMergeInfo = getCellWithCoordByIndexCore;
-export { getCellByIndexWithMergeInfo };
-
-/**
- * Determine whether there are any cells in a row that are not in the merged cells, mainly used for the calculation of auto height
- * @deprecated please use SpreadsheetSkeleton@_hasUnMergedCellInRow
- */
-export function hasUnMergedCellInRow(
-    row: number,
-    startColumn: number,
-    endColumn: number,
-    mergeData: IRange[]
-): boolean {
-    // In the selection area, if a cell is not in the merged cell, the automatic height of the row needs to be calculated.
-    let hasUnMergedCell = false;
-    for (let colIndex = startColumn; colIndex <= endColumn; colIndex++) {
-        const { isMerged, isMergedMainCell } = getCellInfoInMergeData(row, colIndex, mergeData);
-
-        if (!isMerged && !isMergedMainCell) {
-            hasUnMergedCell = true;
-            break;
-        }
-    }
-
-    return hasUnMergedCell;
 }
 
 export function mergeInfoOffset(mergeInfo: IRangeWithCoord, offsetX: number, offsetY: number) {

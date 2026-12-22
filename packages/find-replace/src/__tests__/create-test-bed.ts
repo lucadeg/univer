@@ -16,7 +16,6 @@
 
 import type { Dependency, IWorkbookData, Workbook } from '@univerjs/core';
 import type { IMessageProps } from '@univerjs/design';
-import type { IMessageService as IUiMessageService } from '@univerjs/ui';
 import {
     Disposable,
     IConfirmService,
@@ -35,8 +34,6 @@ import {
 } from '@univerjs/core';
 import { IMessageService } from '@univerjs/ui';
 import enUS from '../locale/en-US';
-
-import { IFindReplaceService } from '../services/find-replace.service';
 
 const TEST_WORKBOOK_DATA_DEMO: IWorkbookData = {
     id: 'test',
@@ -63,7 +60,7 @@ const TEST_WORKBOOK_DATA_DEMO: IWorkbookData = {
     styles: {},
 };
 
-class TestMessageService implements IUiMessageService {
+class TestMessageService implements IMessageService {
     readonly messages: IMessageProps[] = [];
 
     show(options: IMessageProps): Disposable {
@@ -117,7 +114,7 @@ export function createTestBed(workbookData?: IWorkbookData, dependencies?: Depen
     logService.setLogLevel(LogLevel.SILENT);
 
     const localeService = injector.get(LocaleService);
-    localeService.load({ enUS });
+    localeService.load({ 'en-US': enUS });
 
     return {
         univer,
@@ -126,4 +123,4 @@ export function createTestBed(workbookData?: IWorkbookData, dependencies?: Depen
     };
 }
 
-export { IFindReplaceService, IMessageService, TestMessageService };
+export { TestMessageService };

@@ -14,24 +14,44 @@
  * limitations under the License.
  */
 
-import type { ThemeService } from '@univerjs/core';
-import type { BaseObject, IRectProps, Scene } from '@univerjs/engine-render';
-import type { ISelectionStyle } from '@univerjs/sheets';
+import type { ICellRenderContext, ThemeService } from '@univerjs/core';
+import type { BaseObject, IRectProps, Scene, SpreadsheetSkeleton, Vector2 } from '@univerjs/engine-render';
+import type { ISelectionStyle, ISelectionWithCoord } from '@univerjs/sheets';
 import { RANGE_TYPE } from '@univerjs/core';
 import { Rect, SHEET_VIEWPORT_KEY } from '@univerjs/engine-render';
-
 import { SHEET_COMPONENT_SELECTION_LAYER_INDEX } from '../../common/keys';
 import { SELECTION_MANAGER_KEY, SelectionControl } from './selection-control';
 
+class MobileSelectionHandle extends Rect {
+    constructor(key: string, props: IRectProps, private readonly _isCellWidgetHit: (coord: Vector2) => boolean) {
+        super(key, props);
+    }
+
+    override isHit(coord: Vector2): boolean {
+        if (!super.isHit(coord)) {
+            return false;
+        }
+
+        const local = this.getInverseCoord(coord);
+        const onVisibleHandle = Math.abs(local.x - this.width / 2) <= (this.visualWidth ?? this.width) / 2 &&
+            Math.abs(local.y - this.height / 2) <= (this.visualHeight ?? this.height) / 2;
+
+        // Keep the handle draggable while letting cell widgets receive taps through its invisible padding.
+        return onVisibleHandle || !this._isCellWidgetHit(coord);
+    }
+}
+
 export class MobileSelectionControl extends SelectionControl {
+    private _skeleton: SpreadsheetSkeleton | undefined;
+
     /**
      * topLeft controlPointer, it is not visible, just transparent, for handling event.
      */
-    private _fillControlTopLeft: Rect | null;
+    private _expandControlTopLeft: Rect | null;
     /**
      * bottomRight controlPointer, it is not visible, just transparent, for handling event.
      */
-    private _fillControlBottomRight: Rect | null;
+    private _expandControlBottomRight: Rect | null;
 
     protected _rangeType: RANGE_TYPE = RANGE_TYPE.NORMAL;
 
@@ -39,9 +59,8 @@ export class MobileSelectionControl extends SelectionControl {
         protected override _scene: Scene,
         protected override _zIndex: number,
         protected override readonly _themeService: ThemeService,
-        options?: {
+        options: {
             highlightHeader?: boolean;
-            enableAutoFill?: boolean;
             rowHeaderWidth: number;
             columnHeaderHeight: number;
             rowHeaderOffsetX?: number;
@@ -49,7 +68,7 @@ export class MobileSelectionControl extends SelectionControl {
             rangeType?: RANGE_TYPE;
         }
     ) {
-        super(_scene, _zIndex, _themeService, options);
+        super(_scene, _zIndex, _themeService, { ...options, enableAutoFill: false });
         this._rangeType = options?.rangeType || RANGE_TYPE.NORMAL;
         this.initControlPoints();
     }
@@ -58,43 +77,43 @@ export class MobileSelectionControl extends SelectionControl {
         const defaultStyle = this.currentStyle;
         const expandCornerSize = defaultStyle.expandCornerSize || 0;
         const expandCornerInnerSize = (defaultStyle.expandCornerSize || 0) / 4;
-        const AutofillStrokeWidth = defaultStyle.autofillStrokeWidth || 0;
+        const controlStrokeWidth = defaultStyle.autofillStrokeWidth || 0;
         const stroke = defaultStyle.stroke!;
-        const AutofillStroke = defaultStyle.autofillStroke!;
+        const controlStroke = defaultStyle.autofillStroke!;
         const zIndex = this.zIndex;
         // @transformControlPoint takes care of left & top
-        this._fillControlTopLeft = new Rect(SELECTION_MANAGER_KEY.fillTopLeft + zIndex, {
+        this._expandControlTopLeft = new MobileSelectionHandle(SELECTION_MANAGER_KEY.expandTopLeft + zIndex, {
             zIndex: zIndex + 2,
             width: expandCornerSize,
             height: expandCornerSize,
             radius: expandCornerSize / 2,
             visualWidth: expandCornerInnerSize,
             visualHeight: expandCornerInnerSize,
-            strokeWidth: AutofillStrokeWidth,
-        });
+            strokeWidth: controlStrokeWidth,
+        }, (coord) => this._isCellWidgetHit(coord));
 
-        this._fillControlBottomRight = new Rect(SELECTION_MANAGER_KEY.fillBottomRight + zIndex, {
+        this._expandControlBottomRight = new MobileSelectionHandle(SELECTION_MANAGER_KEY.expandBottomRight + zIndex, {
             zIndex: zIndex + 2,
             width: expandCornerSize,
             height: expandCornerSize,
             radius: expandCornerSize / 2,
             visualHeight: expandCornerInnerSize,
             visualWidth: expandCornerInnerSize,
-            strokeWidth: AutofillStrokeWidth,
-        });
+            strokeWidth: controlStrokeWidth,
+        }, (coord) => this._isCellWidgetHit(coord));
 
-        const fillProps: IRectProps = {
+        const controlProps: IRectProps = {
             fill: stroke,
-            stroke: AutofillStroke,
+            stroke: controlStroke,
             strokeScaleEnabled: false,
         };
-        this._fillControlTopLeft!.setProps({ ...fillProps });
-        this._fillControlBottomRight!.setProps({ ...fillProps });
+        this._expandControlTopLeft!.setProps({ ...controlProps });
+        this._expandControlBottomRight!.setProps({ ...controlProps });
 
         // put into scene
         const objs = [
-            this._fillControlTopLeft,
-            this._fillControlBottomRight,
+            this._expandControlTopLeft,
+            this._expandControlBottomRight,
         ] as BaseObject[];
 
         // do not use this.model.rangeType, model has not been initialized yet
@@ -113,20 +132,20 @@ export class MobileSelectionControl extends SelectionControl {
         scene.addObjects(objs, SHEET_COMPONENT_SELECTION_LAYER_INDEX);
     }
 
-    get fillControlTopLeft(): Rect<IRectProps> | null {
-        return this._fillControlTopLeft;
+    get expandControlTopLeft(): Rect<IRectProps> | null {
+        return this._expandControlTopLeft;
     }
 
-    set fillControlTopLeft(value: Rect) {
-        this._fillControlTopLeft = value;
+    set expandControlTopLeft(value: Rect) {
+        this._expandControlTopLeft = value;
     }
 
-    get fillControlBottomRight(): Rect<IRectProps> | null {
-        return this._fillControlBottomRight;
+    get expandControlBottomRight(): Rect<IRectProps> | null {
+        return this._expandControlBottomRight;
     }
 
-    set fillControlBottomRight(value: Rect) {
-        this._fillControlBottomRight = value;
+    set expandControlBottomRight(value: Rect) {
+        this._expandControlBottomRight = value;
     }
 
     get rangeType(): RANGE_TYPE {
@@ -137,9 +156,45 @@ export class MobileSelectionControl extends SelectionControl {
         this._rangeType = value;
     }
 
+    override updateRangeBySelectionWithCoord(selection: ISelectionWithCoord, skeleton?: SpreadsheetSkeleton, animate = false): void {
+        if (skeleton) {
+            this._skeleton = skeleton;
+        }
+        super.updateRangeBySelectionWithCoord(selection, skeleton, animate);
+    }
+
+    private _isCellWidgetHit(coord: Vector2): boolean {
+        const skeleton = this._skeleton;
+        if (!skeleton) {
+            return false;
+        }
+
+        const { worksheet } = skeleton;
+        const cell = skeleton.getCellWithCoordByOffset(coord.x, coord.y, 1, 1, { x: 0, y: 0 });
+        const row = cell.isMerged ? cell.mergeInfo.startRow : cell.actualRow;
+        const col = cell.isMerged ? cell.mergeInfo.startColumn : cell.actualColumn;
+        const data = worksheet.getCell(row, col);
+        if (!data?.customRender?.length) {
+            return false;
+        }
+
+        const info: ICellRenderContext = {
+            data,
+            style: worksheet.getComposedCellStyleByCellData(row, col, data),
+            primaryWithCoord: skeleton.getCellWithCoordByIndex(row, col),
+            unitId: worksheet.getUnitId(),
+            subUnitId: worksheet.getSheetId(),
+            row,
+            col,
+            worksheet,
+        };
+
+        return data.customRender.some((render) => render.onPointerDown && render.isHit?.(coord, info));
+    }
+
     override dispose(): void {
-        this._fillControlBottomRight?.dispose();
-        this._fillControlTopLeft?.dispose();
+        this._expandControlBottomRight?.dispose();
+        this._expandControlTopLeft?.dispose();
         super.dispose();
     }
 
@@ -150,26 +205,24 @@ export class MobileSelectionControl extends SelectionControl {
         // startX startY shares same coordinate with viewport.(include row & colheader)
 
         const defaultStyle = this.currentStyle;
-        if (style == null) {
-            style = defaultStyle;
-        }
+        const selectionStyle = style ?? defaultStyle;
 
         const {
             widgets = defaultStyle.widgets!,
-        } = style;
-        this.currentStyle = style;
+        } = selectionStyle;
+        this.currentStyle = selectionStyle;
 
         // this condition is derived from selection-shape, I do not understand.
-        if (this._enableAutoFill === true && !super._hasWidgets(widgets)) {
+        if (!super._hasWidgets(widgets)) {
             const { viewportScrollX, viewportScrollY } = this.getViewportMainScrollInfo();
             const { endX, endY } = this.selectionModel;
             this.transformControlPoint(viewportScrollX, viewportScrollY, endX, endY);
 
-            this.fillControlTopLeft!.show();
-            this.fillControlBottomRight!.show();
+            this.expandControlTopLeft!.show();
+            this.expandControlBottomRight!.show();
         } else {
-            this.fillControlTopLeft?.hide();
-            this.fillControlBottomRight?.hide();
+            this.expandControlTopLeft?.hide();
+            this.expandControlBottomRight?.hide();
         }
     }
 
@@ -203,11 +256,11 @@ export class MobileSelectionControl extends SelectionControl {
 
         switch (rangeType) {
             case RANGE_TYPE.NORMAL:
-                this.fillControlTopLeft!.transformByState({
+                this.expandControlTopLeft!.transformByState({
                     left: -expandCornerSize / 2,
                     top: -expandCornerSize / 2,
                 });
-                this.fillControlBottomRight!.transformByState({
+                this.expandControlBottomRight!.transformByState({
                     left: endX - startX - expandCornerSize / 2,
                     top: endY - startY - expandCornerSize / 2,
                 });
@@ -216,11 +269,11 @@ export class MobileSelectionControl extends SelectionControl {
             case RANGE_TYPE.ROW: {
                 const left = Math.min(viewportW / 2 + viewportScrollX, sheetContentWidth);
                 const controlLeft = -expandCornerSize / 2 + left;
-                this.fillControlTopLeft!.transformByState({
+                this.expandControlTopLeft!.transformByState({
                     left: controlLeft,
                     top: -expandCornerSize / 2,
                 });
-                this.fillControlBottomRight!.transformByState({
+                this.expandControlBottomRight!.transformByState({
                     left: controlLeft,
                     top: -expandCornerSize / 2 + endY - startY,
                 });
@@ -231,11 +284,11 @@ export class MobileSelectionControl extends SelectionControl {
                     const top = Math.min(+viewportH / 2 + viewportScrollY, sheetContentHeight);
                     const controlTop = -expandCornerSize / 2 + top;
 
-                    this.fillControlTopLeft!.transformByState({
+                    this.expandControlTopLeft!.transformByState({
                         left: -expandCornerSize / 2,
                         top: controlTop,
                     });
-                    this.fillControlBottomRight!.transformByState({
+                    this.expandControlBottomRight!.transformByState({
                         left: -expandCornerSize / 2 + endX - startX,
                         top: controlTop,
                     });

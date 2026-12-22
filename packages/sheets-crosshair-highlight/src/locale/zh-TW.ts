@@ -17,9 +17,9 @@
 import type enUS from './en-US';
 
 const locale: typeof enUS = {
-    crosshair: {
+    'sheets-crosshair-highlight': {
         button: {
-            tooltip: '十字高亮',
+            tooltip: '十字醒目提示',
         },
     },
 };

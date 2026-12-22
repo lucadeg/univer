@@ -14,7 +14,24 @@
  * limitations under the License.
  */
 
-import type { AbsoluteRefType, BorderStyleTypes, BorderType, CellValue, CustomData, ICellData, IColorStyle, IDocumentData, IObjectMatrixPrimitiveType, IRange, IStyleData, ITextDecoration, Nullable, Workbook, Worksheet } from '@univerjs/core';
+import type {
+    AbsoluteRefType,
+    BorderStyleTypes,
+    BorderType,
+    CellValue,
+    CustomData,
+    ICellData,
+    ICellInterceptor,
+    IColorStyle,
+    IDocumentData,
+    IObjectMatrixPrimitiveType,
+    IRange,
+    IStyleData,
+    ITextDecoration,
+    Nullable,
+    Workbook,
+    Worksheet,
+} from '@univerjs/core';
 import type {
     AUTO_FILL_APPLY_TYPE,
     IMergeCellsUtilOptions,
@@ -23,6 +40,7 @@ import type {
     ISetRangeCustomMetadataCommandParams,
     ISetRangeValuesCommandParams,
     ISetSelectionsOperationParams,
+    ISetShrinkToFitCommandParams,
     ISetStyleCommandParams,
     ISetTextRotationCommandParams,
     ISetTextWrapCommandParams,
@@ -30,9 +48,26 @@ import type {
     IStyleTypeValue,
     SplitDelimiterEnum,
 } from '@univerjs/sheets';
-import type { IFacadeClearOptions } from './f-worksheet';
-import type { FHorizontalAlignment, FVerticalAlignment } from './utils';
-import { BooleanNumber, covertCellValue, covertCellValues, DEFAULT_STYLES, Dimension, ICommandService, Inject, Injector, isNullCell, Rectangle, RichTextValue, TextStyleValue, WrapStrategy } from '@univerjs/core';
+import {
+    BooleanNumber,
+    CellValueType,
+    covertCellValue,
+    covertCellValues,
+    DEFAULT_STYLES,
+    Dimension,
+    getDisplayValueFromCell,
+    getOriginCellValue,
+    ICommandService,
+    ILogService,
+    Inject,
+    Injector,
+    isNullCell,
+    isRealNum,
+    Rectangle,
+    RichTextValue,
+    TextStyleValue,
+    WrapStrategy,
+} from '@univerjs/core';
 import { FBaseInitialable } from '@univerjs/core/facade';
 import { FormulaDataModel, serializeRange, serializeRangeWithSheet } from '@univerjs/engine-formula';
 import {
@@ -45,15 +80,18 @@ import {
     DeleteRangeMoveUpCommand,
     DeleteWorksheetRangeThemeStyleCommand,
     getAddMergeMutationRangeByType,
+    getCellValue,
     getPrimaryForRange,
     InsertRangeMoveDownCommand,
     InsertRangeMoveRightCommand,
+    isCellImage,
     RemoveWorksheetMergeCommand,
     SetBorderBasicCommand,
     SetHorizontalTextAlignCommand,
     SetRangeCustomMetadataCommand,
     SetRangeValuesCommand,
     SetSelectionsOperation,
+    SetShrinkToFitCommand,
     SetStyleCommand,
     SetTextRotationCommand,
     SetTextWrapCommand,
@@ -62,10 +100,20 @@ import {
     SheetRangeThemeService,
     SplitTextToColumnsCommand,
 } from '@univerjs/sheets';
+import type { IFacadeClearOptions } from './f-worksheet';
+import type { FHorizontalAlignment, FVerticalAlignment } from './utils';
+import { SHEETS_CUSTOM_FIELD_WARNING_MESSAGE } from './const';
 import { FWorkbook } from './f-workbook';
 import { FWorksheet } from './f-worksheet';
 import { FRangePermission } from './permission/f-range-permission';
-import { transformCoreHorizontalAlignment, transformCoreVerticalAlignment, transformFacadeHorizontalAlignment, transformFacadeVerticalAlignment } from './utils';
+import {
+    transformCoreHorizontalAlignment,
+    transformCoreVerticalAlignment,
+    transformFacadeHorizontalAlignment,
+    transformFacadeVerticalAlignment,
+} from './utils';
+
+const EFFECTIVE_CELL_VALUE_INTERCEPTOR_KEY = 'facade.effective-cell-value';
 
 export type FontLine = 'none' | 'underline' | 'line-through';
 export type FontStyle = 'normal' | 'italic';
@@ -95,7 +143,8 @@ export class FRange extends FBaseInitialable {
         protected readonly _range: IRange,
         @Inject(Injector) protected override readonly _injector: Injector,
         @ICommandService protected readonly _commandService: ICommandService,
-        @Inject(FormulaDataModel) protected readonly _formulaDataModel: FormulaDataModel
+        @Inject(FormulaDataModel) protected readonly _formulaDataModel: FormulaDataModel,
+        @ILogService protected readonly _logService: ILogService
     ) {
         super(_injector);
 
@@ -126,7 +175,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getUnitId());
      * ```
@@ -141,7 +191,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getSheetName());
      * ```
@@ -156,7 +207,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getSheetId());
      * ```
@@ -171,7 +223,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * const range = fRange.getRange();
      * const { startRow, startColumn, endRow, endColumn } = range;
@@ -188,7 +241,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getRow()); // 0
      * ```
@@ -203,7 +257,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getLastRow()); // 1
      * ```
@@ -218,7 +273,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getColumn()); // 0
      * ```
@@ -233,7 +289,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getLastColumn()); // 1
      * ```
@@ -243,12 +300,13 @@ export class FRange extends FBaseInitialable {
     }
 
     /**
-     * Gets the width of the applied area
-     * @returns {number} The width of the area
+     * Returns the number of columns in this range.
+     * @returns {number} The column count, not a size in pixels.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getWidth());
      * ```
@@ -258,12 +316,13 @@ export class FRange extends FBaseInitialable {
     }
 
     /**
-     * Gets the height of the applied area
-     * @returns {number} The height of the area
+     * Returns the number of rows in this range.
+     * @returns {number} The row count, not a size in pixels.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getHeight());
      * ```
@@ -273,12 +332,13 @@ export class FRange extends FBaseInitialable {
     }
 
     /**
-     * Return range whether this range is merged
-     * @returns {boolean} if true is merged
+     * Checks whether this range exactly matches a merged cell range.
+     * @returns {boolean} `true` only for an exact merged range match. Use `isPartOfMerge()` to check overlap.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.isMerged());
      * // merge cells A1:B2
@@ -296,7 +356,7 @@ export class FRange extends FBaseInitialable {
      * Return first cell style data in this range. Please note that if there are row styles, col styles and (or)
      * worksheet style, they will be merged into the cell style. You can use `type` to specify the type of the style to get.
      *
-     * @param {GetStyleType} type - The type of the style to get. 'row' means get the composed style of row, col and
+     * @param {GetStyleType} [type] - The type of the style to get. 'row' means get the composed style of row, col and
      * default worksheet style. 'col' means get the composed style of col, row and default worksheet style.
      * 'cell' means get the style of cell without merging row style, col style and default worksheet style.
      * Default is 'row'.
@@ -305,7 +365,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getCellStyleData());
      * ```
@@ -321,7 +382,7 @@ export class FRange extends FBaseInitialable {
     /**
      * Get the font family of the cell.
      *
-     * @param {GetStyleType} type - The type of the style to get. 'row' means get the composed style of row, col and
+     * @param {GetStyleType} [type] - The type of the style to get. 'row' means get the composed style of row, col and
      * default worksheet style. 'col' means get the composed style of col, row and default worksheet style.
      * 'cell' means get the style of cell without merging row style, col style and default worksheet style.
      * Default is 'row'.
@@ -330,7 +391,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getFontFamily());
      * ```
@@ -342,7 +404,7 @@ export class FRange extends FBaseInitialable {
     /**
      * Get the font size of the cell.
      *
-     * @param {GetStyleType} type - The type of the style to get. 'row' means get the composed style of row, col and
+     * @param {GetStyleType} [type] - The type of the style to get. 'row' means get the composed style of row, col and
      * default worksheet style. 'col' means get the composed style of col, row and default worksheet style.
      * 'cell' means get the style of cell without merging row style, col style and default worksheet style.
      * Default is 'row'.
@@ -351,7 +413,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getFontSize());
      * ```
@@ -363,7 +426,10 @@ export class FRange extends FBaseInitialable {
     /**
      * Return first cell style in this range.
      *
-     * @param {GetStyleType} type - The type of the style to get. 'row' means get the composed style of row, col and
+     * For multiple cells, create the target range with {@link FWorksheet.getRange} and call
+     * {@link FRange.getCellStyles} once instead of calling this method for each cell.
+     *
+     * @param {GetStyleType} [type] - The type of the style to get. 'row' means get the composed style of row, col and
      * default worksheet style. 'col' means get the composed style of col, row and default worksheet style.
      * 'cell' means get the style of cell without merging row style, col style and default worksheet style.
      * Default is 'row'.
@@ -372,7 +438,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getCellStyle());
      * ```
@@ -385,7 +452,7 @@ export class FRange extends FBaseInitialable {
     /**
      * Returns the cell styles for the cells in the range.
      *
-     * @param {GetStyleType} type - The type of the style to get. 'row' means get the composed style of row, col and
+     * @param {GetStyleType} [type] - The type of the style to get. 'row' means get the composed style of row, col and
      * default worksheet style. 'col' means get the composed style of col, row and default worksheet style.
      * 'cell' means get the style of cell without merging row style, col style and default worksheet style.
      * Default is 'row'.
@@ -394,13 +461,14 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getCellStyles());
      * ```
      */
     getCellStyles(type: GetStyleType = 'row'): Array<Array<TextStyleValue | null>> {
-        const cells = this.getCellDatas();
+        const cells = this.getCellDataGrid();
         return cells.map((row, rowIndex) => row.map((cell, colIndex) => {
             if (!cell) return null;
             const style = type !== 'cell'
@@ -413,12 +481,19 @@ export class FRange extends FBaseInitialable {
     }
 
     /**
-     * Return first cell value in this range
-     * @returns {CellValue | null} The cell value
+     * Returns the unformatted value of the top-left cell, including calculated results and plain text from rich text.
+     * Boolean cells return `true` or `false`. Use {@link FRange.getRawValue} for their stored `1` or `0`.
+     * Use {@link FRange.getDisplayValue} for formatted text.
+     *
+     * For multiple cells, create the target range with {@link FWorksheet.getRange} and call
+     * {@link FRange.getValues} once instead of calling this method for each cell.
+     *
+     * @returns {CellValue | null} The cell value, or `null` for an empty cell.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getValue());
      *
@@ -429,18 +504,24 @@ export class FRange extends FBaseInitialable {
      */
     getValue(): CellValue | null;
     /**
-     * Return first cell value in this range
-     * @param {boolean} includeRichText Should the returns of this func to include rich text
+     * Returns the unformatted value of the top-left cell in the range or its rich-text content.
+     *
+     * For multiple cells, create the target range with {@link FWorksheet.getRange} and call
+     * {@link FRange.getValues} once instead of calling this method for each cell.
+     *
+     * @param {true} includeRichText Pass `true` to return a `RichTextValue` for rich-text content instead of plain text.
      * @returns {CellValue | RichTextValue | null} The cell value
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getValue(true));
      *
      * // set the first cell value to 123
-     * const richText = univerAPI.newRichText({ body: { dataStream: 'Hello World\r\n' } })
+     * const richText = univerAPI.newRichText()
+     *   .text('Hello World')
      *   .setStyle(0, 1, { bl: 1, cl: { rgb: '#c81e1e' } })
      *   .setStyle(6, 7, { bl: 1, cl: { rgb: '#c81e1e' } });
      * fRange.setRichTextValueForCell(richText);
@@ -449,20 +530,21 @@ export class FRange extends FBaseInitialable {
      */
     getValue(includeRichText: true): Nullable<CellValue | RichTextValue>;
     getValue(includeRichText?: boolean): Nullable<CellValue | RichTextValue> {
-        if (includeRichText) {
-            return this.getValueAndRichTextValue();
-        }
-
-        return this._worksheet.getCell(this._range.startRow, this._range.startColumn)?.v ?? null;
+        return this._getEffectiveCellValue(this._range.startRow, this._range.startColumn, includeRichText);
     }
 
     /**
      * Returns the raw value of the top-left cell in the range. Empty cells return `null`.
+     *
+     * For multiple cells, create the target range with {@link FWorksheet.getRange} and call
+     * {@link FRange.getRawValues} once instead of calling this method for each cell.
+     *
      * @returns {Nullable<CellValue>} The raw value of the cell. Returns `null` if the cell is empty.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * fRange.setValueForCell({
      *   v: 0.2,
@@ -477,17 +559,21 @@ export class FRange extends FBaseInitialable {
      */
     getRawValue(): Nullable<CellValue> {
         const cell = this._worksheet.getCellMatrix().getValue(this._range.startRow, this._range.startColumn);
-        if (cell?.p && cell.p.body?.dataStream) return cell.p.body.dataStream;
-        return cell?.v ?? null;
+        return getOriginCellValue(cell);
     }
 
     /**
      * Returns the displayed value of the top-left cell in the range. The value is a String. Empty cells return an empty string.
+     *
+     * For multiple cells, create the target range with {@link FWorksheet.getRange} and call
+     * {@link FRange.getDisplayValues} once instead of calling this method for each cell.
+     *
      * @returns {string} The displayed value of the cell. Returns an empty string if the cell is empty.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * fRange.setValueForCell({
      *   v: 0.2,
@@ -502,55 +588,80 @@ export class FRange extends FBaseInitialable {
      */
     getDisplayValue(): string {
         const cell = this._worksheet.getCell(this._range.startRow, this._range.startColumn);
-        if (cell?.p && cell.p.body?.dataStream) return cell.p.body.dataStream;
-        return cell?.v?.toString() ?? '';
+        return getDisplayValueFromCell(cell);
     }
 
     /**
-     * Returns the cell values for the cells in the range.
-     * @returns {Nullable<CellValue>[][]} A two-dimensional array of cell values.
+     * Returns the effective values for the cells in the range, using the same rules as {@link FRange.getValue}.
+     * Use {@link FRange.getDisplayValues} for formatted text.
+     * @returns {Nullable<CellValue>[][]} A two-dimensional array of cell values. Empty cells return `null`.
      * @example
      * ```ts
      * // Get plain values
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getValues());
      * ```
      */
     getValues(): Nullable<CellValue>[][];
     /**
-     * Returns the cell values for the cells in the range.
-     * @param {boolean} includeRichText Should the returns of this func to include rich text
+     * Returns the effective values or rich-text content for the cells in the range.
+     * @param {true} includeRichText Pass `true` to return `RichTextValue` entries for rich-text content instead of plain text.
      * @returns {Nullable<RichTextValue | CellValue>[][]} A two-dimensional array of cell values.
      * @example
      * ```ts
      * // Get values with rich text if available
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getValues(true));
      * ```
      */
     getValues(includeRichText: true): (Nullable<RichTextValue | CellValue>)[][];
     getValues(includeRichText?: true): (Nullable<RichTextValue | CellValue>)[][] {
-        if (includeRichText) {
-            return this.getValueAndRichTextValues();
-        }
-
         const { startRow, endRow, startColumn, endColumn } = this._range;
-        const range: Array<Array<Nullable<CellValue>>> = [];
+        const range: Nullable<CellValue | RichTextValue>[][] = [];
 
         for (let r = startRow; r <= endRow; r++) {
-            const row: Array<Nullable<CellValue>> = [];
+            const row: Nullable<CellValue | RichTextValue>[] = [];
 
             for (let c = startColumn; c <= endColumn; c++) {
-                row.push(this._worksheet.getCell(r, c)?.v ?? null);
+                row.push(this._getEffectiveCellValue(r, c, includeRichText));
             }
 
             range.push(row);
         }
         return range;
+    }
+
+    private _getEffectiveCellValue(row: number, column: number, includeRichText?: boolean): Nullable<CellValue | RichTextValue> {
+        const cell = this._worksheet.getCellWithFilteredInterceptors(
+            row,
+            column,
+            EFFECTIVE_CELL_VALUE_INTERCEPTOR_KEY,
+            (interceptor: ICellInterceptor<unknown, unknown>) => !interceptor.displayOnly
+        );
+        if (cell?.p) {
+            if (includeRichText) {
+                return new RichTextValue(cell.p);
+            }
+            if (cell.p.body && !isCellImage(cell.p)) {
+                return getOriginCellValue(cell);
+            }
+        }
+
+        const value = cell?.v;
+        if (cell?.t === CellValueType.BOOLEAN && value != null) {
+            return getCellValue(CellValueType.BOOLEAN, cell) === BooleanNumber.TRUE;
+        }
+        // Older snapshots can store a numeric cell's value as a string.
+        if (cell?.t === CellValueType.NUMBER && typeof value === 'string' && isRealNum(value)) {
+            return Number(value);
+        }
+        return includeRichText ? value : (value ?? null);
     }
 
     /**
@@ -559,7 +670,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * fRange.setValues([
      *   [
@@ -605,11 +717,8 @@ export class FRange extends FBaseInitialable {
 
             for (let c = startColumn; c <= endColumn; c++) {
                 const cell = cellMatrix.getValue(r, c);
-                if (cell?.p && cell.p.body?.dataStream) {
-                    row.push(cell.p.body.dataStream);
-                } else {
-                    row.push(cell?.v ?? null);
-                }
+                const rawValue = getOriginCellValue(cell);
+                row.push(rawValue);
             }
 
             values.push(row);
@@ -624,7 +733,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * fRange.setValues([
      *   [
@@ -669,12 +779,8 @@ export class FRange extends FBaseInitialable {
 
             for (let c = startColumn; c <= endColumn; c++) {
                 const cell = this._worksheet.getCell(r, c);
-
-                if (cell?.p && cell.p.body?.dataStream) {
-                    row.push(cell.p.body.dataStream);
-                } else {
-                    row.push(cell?.v?.toString() ?? '');
-                }
+                const displayValue = getDisplayValueFromCell(cell);
+                row.push(displayValue);
             }
 
             values.push(row);
@@ -684,42 +790,42 @@ export class FRange extends FBaseInitialable {
     }
 
     /**
-     * Return first cell model data in this range
-     * @returns {ICellData | null} The cell model data
+     * Returns the stored cell data of the top-left cell, using the same raw data as {@link FRange.getCellDataGrid}.
+     * Use {@link FRange.getValue} for the effective value or {@link FRange.getDisplayValue} for formatted text.
+     *
+     * For multiple cells, create the target range with {@link FWorksheet.getRange} and call
+     * {@link FRange.getCellDataGrid} once instead of calling this method for each cell.
+     *
+     * @returns {ICellData | null} The stored cell data, or `null` if there is no stored record.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getCellData());
      * ```
      */
     getCellData(): ICellData | null {
-        return this._worksheet.getCell(this._range.startRow, this._range.startColumn) ?? null;
+        return this._worksheet.getCellRaw(this._range.startRow, this._range.startColumn) ?? null;
     }
 
     /**
-     * Alias for getCellDataGrid.
-     * @returns {Nullable<ICellData>[][]} A two-dimensional array of cell data.
-     * @example
-     * ```ts
-     * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
-     * const fRange = fWorksheet.getRange('A1:B2');
-     * console.log(fRange.getCellDatas());
-     * ```
+     * @deprecated Use {@link FRange.getCellDataGrid} instead.
+     * @returns {Nullable<ICellData>[][]} A two-dimensional array of stored cell data.
      */
     getCellDatas(): Nullable<ICellData>[][] {
         return this.getCellDataGrid();
     }
 
     /**
-     * Returns the cell data for the cells in the range.
-     * @returns {Nullable<ICellData>[][]} A two-dimensional array of cell data.
+     * Returns the stored cell data for the cells in the range.
+     * @returns {Nullable<ICellData>[][]} A two-dimensional array of stored cell data.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getCellDataGrid());
      * ```
@@ -746,7 +852,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getRichTextValue());
      * ```
@@ -768,7 +875,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getRichTextValues());
      * ```
@@ -779,46 +887,33 @@ export class FRange extends FBaseInitialable {
     }
 
     /**
-     * Returns the value and rich text value for the cell at the start of this range.
-     * @returns {Nullable<CellValue | RichTextValue>} The value and rich text value
-     * @internal
-     * @beta
+     * Returns the effective values or rich-text content for the cells in the range.
+     * @returns {Nullable<CellValue | RichTextValue>[][]} A two-dimensional array of values.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
-     * const fRange = fWorksheet.getRange('A1:B2');
-     * console.log(fRange.getValueAndRichTextValue());
-     * ```
-     */
-    private getValueAndRichTextValue(): Nullable<CellValue | RichTextValue> {
-        const cell = this.getCellData();
-        return cell?.p ? new RichTextValue(cell.p) : cell?.v;
-    }
-
-    /**
-     * Returns the value and rich text value for the cells in the range.
-     * @returns {Nullable<CellValue | RichTextValue>[][]} A two-dimensional array of value and rich text value
-     * @example
-     * ```ts
-     * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getValueAndRichTextValues());
      * ```
      */
     getValueAndRichTextValues(): Nullable<CellValue | RichTextValue>[][] {
-        const dataGrid = this.getCellDatas();
-        return dataGrid.map((row) => row.map((data) => data?.p ? new RichTextValue(data.p) : data?.v));
+        return this.getValues(true);
     }
 
     /**
      * Returns the formula (A1 notation) of the top-left cell in the range, or an empty string if the cell is empty or doesn't contain a formula.
+     *
+     * For multiple cells, create the target range with {@link FWorksheet.getRange} and call
+     * {@link FRange.getFormulas} once instead of calling this method for each cell.
+     *
      * @returns {string} The formula for the cell.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getFormula());
      * ```
@@ -838,7 +933,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getFormulas());
      * ```
@@ -866,11 +962,16 @@ export class FRange extends FBaseInitialable {
 
     /**
      * Gets whether text wrapping is enabled for top-left cell in the range.
+     *
+     * For multiple cells, create the target range with {@link FWorksheet.getRange} and call
+     * {@link FRange.getWraps} once instead of calling this method for each cell.
+     *
      * @returns {boolean} whether text wrapping is enabled for the cell.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getWrap());
      * ```
@@ -880,17 +981,28 @@ export class FRange extends FBaseInitialable {
     }
 
     /**
+     * Gets whether the top-left cell shrinks its font size to fit the cell width.
+     * @returns {boolean} Whether shrink-to-fit is enabled for the top-left cell.
+     */
+    getShrinkToFit(): boolean {
+        const { startRow, startColumn } = this._range;
+        return this._worksheet.getComposedCellStyle(startRow, startColumn)?.stf === BooleanNumber.TRUE;
+    }
+
+    /**
      * Gets whether text wrapping is enabled for cells in the range.
      * @returns {boolean[][]} A two-dimensional array of whether text wrapping is enabled for each cell in the range.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getWraps());
+     * ```
      */
     getWraps(): boolean[][] {
-        const cells = this.getCellDatas();
+        const cells = this.getCellDataGrid();
         const styles = this._workbook.getStyles();
         return cells.map((row) => row.map((cell) => styles.getStyleByCell(cell)?.tb === WrapStrategy.WRAP));
     }
@@ -901,7 +1013,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getWrapStrategy());
      * ```
@@ -911,12 +1024,18 @@ export class FRange extends FBaseInitialable {
     }
 
     /**
-     * Returns the horizontal alignment of the text (left/center/right) of the top-left cell in the range.
+     * Returns the horizontal alignment of the top-left cell as `left`, `center`, or `normal` (right alignment).
+     * Default and other core alignment values return `general`, which is not accepted by `setHorizontalAlignment()`.
+     *
+     * For multiple cells, create the target range with {@link FWorksheet.getRange} and call
+     * {@link FRange.getHorizontalAlignments} once instead of calling this method for each cell.
+     *
      * @returns {string} The horizontal alignment of the text in the cell.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getHorizontalAlignment());
      * ```
@@ -927,12 +1046,14 @@ export class FRange extends FBaseInitialable {
     }
 
     /**
-     * Returns the horizontal alignments of the cells in the range.
+     * Returns a two-dimensional array of horizontal alignments: `left`, `center`, or `normal` (right alignment).
+     * Default and other core alignment values return `general`, which is not accepted by `setHorizontalAlignment()`.
      * @returns {string[][]} A two-dimensional array of horizontal alignments of text associated with cells in the range.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getHorizontalAlignments());
      * ```
@@ -943,12 +1064,18 @@ export class FRange extends FBaseInitialable {
     }
 
     /**
-     * Returns the vertical alignment (top/middle/bottom) of the top-left cell in the range.
+     * Returns `top`, `middle`, or `bottom` for the top-left cell; unspecified alignment returns `general`.
+     * `general` is a getter result and is not accepted by `setVerticalAlignment()`.
+     *
+     * For multiple cells, create the target range with {@link FWorksheet.getRange} and call
+     * {@link FRange.getVerticalAlignments} once instead of calling this method for each cell.
+     *
      * @returns {string} The vertical alignment of the text in the cell.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getVerticalAlignment());
      * ```
@@ -958,12 +1085,14 @@ export class FRange extends FBaseInitialable {
     }
 
     /**
-     * Returns the vertical alignments of the cells in the range.
+     * Returns a two-dimensional array of `top`, `middle`, or `bottom` values; unspecified alignment returns `general`.
+     * `general` is a getter result and is not accepted by `setVerticalAlignment()`.
      * @returns {string[][]} A two-dimensional array of vertical alignments of text associated with cells in the range.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getVerticalAlignments());
      * ```
@@ -974,18 +1103,27 @@ export class FRange extends FBaseInitialable {
     }
 
     /**
-     * Set custom meta data for first cell in current range.
+     * Set the same custom metadata for every cell in the current range.
+     *
+     * For the same metadata across multiple cells, call this method once on the entire target range.
+     * For different metadata per cell, prefer {@link FRange.setCustomMetaDatas} with a two-dimensional
+     * array matching the range dimensions instead of calling this method for each cell.
+     *
      * @param {CustomData} data The custom meta data
      * @returns {FRange} This range, for chaining
+     * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * fRange.setCustomMetaData({ key: 'value' });
      * console.log(fRange.getCustomMetaData());
      * ```
      */
     setCustomMetaData(data: CustomData): FRange {
+        this._logService.warn(SHEETS_CUSTOM_FIELD_WARNING_MESSAGE);
+
         const params: ISetRangeCustomMetadataCommandParams = {
             unitId: this._workbook.getUnitId(),
             subUnitId: this._worksheet.getSheetId(),
@@ -1004,9 +1142,11 @@ export class FRange extends FBaseInitialable {
      * Set custom meta data for current range.
      * @param {CustomData[][]} datas The custom meta data
      * @returns {FRange} This range, for chaining
+     * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * fRange.setCustomMetaDatas([
      *   [{ key: 'value' }, { key: 'value2' }],
@@ -1016,6 +1156,8 @@ export class FRange extends FBaseInitialable {
      * ```
      */
     setCustomMetaDatas(datas: CustomData[][]): FRange {
+        this._logService.warn(SHEETS_CUSTOM_FIELD_WARNING_MESSAGE);
+
         const params: ISetRangeCustomMetadataCommandParams = {
             unitId: this._workbook.getUnitId(),
             subUnitId: this._worksheet.getSheetId(),
@@ -1030,38 +1172,52 @@ export class FRange extends FBaseInitialable {
 
     /**
      * Returns the custom meta data for the cell at the start of this range.
+     *
+     * For multiple cells, create the target range with {@link FWorksheet.getRange} and call
+     * {@link FRange.getCustomMetaDatas} once instead of calling this method for each cell.
+     *
      * @returns {CustomData | null} The custom meta data
      * @example
-     * ```
+     * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getCustomMetaData());
      * ```
      */
     getCustomMetaData(): CustomData | null {
+        this._logService.warn(SHEETS_CUSTOM_FIELD_WARNING_MESSAGE);
+
         const cell = this.getCellData();
         return cell?.custom ?? null;
     }
 
     /**
      * Returns the custom meta data for the cells in the range.
-     * @returns {CustomData[][]} A two-dimensional array of custom meta data
+     * @returns {Nullable<CustomData>[][]} A two-dimensional array of custom metadata, with `null` for cells without metadata.
      * @example
-     * ```
+     * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getCustomMetaDatas());
      * ```
      */
     getCustomMetaDatas(): Nullable<CustomData>[][] {
+        this._logService.warn(SHEETS_CUSTOM_FIELD_WARNING_MESSAGE);
+
         const dataGrid = this.getCellDataGrid();
         return dataGrid.map((row) => row.map((data) => data?.custom ?? null));
     }
 
     /**
      * Sets basic border properties for the current range.
+     *
+     * For borders on multiple cells, call this method once on the full target range. Border types such as
+     * outer and inner are relative to that range, so applying them to each cell can produce different borders.
+     *
      * @param {BorderType} type The type of border to apply
      * @param {BorderStyleTypes} style The border style
      * @param {string} [color] Optional border color in CSS notation
@@ -1069,7 +1225,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * fRange.setBorder(univerAPI.Enum.BorderType.ALL, univerAPI.Enum.BorderStyleTypes.THIN, '#ff0000');
      * ```
@@ -1092,11 +1249,16 @@ export class FRange extends FBaseInitialable {
 
     /**
      * Returns the background color of the top-left cell in the range.
+     *
+     * For multiple cells, create the target range with {@link FWorksheet.getRange} and call
+     * {@link FRange.getBackgrounds} once instead of calling this method for each cell.
+     *
      * @returns {string} The color code of the background.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getBackground());
      * ```
@@ -1112,7 +1274,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getBackgrounds());
      * ```
@@ -1124,12 +1287,17 @@ export class FRange extends FBaseInitialable {
 
     /**
      * Set background color for current range.
+     *
+     * To apply the same setting to multiple cells, create the full target range with {@link FWorksheet.getRange}
+     * and call this method once instead of calling it on each cell separately.
+     *
      * @param {string} color The background color
      * @returns {FRange} This range, for chaining
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * fRange.setBackgroundColor('red');
      * ```
@@ -1151,12 +1319,17 @@ export class FRange extends FBaseInitialable {
 
     /**
      * Set background color for current range.
+     *
+     * To apply the same setting to multiple cells, create the full target range with {@link FWorksheet.getRange}
+     * and call this method once instead of calling it on each cell separately.
+     *
      * @param {string} color The background color
      * @returns {FRange} This range, for chaining
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * fRange.setBackground('red');
      * ```
@@ -1168,12 +1341,17 @@ export class FRange extends FBaseInitialable {
 
     /**
      * Set rotation for text in current range.
+     *
+     * To apply the same setting to multiple cells, create the full target range with {@link FWorksheet.getRange}
+     * and call this method once instead of calling it on each cell separately.
+     *
      * @param {number} rotation - The rotation angle in degrees
      * @returns This range, for chaining
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * fRange.setTextRotation(45);
      * ```
@@ -1189,17 +1367,61 @@ export class FRange extends FBaseInitialable {
     }
 
     /**
-     * Sets the value of the range.
-     * @param {CellValue | ICellData} value The value can be a number, string, boolean, or standard cell format. If it begins with `=`, it is interpreted as a formula. The value is tiled to all cells in the range.
+     * Sets the value or specified cell properties for every cell in this range.
+     *
+     * For the same value or cell-data update across multiple cells, call this method once on the entire
+     * target range. For different values or updates per cell, prefer {@link FRange.setValues} with a
+     * two-dimensional array or sparse matrix instead of calling this method for each cell.
+     *
+     * There are two input modes:
+     *
+     * - `CellValue` (`number`, `string`, or `boolean`): replaces the cell content. A string starting
+     *   with `=` and containing at least one more character is written as a formula (`f`), clearing
+     *   the previous value (`v`) and rich text (`p`). Other values clear the previous formula and
+     *   rich text. Strings recognized as formatted numbers (for example, percentages, dates, or
+     *   currencies) are converted to numeric values and apply the parsed number format. Existing
+     *   formatting is otherwise preserved.
+     * - `ICellData`: updates cell-data fields directly, for explicit control over `v` (value),
+     *   `f` (formula), `p` (rich text), `t` (value type), and `s` (style). The object bypasses the
+     *   formula and formatted-number parsing above: `{ v: '=SUM(A1:A2)' }` does not set a formula;
+     *   use `{ f: '=SUM(A1:A2)', v: null, p: null }` instead. Writing `v` or `p` without `f` and
+     *   `si` replaces the target formula, as writing a scalar value does, and writing `f` without
+     *   `si` disassociates the cell from its previous shared formula. Rich text is still not
+     *   cleared by a value write, so pass `p: null` when replacing rich text with `v`. Use
+     *   `v: null` to clear the stored value. Supplied style properties are merged into the existing
+     *   style; `s: null` clears the style.
+     *
+     * In both modes, the stored value is converted according to its cell type. Unless an `ICellData`
+     * input supplies `t`, the type is inferred from the value, number format, and existing cell type.
+     * Consequently, passing `{ v: '00123' }` alone does not guarantee that the value stays a string;
+     * supply `t: CellValueType.STRING` to store it as text.
+     *
+     * @param {CellValue | ICellData} value The scalar content or cell-data update to apply throughout the range.
      * @returns {FRange} This range, for chaining
+     * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
-     * const fRange = fWorksheet.getRange('B2');
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
+     * const fRange = fWorksheet.getRange('B2:B3');
+     *
+     * // Replace the content of both cells, preserving their formatting.
      * fRange.setValue(123);
      *
-     * // or
-     * fRange.setValue({ v: 234, s: { bg: { rgb: '#ff0000' } } });
+     * // Parse a percentage and apply its number format to both cells.
+     * fRange.setValue('25%');
+     *
+     * // Write the same formula to both cells.
+     * fRange.setValue('=SUM(A1:A2)');
+     *
+     * // Explicitly replace content and update the background color.
+     * fRange.setValue({ v: 234, f: null, p: null, s: { bg: { rgb: '#ff0000' } } });
+     *
+     * // Store numeric-looking text (CellValueType is imported from '@univerjs/core').
+     * fRange.setValue({ v: '00123', t: CellValueType.STRING, f: null, p: null });
+     *
+     * // Clear value, formula, and rich text while preserving formatting.
+     * fRange.setValue({ v: null, f: null, p: null });
      * ```
      */
     setValue(value: CellValue | ICellData): FRange {
@@ -1220,12 +1442,19 @@ export class FRange extends FBaseInitialable {
     }
 
     /**
-     * Set new value for current cell, first cell in this range.
-     * @param {CellValue | ICellData} value  The value can be a number, string, boolean, or standard cell format. If it begins with `=`, it is interpreted as a formula. The value is tiled to all cells in the range.
+     * Sets the value or specified cell properties of the top-left cell in this range.
+     * Uses the same scalar parsing and cell-data update rules as {@link FRange.setValue}.
+     *
+     * For multiple cells, prefer {@link FRange.setValues} on the target range with a two-dimensional array
+     * or sparse matrix. To apply the same value to the entire range, use {@link FRange.setValue} once.
+     *
+     * @param {CellValue | ICellData} value  The scalar content or cell-data update to apply to the top-left cell only.
      * @returns {FRange} This range, for chaining
+     * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * fRange.setValueForCell(123);
      *
@@ -1257,12 +1486,17 @@ export class FRange extends FBaseInitialable {
 
     /**
      * Set the rich text value for the cell at the start of this range.
+     *
+     * For multiple cells, prefer {@link FRange.setRichTextValues} on the target range with a two-dimensional
+     * array matching its dimensions instead of calling this method for each cell.
+     *
      * @param {RichTextValue | IDocumentData} value The rich text value
      * @returns {FRange} The range
      * @example
-     * ```
+     * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getValue(true));
      *
@@ -1294,12 +1528,13 @@ export class FRange extends FBaseInitialable {
 
     /**
      * Set the rich text value for the cells in the range.
-     * @param {RichTextValue[][]} values The rich text value
+     * @param {(RichTextValue | IDocumentData)[][]} values A two-dimensional array of rich-text values or document data matching this range's dimensions.
      * @returns {FRange} The range
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getValue(true));
      *
@@ -1310,7 +1545,7 @@ export class FRange extends FBaseInitialable {
      *   .setStyle(6, 7, { bl: 1, cl: { rgb: '#c81e1e' } });
      * fRange.setRichTextValues([
      *   [richText, richText],
-     *   [null, null]
+     *   [richText, richText]
      * ]);
      * console.log(fRange.getValue(true).toPlainText()); // Hello World
      * ```
@@ -1331,13 +1566,19 @@ export class FRange extends FBaseInitialable {
 
     /**
      * Set the cell wrap of the given range.
-     * Cells with wrap enabled (the default) resize to display their full content. Cells with wrap disabled display as much as possible in the cell without resizing or running to multiple lines.
+     * Pass `true` to set `WrapStrategy.WRAP`, or `false` to reset to `WrapStrategy.UNSPECIFIED`.
+     * Use `setWrapStrategy()` to explicitly select clipping or overflow behavior.
+     *
+     * To apply the same setting to multiple cells, create the full target range with {@link FWorksheet.getRange}
+     * and call this method once instead of calling it on each cell separately.
+     *
      * @param {boolean} isWrapEnabled Whether to enable wrap
      * @returns {FRange} this range, for chaining
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * fRange.setWrap(true);
      * console.log(fRange.getWrap());
@@ -1355,13 +1596,42 @@ export class FRange extends FBaseInitialable {
     }
 
     /**
+     * Sets whether cells shrink their font size to fit the cell width.
+     *
+     * To apply the same setting to multiple cells, create the full target range with {@link FWorksheet.getRange}
+     * and call this method once instead of calling it on each cell separately.
+     *
+     * @param {boolean} enabled Whether to enable shrink-to-fit for this range.
+     * @returns {FRange} This range, for chaining.
+     * @example
+     * ```ts
+     * univerAPI.getActiveWorkbook()?.getActiveSheet().getRange('A1:B2').setShrinkToFit(true);
+     * ```
+     */
+    setShrinkToFit(enabled: boolean): FRange {
+        this._commandService.syncExecuteCommand(SetShrinkToFitCommand.id, {
+            unitId: this._workbook.getUnitId(),
+            subUnitId: this._worksheet.getSheetId(),
+            range: this._range,
+            value: enabled ? BooleanNumber.TRUE : BooleanNumber.FALSE,
+        } as ISetShrinkToFitCommandParams);
+
+        return this;
+    }
+
+    /**
      * Sets the text wrapping strategy for the cells in the range.
+     *
+     * To apply the same setting to multiple cells, create the full target range with {@link FWorksheet.getRange}
+     * and call this method once instead of calling it on each cell separately.
+     *
      * @param {WrapStrategy} strategy The text wrapping strategy
      * @returns {FRange} this range, for chaining
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * fRange.setWrapStrategy(univerAPI.Enum.WrapStrategy.WRAP);
      * console.log(fRange.getWrapStrategy());
@@ -1380,12 +1650,19 @@ export class FRange extends FBaseInitialable {
 
     /**
      * Set the vertical (top to bottom) alignment for the given range (top/middle/bottom).
-     * @param {"top" | "middle" | "bottom"} alignment The vertical alignment
+     *
+     * In a fixed-height merged cell, overflowing unrotated rich text is clipped to the portion that fits after alignment.
+     *
+     * To apply the same setting to multiple cells, create the full target range with {@link FWorksheet.getRange}
+     * and call this method once instead of calling it on each cell separately.
+     *
+     * @param {FVerticalAlignment} alignment The vertical alignment
      * @returns {FRange} this range, for chaining
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * fRange.setVerticalAlignment('top');
      * ```
@@ -1402,15 +1679,21 @@ export class FRange extends FBaseInitialable {
     }
 
     /**
-     * Set the horizontal (left to right) alignment for the given range (left/center/right).
-     * @param {"left" | "center" | "normal"} alignment The horizontal alignment
+     * Sets the horizontal alignment for the range using `left`, `center`, or `normal`.
+     * These parameter names follow Google Apps Script. In Univer, `normal` means right alignment; `right` is not accepted.
+     *
+     * To apply the same setting to multiple cells, create the full target range with {@link FWorksheet.getRange}
+     * and call this method once instead of calling it on each cell separately.
+     *
+     * @param {FHorizontalAlignment} alignment The horizontal alignment: `left`, `center`, or `normal` (right alignment).
      * @returns {FRange} this range, for chaining
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
-     * fRange.setHorizontalAlignment('left');
+     * fRange.setHorizontalAlignment('normal'); // Align right
      * ```
      */
     setHorizontalAlignment(alignment: FHorizontalAlignment): FRange {
@@ -1425,18 +1708,34 @@ export class FRange extends FBaseInitialable {
     }
 
     /**
-     * Sets a different value for each cell in the range. The value can be a two-dimensional array or a standard range matrix (must match the dimensions of this range), consisting of numbers, strings, Boolean values or Composed of standard cell formats. If a value begins with `=`, it is interpreted as a formula.
-     * @param {CellValue[][] | IObjectMatrixPrimitiveType<CellValue> | ICellData[][] | IObjectMatrixPrimitiveType<ICellData>} value The value can be a two-dimensional array or a standard range matrix (must match the dimensions of this range), consisting of numbers, strings, Boolean values or Composed of standard cell formats.
+     * Sets cell values or specified cell properties using an array or a sparse matrix.
+     * Each entry follows the scalar parsing and cell-data update rules of {@link FRange.setValue}.
+     *
+     * For multiple cells, pass all values or cell-data updates in one call instead of calling this method
+     * on individual cell ranges. Use a matching two-dimensional array for a rectangle, or a sparse matrix
+     * with absolute worksheet coordinates for non-contiguous cells.
+     *
+     * A two-dimensional array is relative to this range's top-left cell and must match its dimensions.
+     * A sparse matrix uses absolute, zero-based worksheet row and column keys. Only supplied entries
+     * are updated; matrix coordinates are not offset by or clipped to this range.
+     * @param {CellValue[][] | IObjectMatrixPrimitiveType<CellValue> | ICellData[][] | IObjectMatrixPrimitiveType<ICellData>} value An array relative to this range, or a sparse matrix using absolute worksheet coordinates.
      * @returns {FRange} This range, for chaining
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * fRange.setValues([
      *   [1, { v: 2, s: { bg: { rgb: '#ff0000' } } }],
      *   [3, 4]
      * ]);
+     *
+     * // Update only B2 and C3 using absolute worksheet coordinates.
+     * fWorksheet.getRange('B2:C3').setValues({
+     *   1: { 1: 'B2' },
+     *   2: { 2: { v: 10, f: null, p: null } },
+     * });
      * ```
      */
     setValues(
@@ -1460,12 +1759,17 @@ export class FRange extends FBaseInitialable {
 
     /**
      * Sets the font weight for the given range (normal/bold),
+     *
+     * To apply the same setting to multiple cells, create the full target range with {@link FWorksheet.getRange}
+     * and call this method once instead of calling it on each cell separately.
+     *
      * @param {FontWeight|null} fontWeight The font weight, either 'normal' or 'bold'; a null value resets the font weight.
      * @returns {FRange} This range, for chaining
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * fRange.setFontWeight('bold');
      * ```
@@ -1501,12 +1805,17 @@ export class FRange extends FBaseInitialable {
 
     /**
      * Sets the font style for the given range ('italic' or 'normal').
+     *
+     * To apply the same setting to multiple cells, create the full target range with {@link FWorksheet.getRange}
+     * and call this method once instead of calling it on each cell separately.
+     *
      * @param {FontStyle|null} fontStyle The font style, either 'italic' or 'normal'; a null value resets the font style.
      * @returns {FRange} This range, for chaining
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * fRange.setFontStyle('italic');
      * ```
@@ -1542,12 +1851,17 @@ export class FRange extends FBaseInitialable {
 
     /**
      * Sets the font line style of the given range ('underline', 'line-through', or 'none').
+     *
+     * To apply the same setting to multiple cells, create the full target range with {@link FWorksheet.getRange}
+     * and call this method once instead of calling it on each cell separately.
+     *
      * @param {FontLine|null} fontLine The font line style, either 'underline', 'line-through', or 'none'; a null value resets the font line style.
      * @returns {FRange} This range, for chaining
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * fRange.setFontLine('underline');
      * ```
@@ -1619,12 +1933,17 @@ export class FRange extends FBaseInitialable {
 
     /**
      * Sets the font family, such as "Arial" or "Helvetica".
+     *
+     * To apply the same setting to multiple cells, create the full target range with {@link FWorksheet.getRange}
+     * and call this method once instead of calling it on each cell separately.
+     *
      * @param {string|null} fontFamily The font family to set; a null value resets the font family.
      * @returns {FRange} This range, for chaining
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * fRange.setFontFamily('Arial');
      * ```
@@ -1648,12 +1967,17 @@ export class FRange extends FBaseInitialable {
 
     /**
      * Sets the font size, with the size being the point size to use.
+     *
+     * To apply the same setting to multiple cells, create the full target range with {@link FWorksheet.getRange}
+     * and call this method once instead of calling it on each cell separately.
+     *
      * @param {number|null} size A font size in point size. A null value resets the font size.
      * @returns {FRange} This range, for chaining
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * fRange.setFontSize(24);
      * ```
@@ -1677,12 +2001,17 @@ export class FRange extends FBaseInitialable {
 
     /**
      * Sets the font color in CSS notation (such as '#ffffff' or 'white').
+     *
+     * To apply the same setting to multiple cells, create the full target range with {@link FWorksheet.getRange}
+     * and call this method once instead of calling it on each cell separately.
+     *
      * @param {string|null} color The font color in CSS notation (such as '#ffffff' or 'white'); a null value resets the color.
      * @returns {FRange} This range, for chaining
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * fRange.setFontColor('#ff0000');
      * ```
@@ -1719,7 +2048,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * fRange.merge();
      * console.log(fRange.isMerged());
@@ -1727,7 +2057,8 @@ export class FRange extends FBaseInitialable {
      *
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('B1:C2');
      * // Assume A1:B2 is already merged.
      * fRange.merge({ isForceMerge: true });
@@ -1752,7 +2083,8 @@ export class FRange extends FBaseInitialable {
      * ```ts
      * // Assume the active sheet is a new sheet with no merged cells.
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * fRange.mergeAcross();
      * // There will be two merged cells. A1:B1 and A2:B2.
@@ -1764,7 +2096,8 @@ export class FRange extends FBaseInitialable {
      *
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('B1:C2');
      * // Assume A1:B2 is already merged.
      * fRange.mergeAcross({ isForceMerge: true });
@@ -1790,7 +2123,8 @@ export class FRange extends FBaseInitialable {
      * ```ts
      * // Assume the active sheet is a new sheet with no merged cells.
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * fRange.mergeVertically();
      * // There will be two merged cells. A1:A2 and B1:B2.
@@ -1802,7 +2136,8 @@ export class FRange extends FBaseInitialable {
      *
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('B1:C2');
      * // Assume A1:B2 is already merged.
      * fRange.mergeVertically({ isForceMerge: true });
@@ -1824,7 +2159,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * fRange.merge();
      * const anchor = fWorksheet.getRange('A1');
@@ -1842,7 +2178,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * fRange.merge();
      * const anchor = fWorksheet.getRange('A1');
@@ -1868,9 +2205,11 @@ export class FRange extends FBaseInitialable {
      * @param {number} callback.row the row number of the cell
      * @param {number} callback.col the column number of the cell
      * @param {ICellData} callback.cell the cell data
+     * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * fRange.forEach((row, col, cell) => {
      *   console.log(row, col, cell);
@@ -1893,9 +2232,11 @@ export class FRange extends FBaseInitialable {
      * @param {AbsoluteRefType} [startAbsoluteRefType] - The absolute reference type for the start cell.
      * @param {AbsoluteRefType} [endAbsoluteRefType] - The absolute reference type for the end cell.
      * @returns {string} The A1 notation of the range.
+     * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // By default, the A1 notation is returned without the sheet name and without absolute reference types.
      * const fRange = fWorksheet.getRange('A1:B2');
@@ -1935,7 +2276,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * fRange.activate(); // the active cell will be A1
      * ```
@@ -1955,7 +2297,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Set the range A1:B2 as the active range, default active cell is A1
      * const fRange = fWorksheet.getRange('A1:B2');
@@ -2022,7 +2365,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // A1:A3 has following values:
      * //    A    |
@@ -2056,7 +2400,8 @@ export class FRange extends FBaseInitialable {
      * @example Show how to split text to columns with combined delimiter. The bit operations are used to combine the delimiters.
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // A1:A3 has following values:
      * //     A   |
@@ -2091,7 +2436,8 @@ export class FRange extends FBaseInitialable {
      * @example Show how to split text to columns with custom delimiter
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // A1:A3 has following values:
      * //     A   |
@@ -2134,7 +2480,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:E20');
      * fRange.useThemeStyle('default');
      * ```
@@ -2161,7 +2508,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:E20');
      * fRange.removeThemeStyle('default');
      * ```
@@ -2181,7 +2529,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:E20');
      * console.log(fRange.getUsedThemeStyle()); // undefined
      * fRange.useThemeStyle('default');
@@ -2197,15 +2546,21 @@ export class FRange extends FBaseInitialable {
     }
 
     /**
-     * Clears content and formatting information of the range. Or Optionally clears only the contents or only the formatting.
+     * Clears the range content and formatting, or only one of them as specified by the options.
+     * Both content and formatting are cleared when both flags are true or both are false.
+     *
+     * To clear multiple cells, create the full target range with {@link FWorksheet.getRange} and call this
+     * method once instead of clearing each cell separately.
+     *
      * @param {IFacadeClearOptions} [options] - Options for clearing the range. If not provided, the contents and formatting are cleared both.
-     * @param {boolean} [options.contentsOnly] - If true, the contents of the range are cleared. If false, the contents and formatting are cleared. Default is false.
-     * @param {boolean} [options.formatOnly] - If true, the formatting of the range is cleared. If false, the contents and formatting are cleared. Default is false.
-     * @returns {FWorksheet} Returns the current worksheet instance for method chaining
+     * @param {boolean} [options.contentsOnly] - If true, the contents of the range are cleared. Effective only when `formatOnly` is false. Defaults to false.
+     * @param {boolean} [options.formatOnly] - Clears only formatting when true and `contentsOnly` is false. Defaults to false.
+     * @returns {FRange} This range, for chaining.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorkSheet = fWorkbook.getActiveSheet();
+     * const fWorkSheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorkSheet) return;
      * const fRange = fWorkSheet.getRange('A1:D10');
      *
      * // clear the content and format of the range A1:D10
@@ -2235,11 +2590,16 @@ export class FRange extends FBaseInitialable {
 
     /**
      * Clears content of the range, while preserving formatting information.
-     * @returns {FWorksheet} Returns the current worksheet instance for method chaining
+     *
+     * To clear multiple cells, create the full target range with {@link FWorksheet.getRange} and call this
+     * method once instead of clearing each cell separately.
+     *
+     * @returns {FRange} This range, for chaining.
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorkSheet = fWorkbook.getActiveSheet();
+     * const fWorkSheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorkSheet) return;
      * const fRange = fWorkSheet.getRange('A1:D10');
      *
      * // clear the content only of the range A1:D10
@@ -2257,11 +2617,16 @@ export class FRange extends FBaseInitialable {
 
     /**
      * Clears formatting information of the range, while preserving contents.
-     * @returns {FWorksheet} Returns the current worksheet instance for method chaining
+     *
+     * To clear multiple cells, create the full target range with {@link FWorksheet.getRange} and call this
+     * method once instead of clearing each cell separately.
+     *
+     * @returns {FRange} This range, for chaining.
      * @example
      * ```typescript
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorkSheet = fWorkbook.getActiveSheet();
+     * const fWorkSheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorkSheet) return;
      * const fRange = fWorkSheet.getRange('A1:D10');
      * // clear the format only of the range A1:D10
      * fRange.clearFormat();
@@ -2283,7 +2648,8 @@ export class FRange extends FBaseInitialable {
      * ```ts
      * // Assume the active sheet empty sheet.
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const values = [
      *   [1, 2, 3, 4],
      *   [2, 3, 4, 5],
@@ -2350,7 +2716,8 @@ export class FRange extends FBaseInitialable {
      * ```ts
      * // Assume the active sheet empty sheet.
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const values = [
      *   [1, 2, 3, 4],
      *   [2, 3, 4, 5],
@@ -2414,6 +2781,7 @@ export class FRange extends FBaseInitialable {
      * Returns a copy of the range expanded `Direction.UP` and `Direction.DOWN` if the specified dimension is `Dimension.ROWS`, or `Direction.NEXT` and `Direction.PREVIOUS` if the dimension is `Dimension.COLUMNS`.
      * The expansion of the range is based on detecting data next to the range that is organized like a table.
      * The expanded range covers all adjacent cells with data in them along the specified dimension including the table boundaries.
+     * Cells connected only diagonally do not cause the range to expand.
      * If the original range is surrounded by empty cells along the specified dimension, the range itself is returned.
      * @param {Dimension} [dimension] - The dimension along which to expand the range. If not provided, the range will be expanded in both dimensions.
      * @returns {FRange} The range's data region or a range covering each column or each row spanned by the original range.
@@ -2421,7 +2789,8 @@ export class FRange extends FBaseInitialable {
      * ```ts
      * // Assume the active sheet is a new sheet with no data.
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      *
      * // Set the range A1:D4 with some values, the range A1:D4 will be:
      * //  |     |     |
@@ -2433,7 +2802,7 @@ export class FRange extends FBaseInitialable {
      * fWorksheet.getRange('D3').setValue(100);
      * fWorksheet.getRange('C4').setValue(100);
      *
-     * // Get C3 data region along the rows dimension, the range will be C2:D4
+     * // Get C3 data region along the rows dimension, the range will be C2:C4
      * const range = fWorksheet.getRange('C3').getDataRegion(univerAPI.Enum.Dimension.ROWS);
      * console.log(range.getA1Notation()); // C2:C4
      *
@@ -2446,80 +2815,58 @@ export class FRange extends FBaseInitialable {
      * console.log(range3.getA1Notation()); // B2:D4
      * ```
      */
-    // eslint-disable-next-line complexity
     getDataRegion(dimension?: Dimension): FRange {
-        const { startRow, startColumn, endRow, endColumn } = this._range;
+        let { startRow, startColumn, endRow, endColumn } = this._range;
         const maxRows = this._worksheet.getMaxRows();
         const maxColumns = this._worksheet.getMaxColumns();
         const cellMatrix = this._worksheet.getCellMatrix();
-
-        // If the original range is surrounded by empty cells along the specified dimension, the range itself is returned.
-        let newStartRow = startRow;
-        let newStartColumn = startColumn;
-        let newEndRow = endRow;
-        let newEndColumn = endColumn;
-
-        // Four directions or dimension rows
-        if (dimension !== Dimension.COLUMNS) {
-            let topRowHasValue = false;
-            let bottomRowHasValue = false;
-
+        const rowHasData = (row: number): boolean => {
             for (let c = startColumn; c <= endColumn; c++) {
-                if (startRow > 0 && !isNullCell(cellMatrix.getValue(startRow - 1, c))) {
-                    topRowHasValue = true;
-                }
-
-                if (endRow < maxRows - 1 && !isNullCell(cellMatrix.getValue(endRow + 1, c))) {
-                    bottomRowHasValue = true;
-                }
-
-                if (topRowHasValue && bottomRowHasValue) {
-                    break;
+                if (!isNullCell(cellMatrix.getValue(row, c))) {
+                    return true;
                 }
             }
-
-            if (topRowHasValue) {
-                newStartRow = startRow - 1;
-            }
-
-            if (bottomRowHasValue) {
-                newEndRow = endRow + 1;
-            }
-        }
-
-        // Four directions or dimension columns
-        if (dimension !== Dimension.ROWS) {
-            let leftColumnHasValue = false;
-            let rightColumnHasValue = false;
-
+            return false;
+        };
+        const columnHasData = (column: number): boolean => {
             for (let r = startRow; r <= endRow; r++) {
-                if (startColumn > 0 && !isNullCell(cellMatrix.getValue(r, startColumn - 1))) {
-                    leftColumnHasValue = true;
-                }
-
-                if (endColumn < maxColumns - 1 && !isNullCell(cellMatrix.getValue(r, endColumn + 1))) {
-                    rightColumnHasValue = true;
-                }
-
-                if (leftColumnHasValue && rightColumnHasValue) {
-                    break;
+                if (!isNullCell(cellMatrix.getValue(r, column))) {
+                    return true;
                 }
             }
+            return false;
+        };
 
-            if (leftColumnHasValue) {
-                newStartColumn = startColumn - 1;
+        let expanded = true;
+        while (expanded) {
+            expanded = false;
+
+            while (dimension !== Dimension.COLUMNS && startRow > 0 && rowHasData(startRow - 1)) {
+                startRow--;
+                expanded = true;
             }
 
-            if (rightColumnHasValue) {
-                newEndColumn = endColumn + 1;
+            while (dimension !== Dimension.COLUMNS && endRow < maxRows - 1 && rowHasData(endRow + 1)) {
+                endRow++;
+                expanded = true;
+            }
+
+            while (dimension !== Dimension.ROWS && startColumn > 0 && columnHasData(startColumn - 1)) {
+                startColumn--;
+                expanded = true;
+            }
+
+            while (dimension !== Dimension.ROWS && endColumn < maxColumns - 1 && columnHasData(endColumn + 1)) {
+                endColumn++;
+                expanded = true;
             }
         }
 
         return this._injector.createInstance(FRange, this._workbook, this._worksheet, {
-            startRow: newStartRow,
-            startColumn: newStartColumn,
-            endRow: newEndRow,
-            endColumn: newEndColumn,
+            startRow,
+            startColumn,
+            endRow,
+            endColumn,
         });
     }
 
@@ -2530,7 +2877,8 @@ export class FRange extends FBaseInitialable {
      * ```ts
      * // Assume the active sheet is a new sheet with no data.
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.isBlank()); // true
      *
@@ -2570,7 +2918,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getA1Notation()); // A1:B2
      *
@@ -2589,7 +2938,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getA1Notation()); // A1:B2
      *
@@ -2603,13 +2953,14 @@ export class FRange extends FBaseInitialable {
      * Returns a new range that is relative to the current range, whose upper left point is offset from the current range by the given rows and columns, and with the given height and width in cells.
      * @param {number} rowOffset - The number of rows down from the range's top-left cell; negative values represent rows up from the range's top-left cell.
      * @param {number} columnOffset - The number of columns right from the range's top-left cell; negative values represent columns left from the range's top-left cell.
-     * @param {number} numRows - The height in rows of the new range.
-     * @param {number} numColumns - The width in columns of the new range.
+     * @param {number} [numRows] - The height in rows of the new range.
+     * @param {number} [numColumns] - The width in columns of the new range.
      * @returns {FRange} The new range.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * console.log(fRange.getA1Notation()); // A1:B2
      *
@@ -2640,12 +2991,18 @@ export class FRange extends FBaseInitialable {
 
     /**
      * Updates the formula for this range. The given formula must be in A1 notation.
+     *
+     * For the same formula string across multiple cells, call this method once on the entire target range.
+     * For different formulas per cell, prefer {@link FRange.setFormulas} with a two-dimensional array
+     * matching the range dimensions instead of calling this method for each cell.
+     *
      * @param {string} formula - A string representing the formula to set for the cell.
      * @returns {FRange} This range instance for chaining.
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1');
      * fRange.setFormula('=SUM(A2:A5)');
      * console.log(fRange.getFormula()); // '=SUM(A2:A5)'
@@ -2664,7 +3021,8 @@ export class FRange extends FBaseInitialable {
      * @example
      * ```ts
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B2');
      * fRange.setFormulas([
      *   ['=SUM(A2:A5)', '=SUM(B2:B5)'],
@@ -2683,7 +3041,8 @@ export class FRange extends FBaseInitialable {
      * @returns {FRangePermission} - The RangePermission instance.
      * @example
      * ```ts
-     * const fWorksheet = univerAPI.getActiveWorkbook().getActiveSheet();
+     * const fWorksheet = univerAPI.getActiveWorkbook().getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:B10');
      * const permission = fRange.getRangePermission();
      *
@@ -2726,7 +3085,8 @@ export class FRange extends FBaseInitialable {
      * ```ts
      * // Auto-fill the range D1:D10 based on the data in the range C1:C2
      * const fWorkbook = univerAPI.getActiveWorkbook();
-     * const fWorksheet = fWorkbook.getActiveSheet();
+     * const fWorksheet = fWorkbook.getSheetByName('Sheet1');
+     * if (!fWorksheet) return;
      * const fRange = fWorksheet.getRange('A1:A4');
      *
      * // Auto-fill without specifying applyType (default behavior)

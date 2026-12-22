@@ -17,13 +17,14 @@
 import type { ISheetLocationBase } from '@univerjs/sheets';
 import type { ISheetNote } from '@univerjs/sheets-note';
 import type { IPopup } from '@univerjs/ui';
-import type { IUniverSheetsNoteUIConfig } from '../config/config';
 import { generateRandomId, ICommandService, LocaleService } from '@univerjs/core';
 import { clsx, Textarea } from '@univerjs/design';
-import { IRenderManagerService } from '@univerjs/engine-render';
-import { SheetsNoteModel, SheetUpdateNoteCommand } from '@univerjs/sheets-note';
+import { SheetPermissionCheckController } from '@univerjs/sheets';
+import { SHEET_NOTE_EDIT_PERMISSIONS, SheetsNoteModel, SheetUpdateNoteCommand } from '@univerjs/sheets-note';
 import { useConfigValue, useDebounceFn, useDependency } from '@univerjs/ui';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { IUniverSheetsNoteUIConfig } from '../config/config';
+import type { LocaleKey } from '../locale/types';
 import { SHEETS_NOTE_UI_PLUGIN_CONFIG_KEY } from '../config/config';
 import { SheetsNotePopupService } from '../services/sheets-note-popup.service';
 
@@ -33,24 +34,46 @@ type INotePopupLocation = ISheetLocationBase & {
 };
 
 export const SheetsNote = (props: { popup: IPopup<{ location: INotePopupLocation }> }) => {
-    const { popup } = props;
+    const activePopup = props.popup.extraProps?.location;
 
-    const noteModel = useDependency(SheetsNoteModel);
-    const localeService = useDependency(LocaleService);
-    const renderManagerService = useDependency(IRenderManagerService);
-    const notePopupService = useDependency(SheetsNotePopupService);
-    const config = useConfigValue<IUniverSheetsNoteUIConfig>(SHEETS_NOTE_UI_PLUGIN_CONFIG_KEY);
-
-    const activePopup = popup.extraProps?.location;
     if (!activePopup) {
         console.error('Popup extraProps or location is undefined.');
-        return null; // Or handle this case appropriately
+        return null;
     }
 
+    return <SheetsNoteContent activePopup={activePopup} />;
+};
+
+function SheetsNoteContent({ activePopup }: { activePopup: INotePopupLocation }) {
+    const noteModel = useDependency(SheetsNoteModel);
+    const localeService = useDependency(LocaleService);
+    const notePopupService = useDependency(SheetsNotePopupService);
+    const permissionCheckController = useDependency(SheetPermissionCheckController);
+    const config = useConfigValue<IUniverSheetsNoteUIConfig>(SHEETS_NOTE_UI_PLUGIN_CONFIG_KEY);
+
+    const { col, row, subUnitId, unitId } = activePopup;
+    const editable = useMemo(() => permissionCheckController.permissionCheckWithRanges(
+        SHEET_NOTE_EDIT_PERMISSIONS,
+        [{ startRow: row, startColumn: col, endRow: row, endColumn: col }],
+        unitId,
+        subUnitId
+    ), [col, permissionCheckController, row, subUnitId, unitId]);
+
     const textareaRef = useRef<HTMLTextAreaElement>(null);
-    const currentRender = renderManagerService.getRenderById(activePopup.unitId)!;
+    const initialWidthRef = useRef<number | null>(null);
 
     const [note, setNote] = useState<Partial<ISheetNote> | null>(null);
+    const applyResizeOffset = useCallback((width: number) => {
+        const textarea = textareaRef.current;
+        if (!textarea) return;
+
+        if (localeService.getDirection() === 'rtl' && initialWidthRef.current != null) {
+            const offset = initialWidthRef.current - width;
+            textarea.style.transform = offset ? `translateX(${offset}px)` : '';
+        } else {
+            textarea.style.transform = '';
+        }
+    }, [localeService]);
 
     useEffect(() => {
         const { unitId, subUnitId, row, col } = activePopup;
@@ -59,6 +82,12 @@ export const SheetsNote = (props: { popup: IPopup<{ location: INotePopupLocation
         const height = note?.height ?? config?.defaultNoteSize?.height ?? 72;
 
         if (!note) {
+            // Without edit permission the popup must not create the empty note a
+            // fresh note popup would normally start from.
+            if (!editable) {
+                return;
+            }
+
             const initNote: Partial<ISheetNote> = {
                 id: generateRandomId(6),
                 width,
@@ -72,13 +101,15 @@ export const SheetsNote = (props: { popup: IPopup<{ location: INotePopupLocation
         }
 
         if (textareaRef.current) {
+            initialWidthRef.current = width;
             textareaRef.current.style.width = `${width}px`;
             textareaRef.current.style.height = `${height}px`;
+            textareaRef.current.style.transform = '';
         }
-    }, [activePopup, textareaRef]);
+    }, [activePopup, editable, textareaRef]);
 
     useEffect(() => {
-        if (!activePopup || activePopup.temp || !activePopup.trigger) return;
+        if (!activePopup || activePopup.temp || !activePopup.trigger || !editable) return;
         if (!textareaRef.current) return;
 
         const focusId = requestAnimationFrame(() => {
@@ -86,7 +117,7 @@ export const SheetsNote = (props: { popup: IPopup<{ location: INotePopupLocation
         });
 
         return () => cancelAnimationFrame(focusId);
-    }, [activePopup]);
+    }, [activePopup, editable]);
 
     const commandService = useDependency(ICommandService);
     const updateNote = useDebounceFn((newNote: Partial<ISheetNote>) => {
@@ -116,40 +147,38 @@ export const SheetsNote = (props: { popup: IPopup<{ location: INotePopupLocation
     });
 
     const handleNoteChange = useCallback((value: string) => {
-        if (!note) return;
+        if (!editable || !note) return;
         if (value === note.note) return;
 
         const newNote = { ...note, note: value };
         setNote(newNote);
         updateNote(newNote);
-    }, [note]);
+    }, [editable, note]);
 
     const handleResize = useCallback((width: number, height: number) => {
-        if (!note) return;
+        if (!editable || !note) return;
+        applyResizeOffset(width);
         if (width === note.width && height === note.height) return;
 
         const newNote = { ...note, width, height };
         setNote(newNote);
         updateNote(newNote);
-    }, [note]);
+    }, [applyResizeOffset, editable, note]);
 
     return (
         <Textarea
             ref={textareaRef}
             data-u-comp="note-textarea"
             className={clsx(`
-              univer-ml-px univer-min-h-1 univer-min-w-1 univer-bg-white !univer-text-sm univer-shadow
+              univer-ml-px univer-min-h-1 univer-min-w-1 univer-bg-gray-0 !univer-text-sm univer-shadow
               dark:!univer-bg-gray-800
             `)}
             value={note?.note}
-            placeholder={localeService.t('note.placeholder')}
-            onResize={handleResize}
+            readOnly={!editable}
+            style={editable ? undefined : { resize: 'none' }}
+            placeholder={editable ? localeService.t<LocaleKey>('sheets-note-ui.note.placeholder') : undefined}
+            onResize={editable ? handleResize : undefined}
             onValueChange={handleNoteChange}
-            onWheel={(e) => {
-                if (document.activeElement !== textareaRef.current) {
-                    currentRender.engine.getCanvasElement().dispatchEvent(new WheelEvent(e.type, e.nativeEvent));
-                }
-            }}
         />
     );
-};
+}

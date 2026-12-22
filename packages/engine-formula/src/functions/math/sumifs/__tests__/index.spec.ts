@@ -15,22 +15,19 @@
  */
 
 import type { Injector, IWorkbookData } from '@univerjs/core';
+import { CellValueType, LocaleType } from '@univerjs/core';
+import { beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 import type { LexerNode } from '../../../../engine/analysis/lexer-node';
 import type { BaseAstNode } from '../../../../engine/ast-node/base-ast-node';
-import { CellValueType, LocaleType } from '@univerjs/core';
-import { beforeEach, describe, expect, it } from 'vitest';
 import { ErrorType } from '../../../../basics/error-type';
 import { Lexer } from '../../../../engine/analysis/lexer';
 import { AstTreeBuilder } from '../../../../engine/analysis/parser';
 import { Interpreter } from '../../../../engine/interpreter/interpreter';
 import { generateExecuteAstNodeData } from '../../../../engine/utils/ast-node-tool';
+import { createIndexedFormulaTestBed } from '../../../../services/__tests__/create-indexed-formula-test-bed';
 import { IFormulaCurrentConfigService } from '../../../../services/current-data.service';
-import { IFunctionService } from '../../../../services/function.service';
 import { IFormulaRuntimeService } from '../../../../services/runtime.service';
-import { createFunctionTestBed } from '../../../__tests__/create-function-test-bed';
 import { getObjectValue } from '../../../util';
-import { FUNCTION_NAMES_MATH } from '../../function-names';
-import { Sumifs } from '../index';
 
 const getTestWorkbookData = (): IWorkbookData => {
     return {
@@ -57,6 +54,34 @@ const getTestWorkbookData = (): IWorkbookData => {
                             v: 4,
                             t: CellValueType.NUMBER,
                         },
+                        4: {
+                            v: 3,
+                            t: CellValueType.NUMBER,
+                        },
+                        5: {
+                            v: 4,
+                            t: CellValueType.NUMBER,
+                        },
+                        6: {
+                            v: '2025-01',
+                            t: CellValueType.STRING,
+                        },
+                        7: {
+                            v: '2025-03',
+                            t: CellValueType.STRING,
+                        },
+                        8: {
+                            v: '2025-01',
+                            t: CellValueType.STRING,
+                        },
+                        9: {
+                            v: 30,
+                            t: CellValueType.NUMBER,
+                        },
+                        10: {
+                            v: 0,
+                            t: CellValueType.NUMBER,
+                        },
                     },
                     1: {
                         0: {
@@ -74,6 +99,26 @@ const getTestWorkbookData = (): IWorkbookData => {
                         3: {
                             v: 5,
                             t: CellValueType.NUMBER,
+                        },
+                        4: {
+                            v: 4,
+                            t: CellValueType.NUMBER,
+                        },
+                        5: {
+                            v: 5,
+                            t: CellValueType.NUMBER,
+                        },
+                        8: {
+                            v: '2025-02',
+                            t: CellValueType.STRING,
+                        },
+                        9: {
+                            v: 40,
+                            t: CellValueType.NUMBER,
+                        },
+                        10: {
+                            v: '0',
+                            t: CellValueType.STRING,
                         },
                     },
                     2: {
@@ -93,6 +138,18 @@ const getTestWorkbookData = (): IWorkbookData => {
                             v: 6,
                             t: CellValueType.NUMBER,
                         },
+                        8: {
+                            v: '2025-03',
+                            t: CellValueType.STRING,
+                        },
+                        9: {
+                            v: 50,
+                            t: CellValueType.NUMBER,
+                        },
+                        10: {
+                            v: true,
+                            t: CellValueType.BOOLEAN,
+                        },
                     },
                     3: {
                         0: {
@@ -110,6 +167,28 @@ const getTestWorkbookData = (): IWorkbookData => {
                         3: {
                             v: 7,
                             t: CellValueType.NUMBER,
+                        },
+                        8: {
+                            v: '2025-04',
+                            t: CellValueType.STRING,
+                        },
+                        9: {
+                            v: 60,
+                            t: CellValueType.NUMBER,
+                        },
+                        10: {
+                            v: 5,
+                            t: CellValueType.NUMBER,
+                        },
+                    },
+                    4: {
+                        9: {
+                            v: 70,
+                            t: CellValueType.NUMBER,
+                        },
+                        10: {
+                            v: '5',
+                            t: CellValueType.STRING,
                         },
                     },
                 },
@@ -130,15 +209,14 @@ describe('Test sumifs function', () => {
     let calculate: (formula: string) => (string | number | boolean | null)[][] | string | number | boolean;
 
     beforeEach(() => {
-        const testBed = createFunctionTestBed(getTestWorkbookData());
+        const testBed = createIndexedFormulaTestBed(getTestWorkbookData());
+        onTestFinished(() => testBed.univer.dispose());
 
         get = testBed.get;
 
         lexer = get(Lexer);
         astTreeBuilder = get(AstTreeBuilder);
         interpreter = get(Interpreter);
-
-        const functionService = get(IFunctionService);
 
         const formulaCurrentConfigService = get(IFormulaCurrentConfigService);
 
@@ -169,10 +247,6 @@ describe('Test sumifs function', () => {
             sheetItem.columnCount,
             testBed.sheetId,
             testBed.unitId
-        );
-
-        functionService.registerExecutors(
-            new Sumifs(FUNCTION_NAMES_MATH.SUMIFS)
         );
 
         calculate = (formula: string) => {
@@ -228,6 +302,21 @@ describe('Test sumifs function', () => {
                 [7],
                 [4],
             ]);
+        });
+
+        it('Supports numeric criteria concatenated from cells', async () => {
+            const result = await calculate('=SUMIFS(A1:A4,B1:B4,">="&E1,B1:B4,"<="&F1)');
+            expect(result).toBe(5);
+        });
+
+        it('Supports text dates with criteria concatenated from cells', async () => {
+            const result = await calculate('=SUMIFS(A1:A4,I1:I4,">="&G1,I1:I4,"<="&H1)');
+            expect(result).toBe(6);
+        });
+
+        it('does not coerce numeric text when matching a wildcard criterion', async () => {
+            const result = await calculate('=SUMIFS(J1:J5,K1:K5,"<>",K1:K5,"<>*")');
+            expect(result).toBe(140);
         });
     });
 });

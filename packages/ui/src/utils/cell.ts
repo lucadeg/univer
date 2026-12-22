@@ -23,9 +23,16 @@ import type {
     ITextDecoration,
     ITextRun,
 } from '@univerjs/core';
-import { BaselineOffset, BorderStyleTypes, ColorKit, generateRandomId, getBorderStyleType, Tools } from '@univerjs/core';
+import {
+    BaselineOffset,
+    BorderStyleTypes,
+    ColorKit,
+    generateRandomId,
+    getBorderStyleType,
+    setTextDecorationLines,
+    Tools,
+} from '@univerjs/core';
 import { ptToPx } from '@univerjs/engine-render';
-
 import { parseHtmlDocument, parseHtmlFragment } from './html';
 import { textTrim } from './util';
 
@@ -219,28 +226,7 @@ export function handleStringToStyle($dom?: HTMLElement, cssStyle: string = '') {
 
         // text line type
         else if (key === 'text-decoration-line') {
-            // underline
-            if (value === 'underline') {
-                if (!styleList.ul) {
-                    styleList.ul = { s: 1 };
-                }
-                styleList.ul.s = 1;
-            }
-
-            // line through
-            else if (value === 'line-through') {
-                if (!styleList.st) {
-                    styleList.st = { s: 1 };
-                }
-                styleList.st.s = 1;
-            }
-            // overline
-            else if (value === 'overline') {
-                if (!styleList.ol) {
-                    styleList.ol = { s: 1 };
-                }
-                styleList.ol.s = 1;
-            }
+            setTextDecorationLines(styleList, value);
         }
 
         // text line color
@@ -295,28 +281,7 @@ export function handleStringToStyle($dom?: HTMLElement, cssStyle: string = '') {
 
         // line through
         else if (key === 'text-decoration' || key === 'univer-strike') {
-            const lineValue = value.split(' ')?.[0];
-            if (lineValue === 'underline') {
-                if (!styleList.ul) {
-                    styleList.ul = { s: 1 };
-                }
-                styleList.ul.s = 1;
-            }
-
-            // line through
-            else if (lineValue === 'line-through') {
-                if (!styleList.st) {
-                    styleList.st = { s: 1 };
-                }
-                styleList.st.s = 1;
-            }
-            // overline
-            else if (lineValue === 'overline') {
-                if (!styleList.ol) {
-                    styleList.ol = { s: 1 };
-                }
-                styleList.ol.s = 1;
-            }
+            setTextDecorationLines(styleList, value);
         }
         // underline
         if (key === 'univer-underline') {
@@ -915,12 +880,6 @@ function getStyles(styleText: string): Record<string, any> {
     }
 
     return output;
-}
-
-function extractColorFromString(str: string) {
-    const regex = /#([0-9a-f]{3,6})\b|rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\)/gi;
-    const matches = str.match(regex);
-    return matches ? matches[0] : null;
 }
 
 function getPtFontSizeByPx(size: number) {

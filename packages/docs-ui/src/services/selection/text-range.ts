@@ -14,14 +14,38 @@
  * limitations under the License.
  */
 
-import type { ITextRange, Nullable } from '@univerjs/core';
-import type { Documents, DocumentSkeleton, IDocumentSkeletonGlyph, INodePosition, IPoint, ISuccinctDocRangeParam, ITextSelectionStyle, Scene } from '@univerjs/engine-render';
+import type { IColorStyle, ITextRange, Nullable } from '@univerjs/core';
+import type {
+    Documents,
+    DocumentSkeleton,
+    IDocumentSkeletonGlyph,
+    INodePosition,
+    IPoint,
+    ISuccinctDocRangeParam,
+    ITextSelectionStyle,
+    Scene,
+} from '@univerjs/engine-render';
+import {
+    BooleanNumber,
+    ColorKit,
+    COLORS,
+    DOC_RANGE_TYPE,
+    generateRandomId,
+    getColorStyle,
+    RANGE_DIRECTION,
+} from '@univerjs/core';
+import {
+    DocumentSkeletonPageType,
+    getColor,
+    NORMAL_TEXT_SELECTION_PLUGIN_STYLE,
+    Rect,
+    RegularPolygon,
+} from '@univerjs/engine-render';
 import type { IDocRange } from './range-interface';
-import { BooleanNumber, COLORS, DOC_RANGE_TYPE, generateRandomId, RANGE_DIRECTION } from '@univerjs/core';
-import { getColor, NORMAL_TEXT_SELECTION_PLUGIN_STYLE, Rect, RegularPolygon } from '@univerjs/engine-render';
 import {
     compareNodePosition,
     compareNodePositionLogic,
+    findDocRangeNodePositions,
     getOneTextSelectionRange,
     NodePositionConvertToCursor,
     NodePositionMap,
@@ -33,6 +57,7 @@ const TEXT_ANCHOR_KEY_PREFIX = '__TestSelectionAnchor__';
 const ID_LENGTH = 6;
 const BLINK_ON = 500;
 const BLINK_OFF = 500;
+const DEFAULT_CARET_COLOR = 'gray.1000';
 
 export const TEXT_RANGE_LAYER_INDEX = 3;
 
@@ -111,6 +136,7 @@ export class TextRange implements IDocRange {
     private _cursorList: ITextRange[] = [];
 
     private _anchorBlinkTimer: Nullable<ReturnType<typeof setInterval>> = null;
+    private _anchorActiveStroke = DEFAULT_CARET_COLOR;
 
     constructor(
         private _scene: Scene,
@@ -120,7 +146,8 @@ export class TextRange implements IDocRange {
         public focusNodePosition?: Nullable<INodePosition>,
         public style: ITextSelectionStyle = NORMAL_TEXT_SELECTION_PLUGIN_STYLE,
         private _segmentId: string = '',
-        private _segmentPage: number = -1
+        private _segmentPage: number = -1,
+        private _logicalRange?: { startOffset: number; endOffset: number }
     ) {
         this._anchorBlink();
 
@@ -151,12 +178,15 @@ export class TextRange implements IDocRange {
 
     // The start position of the range
     get startOffset() {
+        if (this._logicalRange) {
+            return Math.min(this._logicalRange.startOffset, this._logicalRange.endOffset);
+        }
         const { startOffset } = getOneTextSelectionRange(this._cursorList) ?? {};
         const body = this._docSkeleton
             .getViewModel()
             .getDataModel()
             .getSelfOrHeaderFooterModel(this._segmentId)
-            .getBody();
+            ?.getBody();
 
         if (startOffset == null || body == null) {
             return startOffset;
@@ -169,12 +199,15 @@ export class TextRange implements IDocRange {
 
     // The end position of the range
     get endOffset() {
+        if (this._logicalRange) {
+            return Math.max(this._logicalRange.startOffset, this._logicalRange.endOffset);
+        }
         const { endOffset } = getOneTextSelectionRange(this._cursorList) ?? {};
         const body = this._docSkeleton
             .getViewModel()
             .getDataModel()
             .getSelfOrHeaderFooterModel(this._segmentId)
-            .getBody();
+            ?.getBody();
 
         if (endOffset == null || body == null) {
             return endOffset;
@@ -220,6 +253,11 @@ export class TextRange implements IDocRange {
     }
 
     get direction() {
+        if (this._logicalRange) {
+            return this._logicalRange.startOffset <= this._logicalRange.endOffset
+                ? RANGE_DIRECTION.FORWARD
+                : RANGE_DIRECTION.BACKWARD;
+        }
         const { collapsed, anchorNodePosition, focusNodePosition } = this;
 
         if (collapsed || anchorNodePosition == null || focusNodePosition == null) {
@@ -292,7 +330,7 @@ export class TextRange implements IDocRange {
 
     activeStatic() {
         this._anchorShape?.setProps({
-            stroke: this.style?.strokeActive || getColor(COLORS.black, 1),
+            stroke: this._anchorActiveStroke,
         });
     }
 
@@ -308,10 +346,19 @@ export class TextRange implements IDocRange {
 
     activate() {
         this._current = true;
+
+        if (this._isCollapsed()) {
+            this._anchorShape?.show();
+            this.activeStatic();
+        }
     }
 
     deactivate() {
         this._current = false;
+
+        if (this._isCollapsed()) {
+            this._anchorShape?.hide();
+        }
     }
 
     dispose() {
@@ -339,6 +386,7 @@ export class TextRange implements IDocRange {
 
     // render cursor and selection.
     refresh() {
+        this._refreshLogicalRangePositions();
         const { _document, _docSkeleton } = this;
         const anchor = this.anchorNodePosition;
         const focus = this.focusNodePosition;
@@ -376,6 +424,44 @@ export class TextRange implements IDocRange {
         if (borderBoxPointGroup.length > 0) {
             this._createOrUpdateRange(borderBoxPointGroup, docsLeft, docsTop);
         }
+    }
+
+    private _refreshLogicalRangePositions(): void {
+        const range = this._logicalRange;
+        if (!range) {
+            return;
+        }
+        if (range.startOffset === range.endOffset) {
+            // A retained caret has one verified hit position, even when its model offset has shifted.
+            this.anchorNodePosition ??= this._docSkeleton.findNodePositionByCharIndex(range.startOffset, true, this._segmentId, this._segmentPage);
+            this.focusNodePosition = null;
+            return;
+        }
+        // Keep the full selection in document offsets; only its visible geometry
+        // depends on the bounded page window retained by the layout worker.
+        const start = Math.min(range.startOffset, range.endOffset);
+        const end = Math.max(range.startOffset, range.endOffset);
+        let first: Nullable<INodePosition>;
+        let last: Nullable<INodePosition>;
+        for (const page of this._docSkeleton.getSkeletonData()?.pages ?? []) {
+            if (page.isLayoutPlaceholder || page.isMaterializationPlaceholder || page.ed < start || page.st >= end) {
+                continue;
+            }
+            const positions = findDocRangeNodePositions(
+                this._docSkeleton,
+                Math.max(start, page.st),
+                Math.min(end - 1, page.ed),
+                this._segmentId,
+                this._segmentPage
+            );
+            if (positions) {
+                first ??= positions.startPosition;
+                last = positions.endPosition;
+            }
+        }
+        const forward = range.startOffset <= range.endOffset;
+        this.anchorNodePosition = forward ? first : last;
+        this.focusNodePosition = forward ? last : first;
     }
 
     private _isEmpty() {
@@ -451,6 +537,7 @@ export class TextRange implements IDocRange {
         let left = boundingLeft + docsLeft;
         const top = boundingTop + docsTop;
         const isItalic = glyph?.ts?.it === BooleanNumber.TRUE;
+        this._anchorActiveStroke = this._getAnchorActiveStroke(glyph);
 
         if (isItalic) {
             left += height * Math.tan((ITALIC_DEGREE * Math.PI) / 180) / 2;
@@ -465,6 +552,7 @@ export class TextRange implements IDocRange {
             } else {
                 this._anchorShape.skew(0, 0);
             }
+            this.activeStatic();
 
             return;
         }
@@ -474,7 +562,7 @@ export class TextRange implements IDocRange {
             top,
             height,
             strokeWidth: this.style?.strokeWidth || 1,
-            stroke: this.style?.strokeActive || getColor(COLORS.black, 1),
+            stroke: this._anchorActiveStroke,
             evented: false,
         });
 
@@ -485,6 +573,44 @@ export class TextRange implements IDocRange {
         this._anchorShape = anchor;
         this._scene.addObject(anchor, TEXT_RANGE_LAYER_INDEX);
         this.activeStatic();
+    }
+
+    private _getAnchorActiveStroke(glyph: Nullable<IDocumentSkeletonGlyph>): string {
+        if (this.style?.strokeActive && this.style.strokeActive !== NORMAL_TEXT_SELECTION_PLUGIN_STYLE.strokeActive) {
+            return this.style.strokeActive;
+        }
+
+        const colorService = this._scene.getEngine?.()?.canvasColorService;
+        if (!colorService) {
+            return DEFAULT_CARET_COLOR;
+        }
+
+        try {
+            const backgroundColorKit = new ColorKit(colorService.getRenderColor(this._getAnchorBackgroundColor(glyph)));
+            if (!backgroundColorKit.isValid) {
+                return DEFAULT_CARET_COLOR;
+            }
+
+            return ColorKit.getContrastRatio(colorService.getRenderColor('gray.0'), backgroundColorKit) > ColorKit.getContrastRatio(colorService.getRenderColor(DEFAULT_CARET_COLOR), backgroundColorKit)
+                ? 'gray.0'
+                : DEFAULT_CARET_COLOR;
+        } catch {
+            return DEFAULT_CARET_COLOR;
+        }
+    }
+
+    private _getAnchorBackgroundColor(glyph: Nullable<IDocumentSkeletonGlyph>): string {
+        const line = glyph?.parent?.parent;
+        const page = line?.parent?.parent?.parent;
+        let cellBackground: IColorStyle | undefined;
+        if (page?.type === DocumentSkeletonPageType.CELL && page.parent && 'rowSource' in page.parent) {
+            const row = page.parent;
+            const cellIndex = row.cells.indexOf(page);
+            cellBackground = row.rowSource.tableCells[cellIndex]?.backgroundColor;
+        }
+
+        const background = glyph?.ts?.bg ?? line?.backgroundColor ?? cellBackground;
+        return background?.rgb ?? getColorStyle(background) ?? 'gray.0';
     }
 
     private _setCursorList(cursorList: ITextRange[]) {

@@ -17,11 +17,25 @@
 import type enUS from './en-US';
 
 const locale: typeof enUS = {
-    'sheets-table': {
+    'sheets-table-ui': {
+        defaultStyleNumber: 'Estil predeterminat {0}',
+        customStyleNumber: 'Estil personalitzat {0}',
+        removeCustomStyle: 'Suprimeix l’estil personalitzat {0}',
+        calculatedColumn: 'Columna calculada',
+        columnFormula: 'Fórmula',
+        columnFormulaHint: 'Substitueix immediatament les {0} cel·les de dades, sense capçalera ni totals. Aturar conserva les cel·les existents. Es pot desfer.',
+        applyColumnFormula: 'Aplica a tota la columna',
+        stopColumnFormula: 'Atura l’emplenament automàtic',
+        columnFormulaApplied: 'Configuració aplicada',
+        settings: 'Configuració de taula',
+        showFilterButtons: 'Mostra els botons de filtre',
+        columnFilterButtons: 'Botons de filtre per columna',
+        filterButtonsHint: 'Amagar els botons conserva els criteris de filtre existents.',
+        settingsError: 'No s’ha pogut desar. La taula pot haver canviat. Torneu a obrir la configuració.',
         title: 'Taula',
         selectRange: 'Selecciona el rang de la taula',
         rename: 'Reanomena la taula',
-        renamePlaceholder: 'Enter table name',
+        renamePlaceholder: 'Introdueix el nom de la taula',
         updateRange: 'Actualitza el rang de la taula',
         tableRangeWithMergeError: 'El rang de la taula no es pot superposar amb cel·les combinades',
         tableRangeWithOtherTableError: 'El rang de la taula no es pot superposar amb altres taules',
@@ -39,13 +53,16 @@ const locale: typeof enUS = {
         footer: 'Peu de pàgina',
         firstLine: 'Primera línia',
         secondLine: 'Segona línia',
-        columnPrefix: 'Columna',
-        tablePrefix: 'Taula',
         tableNameError: 'El nom de la taula no pot contenir espais, no pot començar amb un número i no pot ser idèntic a un nom de taula existent',
         columnMenu: {
-            'insert-left': 'Insert 1 table column left',
-            'insert-right': 'Insert 1 table column right',
-            delete: 'Delete table column',
+            'insert-left': 'Insereix una columna de taula a l’esquerra',
+            'insert-right': 'Insereix una columna de taula a la dreta',
+            delete: 'Suprimeix la columna de la taula',
+        },
+
+        sort: {
+            'sort-asc': 'Ascendent',
+            'sort-desc': 'Descendent',
         },
 
         insert: {
@@ -137,12 +154,20 @@ const locale: typeof enUS = {
             },
         },
         filter: {
+            title: 'Filtre',
             'by-values': 'Per valors',
+            'by-colors': 'Per colors',
             'by-conditions': 'Per condicions',
+            back: 'Enrere',
+            resize: 'Canvia la mida',
+            'filter-by-cell-fill-color': 'Color de farciment de la cel·la',
+            'filter-by-cell-text-color': 'Color del text de la cel·la',
+            'filter-by-color-none': 'Aquesta columna només conté un color',
             'clear-filter': 'Neteja el filtre',
             cancel: 'Cancel·la',
             confirm: 'Confirma',
             'search-placeholder': 'Utilitza espai per separar paraules clau',
+            'input-values-placeholder': 'Introdueix valors',
             'select-all': 'Selecciona-ho tot',
         },
     },

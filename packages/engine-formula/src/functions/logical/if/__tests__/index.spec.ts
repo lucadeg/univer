@@ -14,17 +14,23 @@
  * limitations under the License.
  */
 
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { ExcelIf } from '../index';
+import { getRegisteredFunction } from '../../../__tests__/registered-function-case';
+import { ErrorType } from '../../../../basics/error-type';
 import { ArrayValueObject, transformToValueObject } from '../../../../engine/value-object/array-value-object';
 import { BooleanValueObject, NullValueObject, NumberValueObject, StringValueObject } from '../../../../engine/value-object/primitive-object';
 import { getObjectValue } from '../../../util';
 import { FUNCTION_NAMES_LOGICAL } from '../../function-names';
-import { If } from '../index';
 
 describe('Test if function', () => {
-    const testFunction = new If(FUNCTION_NAMES_LOGICAL.IF);
+    let testFunction: ExcelIf;
 
-    describe('If', () => {
+    beforeEach(() => {
+        testFunction = getRegisteredFunction<ExcelIf>(FUNCTION_NAMES_LOGICAL.IF);
+    });
+
+    describe('ExcelIf', () => {
         it('LogicalTest and valueIfTrue', () => {
             const logicTest = BooleanValueObject.create(true);
             const valueIfTrue = NumberValueObject.create(1);
@@ -38,6 +44,18 @@ describe('Test if function', () => {
             const valueIfFalse = NumberValueObject.create(2);
             const result = testFunction.calculate(logicTest, valueIfTrue, valueIfFalse);
             expect(getObjectValue(result)).toBe(2);
+        });
+
+        it('LogicalTest coerces Excel-compatible scalar values', () => {
+            const valueIfTrue = StringValueObject.create('yes');
+            const valueIfFalse = StringValueObject.create('no');
+
+            expect(getObjectValue(testFunction.calculate(NumberValueObject.create(0), valueIfTrue, valueIfFalse))).toBe('no');
+            expect(getObjectValue(testFunction.calculate(NumberValueObject.create(2), valueIfTrue, valueIfFalse))).toBe('yes');
+            expect(getObjectValue(testFunction.calculate(StringValueObject.create('FALSE'), valueIfTrue, valueIfFalse))).toBe('no');
+            expect(getObjectValue(testFunction.calculate(StringValueObject.create('TRUE'), valueIfTrue, valueIfFalse))).toBe('yes');
+            expect(getObjectValue(testFunction.calculate(StringValueObject.create(''), valueIfTrue, valueIfFalse))).toBe(ErrorType.VALUE);
+            expect(getObjectValue(testFunction.calculate(StringValueObject.create('0'), valueIfTrue, valueIfFalse))).toBe(ErrorType.VALUE);
         });
 
         it('LogicalTest is array', () => {
@@ -102,6 +120,121 @@ describe('Test if function', () => {
             });
             const result = testFunction.calculate(logicTest, valueIfTrue);
             expect(getObjectValue(result)).toBe(false);
+        });
+
+        it('Direct IF preserves selected reference-derived array for scalar condition', () => {
+            testFunction.setRefInfo('unit', 'summary', 11, 0);
+
+            const logicTest = BooleanValueObject.create(false);
+            const valueIfTrue = NumberValueObject.create(1);
+            const valueIfFalse = ArrayValueObject.create({
+                calculateValueList: transformToValueObject([
+                    [false],
+                    [true],
+                    [false],
+                ]),
+                rowCount: 3,
+                columnCount: 1,
+                unitId: 'unit',
+                sheetId: 'data',
+                row: 10,
+                column: 3,
+            });
+            const result = testFunction.calculate(logicTest, valueIfTrue, valueIfFalse);
+            expect(getObjectValue(result)).toStrictEqual([[false], [true], [false]]);
+        });
+
+        it('Direct IF implicitly intersects selected reference-derived array when logical test was implicitly intersected', () => {
+            testFunction.setRefInfo('unit', 'summary', 11, 0);
+
+            const logicTest = ArrayValueObject.create({
+                calculateValueList: transformToValueObject([
+                    [true],
+                    [false],
+                    [true],
+                ]),
+                rowCount: 3,
+                columnCount: 1,
+                unitId: 'unit',
+                sheetId: 'data',
+                row: 10,
+                column: 0,
+            });
+            const valueIfTrue = StringValueObject.create('blank');
+            const valueIfFalse = ArrayValueObject.create({
+                calculateValueList: transformToValueObject([
+                    ['first'],
+                    ['second'],
+                    ['third'],
+                ]),
+                rowCount: 3,
+                columnCount: 1,
+                unitId: 'unit',
+                sheetId: 'data',
+                row: 10,
+                column: 0,
+            });
+            const result = testFunction.calculate(logicTest, valueIfTrue, valueIfFalse);
+            expect(getObjectValue(result)).toBe('second');
+        });
+
+        it('Direct IF preserves arrays for array formula ranges', () => {
+            testFunction.setRefInfo('unit', 'summary', 23, 0, 3, 1);
+
+            const logicTest = ArrayValueObject.create({
+                calculateValueList: transformToValueObject([
+                    [false],
+                    [false],
+                    [true],
+                ]),
+                rowCount: 3,
+                columnCount: 1,
+                unitId: 'unit',
+                sheetId: 'data',
+                row: 12,
+                column: 0,
+            });
+            const valueIfTrue = StringValueObject.create('blank');
+            const valueIfFalse = ArrayValueObject.create({
+                calculateValueList: transformToValueObject([
+                    ['first'],
+                    ['second'],
+                    ['third'],
+                ]),
+                rowCount: 3,
+                columnCount: 1,
+                unitId: 'unit',
+                sheetId: 'data',
+                row: 12,
+                column: 0,
+            });
+            const result = testFunction.calculate(logicTest, valueIfTrue, valueIfFalse);
+            expect(getObjectValue(result)).toStrictEqual([['first'], ['second'], ['blank']]);
+        });
+
+        it('Aggregate-propagated context preserves single-cell legacy array operands', () => {
+            testFunction.setRefInfo('unit', 'summary', 4, 11, 2, 1);
+
+            const logicTest = ArrayValueObject.create({
+                calculateValueList: transformToValueObject([[true], [false], [true]]),
+                rowCount: 3,
+                columnCount: 1,
+                unitId: 'unit',
+                sheetId: 'data',
+                row: 4,
+                column: 0,
+            });
+            const valueIfTrue = ArrayValueObject.create({
+                calculateValueList: transformToValueObject([[5], [6], [7]]),
+                rowCount: 3,
+                columnCount: 1,
+                unitId: 'unit',
+                sheetId: 'data',
+                row: 4,
+                column: 2,
+            });
+
+            expect(getObjectValue(testFunction.calculate(logicTest, valueIfTrue))).toStrictEqual([[5], [false], [7]]);
         });
 
         it('ValueIfFalse is array', () => {
@@ -512,13 +645,13 @@ describe('Test if function', () => {
             const valueIfTrue2 = NullValueObject.create();
             const valueIfFalse2 = NumberValueObject.create(2);
             const result2 = testFunction.calculate(logicTest2, valueIfTrue2, valueIfFalse2);
-            expect(getObjectValue(result2)).toBe(0);
+            expect(result2.isNull()).toBe(true);
 
             const logicTest3 = BooleanValueObject.create(false);
             const valueIfTrue3 = NumberValueObject.create(1);
             const valueIfFalse3 = NullValueObject.create();
             const result3 = testFunction.calculate(logicTest3, valueIfTrue3, valueIfFalse3);
-            expect(getObjectValue(result3)).toBe(0);
+            expect(result3.isNull()).toBe(true);
         });
     });
 });

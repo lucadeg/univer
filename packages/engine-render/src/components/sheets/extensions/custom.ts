@@ -15,9 +15,9 @@
  */
 
 import type { IRange, IScale } from '@univerjs/core';
+import { Range, sortRules } from '@univerjs/core';
 import type { UniverRenderingContext } from '../../../context';
 import type { SpreadsheetSkeleton } from '../sheet.render-skeleton';
-import { Range, sortRules } from '@univerjs/core';
 import { SpreadsheetExtensionRegistry } from '../../extension';
 import { SheetExtension } from './sheet-extension';
 
@@ -31,11 +31,18 @@ const stringifyRange = (range: IRange) => {
 };
 
 export class Custom extends SheetExtension {
+    override viewportCacheReusable = this.constructor === Custom;
+
     protected override Z_INDEX = Z_INDEX;
 
     override uKey: string = UNIQUE_KEY;
 
-    override draw(ctx: UniverRenderingContext, _parentScale: IScale, skeleton: SpreadsheetSkeleton, diffRanges: IRange[] | undefined): void {
+    override draw(
+        ctx: UniverRenderingContext,
+        _parentScale: IScale,
+        skeleton: SpreadsheetSkeleton,
+        diffRanges: IRange[] | undefined
+    ) {
         const { worksheet, rowColumnSegment } = skeleton;
         if (!worksheet) {
             return;
@@ -46,16 +53,16 @@ export class Custom extends SheetExtension {
 
         renderRanges.forEach((range) => {
             Range.foreach(range, (row, col) => {
-                if (!worksheet.getRowVisible(row) || !worksheet.getColVisible(col)) {
+                if (!skeleton.getRowVisible(row) || !worksheet.getColVisible(col)) {
                     return;
                 }
 
                 let primaryWithCoord = skeleton.getCellWithCoordByIndex(row, col, false);
                 const { mergeInfo } = primaryWithCoord;
 
-                let cellData = worksheet.getCell(row, col);
+                let cellData = skeleton.getCell(row, col);
                 if (primaryWithCoord.isMerged) {
-                    cellData = worksheet.getCell(mergeInfo.startRow, mergeInfo.startColumn);
+                    cellData = skeleton.getCell(mergeInfo.startRow, mergeInfo.startColumn);
                 }
 
                 if (!cellData?.customRender) {
@@ -81,7 +88,7 @@ export class Custom extends SheetExtension {
 
                 const renderInfo = {
                     data: cellData,
-                    style: skeleton.getStyles().getStyleByCell(cellData),
+                    style: worksheet.getComposedCellStyleByCellData(mergeInfo.startRow, mergeInfo.startColumn, cellData),
                     primaryWithCoord,
                     subUnitId,
                     row,
@@ -90,6 +97,10 @@ export class Custom extends SheetExtension {
                     unitId: worksheet.unitId,
                 };
 
+                if (cellData.customRender.length > 0) {
+                    // User painters can depend on time or external state without dirtying the sheet.
+                    this.viewportCacheReusable = false;
+                }
                 const customRender = cellData.customRender.sort(sortRules);
 
                 ctx.save();

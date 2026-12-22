@@ -14,8 +14,11 @@
  * limitations under the License.
  */
 
-import { describe, expect, it, vi } from 'vitest';
+import { Injector } from '@univerjs/core';
+import { IRenderManagerService } from '@univerjs/engine-render';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CellAlertManagerService, CellAlertType } from '../cell-alert-manager.service';
+import { CellPopupManagerService } from '../cell-popup-manager.service';
 
 function createAlert(key: string) {
     return {
@@ -35,6 +38,15 @@ function createAlert(key: string) {
 }
 
 describe('CellAlertManagerService', () => {
+    let injector: Injector;
+
+    beforeEach(() => {
+        injector = new Injector();
+        injector.add([CellAlertManagerService]);
+    });
+
+    afterEach(() => injector.dispose());
+
     it('adds/replaces/removes alerts and emits current list', () => {
         const oldPopupDispose = { dispose: vi.fn() };
         const newPopupDispose = { dispose: vi.fn() };
@@ -42,31 +54,33 @@ describe('CellAlertManagerService', () => {
             .fn()
             .mockReturnValueOnce(oldPopupDispose)
             .mockReturnValueOnce(newPopupDispose);
-        const service = new CellAlertManagerService(
-            { getRenderById: vi.fn(() => ({ id: 'render' })) } as any,
-            { showPopup } as any
-        );
+        injector.add([IRenderManagerService, { useValue: { getRenderUnitById: vi.fn(() => ({ id: 'render' })) } as never }]);
+        injector.add([CellPopupManagerService, { useValue: { showPopup } as never }]);
+        const service = injector.get(CellAlertManagerService);
 
-        const emitted: Array<[string, any][]> = [];
+        const emitted: Array<Array<[string, unknown]>> = [];
         service.currentAlert$.subscribe((value) => emitted.push(value));
 
         const first = createAlert('alert-1');
-        service.showAlert(first as any);
+        service.showAlert(first as never);
         expect(showPopup).toHaveBeenCalledWith(
             first.location,
             expect.objectContaining({
                 componentKey: 'univer.sheet.cell-alert',
                 direction: 'horizontal',
                 priority: 1,
+                showOnSelectionMoving: false,
                 extraProps: { alert: first },
             })
         );
         expect(service.currentAlert.size).toBe(1);
         expect(emitted.at(-1)?.map(([key]) => key)).toEqual(['alert-1']);
 
-        service.showAlert({ ...first, message: 'updated' } as any);
-        expect(oldPopupDispose.dispose).toHaveBeenCalled();
-        expect(service.currentAlert.get('alert-1')?.alert.message).toBe('message');
+        const updated = { ...first, message: 'updated' };
+        service.showAlert(updated);
+        expect(oldPopupDispose.dispose).toHaveBeenCalledTimes(1);
+        expect(service.currentAlert.get('alert-1')?.alert.message).toBe('updated');
+        expect(showPopup).toHaveBeenLastCalledWith(updated.location, expect.objectContaining({ extraProps: { alert: updated } }));
         expect(emitted.at(-1)?.map(([key]) => key)).toEqual(['alert-1']);
 
         service.removeAlert('alert-1');
@@ -79,13 +93,16 @@ describe('CellAlertManagerService', () => {
         const popupA = { dispose: vi.fn() };
         const popupB = { dispose: vi.fn() };
         const showPopup = vi.fn().mockReturnValueOnce(popupA).mockReturnValueOnce(popupB);
-        const renderManager: any = {
-            getRenderById: vi.fn(() => ({ id: 'render' })),
+        let currentRender: { id: string } | null = { id: 'render' };
+        const renderManager = {
+            getRenderUnitById: vi.fn(() => currentRender),
         };
-        const service = new CellAlertManagerService(renderManager as any, { showPopup } as any);
+        injector.add([IRenderManagerService, { useValue: renderManager as never }]);
+        injector.add([CellPopupManagerService, { useValue: { showPopup } as never }]);
+        const service = injector.get(CellAlertManagerService);
 
-        service.showAlert(createAlert('a') as any);
-        service.showAlert(createAlert('b') as any);
+        service.showAlert(createAlert('a') as never);
+        service.showAlert(createAlert('b') as never);
         expect(service.currentAlert.size).toBe(2);
 
         service.clearAlert();
@@ -93,11 +110,35 @@ describe('CellAlertManagerService', () => {
         expect(popupA.dispose).toHaveBeenCalled();
         expect(popupB.dispose).toHaveBeenCalled();
 
-        renderManager.getRenderById = vi.fn(() => null);
-        service.showAlert(createAlert('no-render') as any);
+        currentRender = null;
+        service.showAlert(createAlert('no-render') as never);
         expect(showPopup).toHaveBeenCalledTimes(2);
         expect(service.currentAlert.has('no-render')).toBe(true);
 
         service.removeAlert('not-found');
+    });
+
+    it('anchors actionable alerts to the left of the cell', () => {
+        const showPopup = vi.fn(() => ({ dispose: vi.fn() }));
+        injector.add([IRenderManagerService, { useValue: { getRenderUnitById: vi.fn(() => ({ id: 'render' })) } as never }]);
+        injector.add([CellPopupManagerService, { useValue: { showPopup } as never }]);
+        const service = injector.get(CellAlertManagerService);
+        const alert = {
+            ...createAlert('action-alert'),
+            menu: [{ label: 'Text to Number', onSelect: vi.fn() }],
+        };
+
+        service.showAlert(alert as never);
+
+        expect(showPopup).toHaveBeenCalledWith(
+            alert.location,
+            expect.objectContaining({
+                componentKey: 'univer.sheet.cell-alert',
+                direction: 'left-center',
+                autoRelayout: true,
+                showOnSelectionMoving: true,
+                extraProps: { alert },
+            })
+        );
     });
 });

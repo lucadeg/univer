@@ -15,91 +15,22 @@
  */
 
 import type { BaseValueObject } from '../engine/value-object/base-value-object';
-import { isRealNum, numfmt } from '@univerjs/core';
+import type { NullValueObject } from '../engine/value-object/primitive-object';
+import {
+    DateSystem,
+    excelDateSerial,
+    excelDateTimeSerial,
+    excelSerialToDate,
+    getDateSystemMaxSerial,
+    isRealNum,
+    numfmt,
+} from '@univerjs/core';
 import { ErrorValueObject } from '../engine/value-object/base-value-object';
 import { ErrorType } from './error-type';
 
 export const DEFAULT_DATE_FORMAT = 'yyyy/mm/dd;@';
 export const DEFAULT_NOW_FORMAT = 'yyyy/mm/dd hh:mm';
 export const DEFAULT_TIME_FORMAT = 'h:mm A/P';
-
-const perDayMilliseconds = 24 * 60 * 60 * 1000;
-
-/**
- * Excel stores dates as sequential serial numbers so they can be used in calculations. By default, January 1, 1900 is serial number 1, and January 1, 2008 is serial number 39448 because it is 39,447 days after January 1, 1900.
- *
- * Excel has a leap year error in 1900. February 29, 1900 is considered a legal date. In fact, there is no February 29 in 1900.
- * 1900.2.28 Date Serial 59
- * 1900.2.29 Date Serial 61
- * 1900.3.1 Date Serial 61
- * 1901.1.1 Date Serial 367
- */
-export function excelDateSerial(date: Date): number {
-    const baseDateTime = Date.UTC(1900, 0, 1); // January 1, 1900, UTC
-    const leapDayDateTime = Date.UTC(1900, 1, 28); // February 28, 1900, UTC
-    const dateTime = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()); // Input date at UTC
-
-    // Calculate the difference in days between the base date and the input date
-    let dayDifference = (dateTime - baseDateTime) / perDayMilliseconds;
-
-    // If the date is later than February 28, 1900, the day difference needs to be adjusted to account for Excel errors
-    if (dateTime > leapDayDateTime) {
-        dayDifference += 1;
-    }
-
-    return Math.floor(dayDifference) + 1; // Excel serial number starts from 1
-}
-
-/**
- * Time serial number with date
- */
-export function excelDateTimeSerial(date: Date): number {
-    const baseDateTime = Date.UTC(1900, 0, 1, 0, 0, 0); // January 1, 1900, UTC at midnight
-    const leapDayDateTime = Date.UTC(1900, 1, 28, 0, 0, 0); // February 28, 1900, UTC at midnight
-    const dateTime = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds(), date.getUTCMilliseconds()); // Input date at UTC midnight
-
-    // Calculate the difference in milliseconds between the input date and the base date
-    let dayDifference = (dateTime - baseDateTime) / perDayMilliseconds;
-
-    // Adjusting for the Excel leap year bug
-    if (dateTime > leapDayDateTime) {
-        dayDifference += 1;
-    }
-
-    return dayDifference + 1; // Excel serial number starts from 1
-}
-
-export function excelSerialToDate(serial: number): Date {
-    const baseDateTime = Date.UTC(1900, 0, 1); // January 1, 1900, UTC
-    const leapDayDateTime = Date.UTC(1900, 1, 28); // February 28, 1900, UTC
-
-    let dayDifference = Math.floor(serial) - 1; // Adjust for Excel serial number starting from 1
-
-    // If the serial number corresponds to a date later than February 28, 1900, adjust the day difference
-    if (dayDifference > (leapDayDateTime - baseDateTime) / perDayMilliseconds) {
-        dayDifference -= 1;
-    }
-
-    return new Date(baseDateTime + dayDifference * perDayMilliseconds);
-}
-
-export function excelSerialToDateTime(serial: number): Date {
-    const baseDateTime = Date.UTC(1900, 0, 1, 0, 0, 0); // January 1, 1900, UTC at midnight
-    const leapDayDateTime = Date.UTC(1900, 1, 28, 0, 0, 0); // February 28, 1900, UTC at midnight
-
-    let dayDifference = serial - 1; // Adjust for Excel serial number starting from 1
-
-    // If the serial number corresponds to a date later than February 28, 1900, adjust the day difference
-    if (dayDifference > (leapDayDateTime - baseDateTime) / perDayMilliseconds) {
-        dayDifference -= 1;
-    }
-
-    if (dayDifference < 0) {
-        dayDifference = serial;
-    }
-
-    return new Date(baseDateTime + dayDifference * perDayMilliseconds);
-}
 
 export function formatDateDefault(date: Date): string {
     // Get the year from the date object
@@ -150,12 +81,63 @@ export function isValidDateStr(dateStr: string): boolean {
     return dateStrPad === reconstructedDateStr;
 }
 
-export function parseFormattedDate(value: string) {
-    return numfmt.parseDate(value);
+export function parseFormattedDate(value: string, options?: { dateSystem?: DateSystem }) {
+    return numfmt.parseDate(value, options);
 }
 
-export function parseFormattedTime(value: string) {
-    return numfmt.parseTime(value);
+export function parseFormattedTime(value: string, options?: { dateSystem?: DateSystem }) {
+    return numfmt.parseTime(value, options);
+}
+
+function parseEnglishMonthNameDate(value: string): Date | null {
+    const match = value.trim().match(/^(\d{1,2})\s*([A-Za-z]{3,9})\s*(\d{2,4})$/);
+
+    if (!match) {
+        return null;
+    }
+
+    const [, dayText, monthText, yearText] = match;
+    const monthMap: Record<string, number> = {
+        jan: 0,
+        january: 0,
+        feb: 1,
+        february: 1,
+        mar: 2,
+        march: 2,
+        apr: 3,
+        april: 3,
+        may: 4,
+        jun: 5,
+        june: 5,
+        jul: 6,
+        july: 6,
+        aug: 7,
+        august: 7,
+        sep: 8,
+        sept: 8,
+        september: 8,
+        oct: 9,
+        october: 9,
+        nov: 10,
+        november: 10,
+        dec: 11,
+        december: 11,
+    };
+    const month = monthMap[monthText.toLowerCase()];
+
+    if (month == null) {
+        return null;
+    }
+
+    const day = Number(dayText);
+    const year = Number(yearText.length === 2 ? `20${yearText}` : yearText);
+    const date = new Date(Date.UTC(year, month, day));
+
+    if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month || date.getUTCDate() !== day) {
+        return null;
+    }
+
+    return date;
 }
 
 export function isDate(format: string) {
@@ -184,8 +166,8 @@ const weekendNumberMap: {
 
 export function isValidWeekend(weekend: number | string): boolean {
     // Weekend string values are seven characters long and each character in the string represents a day of the week, starting with Monday.
-    if (typeof weekend === 'string' && /^[0|1]{7}/.test(weekend)) {
-        return true;
+    if (typeof weekend === 'string') {
+        return weekend.length === 7 && /^[01]{7}$/.test(weekend);
     }
 
     if (weekendNumberMap[Number(weekend)]) {
@@ -200,7 +182,7 @@ export function getWeekendArray(weekend: number | string): number[] {
         return [];
     }
 
-    if (typeof weekend === 'string' && /^[0|1]{7}/.test(weekend)) {
+    if (typeof weekend === 'string') {
         // 1 represents a non-workday and 0 represents a workday. Only the characters 1 and 0 are permitted in the string. Using 1111111 will always return 0.
         const result = [];
 
@@ -220,40 +202,40 @@ export function getWeekendArray(weekend: number | string): number[] {
     return weekendNumberMap[Number(weekend)] || [];
 }
 
-export function countWorkingDays(startDateSerialNumber: number, endDateSerialNumber: number, weekend: number | string = 1, holidays?: number[]): number {
+export function countWorkingDays(startDateSerialNumber: number, endDateSerialNumber: number, weekend: number | string = 1, holidays?: number[], dateSystem = DateSystem.Date1900): number {
     const weekendArray = getWeekendArray(weekend);
 
     const start = Math.floor(startDateSerialNumber);
     const end = Math.floor(endDateSerialNumber);
-    const startSerialNumber = end > start ? start : end;
-
-    let workingDays = 0;
-
-    const daysDiff = Math.abs(Math.floor(endDateSerialNumber) - Math.floor(startDateSerialNumber)) + 1;
-
-    for (let i = 0; i < daysDiff; i++) {
-        const currentDateSerialNumber = startSerialNumber + i;
-
-        if (holidays && holidays.length > 0 && holidays.some((item) => Math.floor(item) === currentDateSerialNumber)) {
-            continue;
+    const first = Math.min(start, end);
+    const last = Math.max(start, end);
+    const days = last - first + 1;
+    const isWeekday = (serial: number) => !weekendArray.includes(getWeekDayByDateSerialNumber(serial, dateSystem));
+    let workingDays = Math.floor(days / 7) * (7 - weekendArray.length);
+    for (let serial = first; serial < first + days % 7; serial++) {
+        if (isWeekday(serial)) {
+            workingDays++;
         }
-
-        const weekDay = getWeekDayByDateSerialNumber(currentDateSerialNumber);
-
-        if (weekendArray.includes(weekDay)) {
-            continue;
-        }
-
-        workingDays++;
     }
-
-    return end >= start ? workingDays : -workingDays;
+    const excluded = new Set<number>();
+    for (const holiday of holidays ?? []) {
+        const serial = Math.floor(holiday);
+        if (serial >= first && serial <= last && isWeekday(serial)) {
+            excluded.add(serial);
+        }
+    }
+    const count = workingDays - excluded.size;
+    return end >= start ? count : -count;
 }
 
-export function getDateSerialNumberByWorkingDays(startDateSerialNumber: number, workingDays: number, weekend: number | string = 1, holidays?: number[]): (number | ErrorValueObject) {
+export function getDateSerialNumberByWorkingDays(startDateSerialNumber: number, workingDays: number, weekend: number | string = 1, holidays?: number[], dateSystem = DateSystem.Date1900): number | ErrorValueObject {
     const weekendArray = getWeekendArray(weekend);
 
     const _startDateSerialNumber = Math.floor(startDateSerialNumber);
+    const maxSerial = getDateSystemMaxSerial(dateSystem);
+    if (workingDays < -_startDateSerialNumber || workingDays > maxSerial - _startDateSerialNumber) {
+        return ErrorValueObject.create(ErrorType.NUM);
+    }
     let targetDateSerialNumber = _startDateSerialNumber;
 
     let days = Math.abs(workingDays);
@@ -261,7 +243,7 @@ export function getDateSerialNumberByWorkingDays(startDateSerialNumber: number, 
     for (let i = 1; i <= days; i++) {
         const currentDateSerialNumber = workingDays < 0 ? _startDateSerialNumber - i : _startDateSerialNumber + i;
 
-        if (currentDateSerialNumber < 0) {
+        if (currentDateSerialNumber < 0 || currentDateSerialNumber > maxSerial) {
             return ErrorValueObject.create(ErrorType.NUM);
         }
 
@@ -270,7 +252,7 @@ export function getDateSerialNumberByWorkingDays(startDateSerialNumber: number, 
             continue;
         }
 
-        const weekDay = getWeekDayByDateSerialNumber(currentDateSerialNumber);
+        const weekDay = getWeekDayByDateSerialNumber(currentDateSerialNumber, dateSystem);
 
         if (weekendArray.includes(weekDay)) {
             days++;
@@ -283,60 +265,94 @@ export function getDateSerialNumberByWorkingDays(startDateSerialNumber: number, 
     return targetDateSerialNumber;
 }
 
-export function getDateSerialNumberByObject(serialNumberObject: BaseValueObject): (ErrorValueObject | number) {
+export function getDateSerialNumberByObject(
+    serialNumberObject: BaseValueObject,
+    dateSystem?: DateSystem,
+    allowLastDayTime = false
+): ErrorValueObject | number {
     if (serialNumberObject.isError()) {
         return serialNumberObject as ErrorValueObject;
     }
 
     const dateValue = serialNumberObject.getValue();
+    const maxSerial = getDateSystemMaxSerial(dateSystem);
+    let serial: number;
 
     if (serialNumberObject.isString()) {
-        let dateSerial: any;
-
-        if (parseFormattedDate(`${dateValue}`)) {
-            dateSerial = parseFormattedDate(`${dateValue}`)!.v;
-        } else if (parseFormattedTime(`${dateValue}`)) {
-            dateSerial = parseFormattedTime(`${dateValue}`)!.v;
+        const options = { dateSystem };
+        const input = String(dateValue);
+        const parsed = parseFormattedDate(input, options) ?? parseFormattedTime(input, options);
+        const date = parsed == null ? parseEnglishMonthNameDate(input) : null;
+        if (parsed) {
+            serial = parsed.v;
+        } else if (date) {
+            serial = excelDateTimeSerial(date, dateSystem);
         } else if (isRealNum(dateValue)) {
-            dateSerial = +dateValue;
+            serial = +dateValue;
         } else {
             return ErrorValueObject.create(ErrorType.VALUE);
         }
-
-        if (dateSerial instanceof Date) {
-            dateSerial = excelDateTimeSerial(dateSerial);
-        }
-
-        if (+dateSerial < 0 || +dateSerial > 2958465) { // 2958465 = 9999/12/31
-            return ErrorValueObject.create(ErrorType.NUM);
-        }
-
-        return +dateSerial;
     } else {
-        const dateSerial = +serialNumberObject.getValue();
-
-        if (dateSerial < 0 || dateSerial > 2958465) { // 2958465 = 9999/12/31
-            return ErrorValueObject.create(ErrorType.NUM);
-        }
-
-        return dateSerial;
+        serial = +dateValue;
     }
+    if (serial < 0 || (allowLastDayTime ? serial >= maxSerial + 1 : serial > maxSerial)) {
+        return ErrorValueObject.create(ErrorType.NUM);
+    }
+    return serial;
 }
 
-export function getWeekDayByDateSerialNumber(dateSerialNumber: number): number {
-    // special date 1900-02-29(serialNumber = 60)
-    const isDate19000229 = Math.floor(dateSerialNumber) === 60;
+export function getWeekDayByDateSerialNumber(dateSerialNumber: number, dateSystem = DateSystem.Date1900): number {
+    const offset = dateSystem === DateSystem.Date1904 ? 5 : 6;
+    return ((Math.floor(dateSerialNumber) + offset) % 7 + 7) % 7;
+}
 
-    let date = excelSerialToDate(dateSerialNumber);
+/**
+ * Returns the serial number of the Monday that starts ISO 8601 week 1 of the given year.
+ *
+ * Week 1 is the week that contains the first Thursday of the year, so it starts on or before
+ * 1 January when the year starts on Monday to Thursday, and in the last days of December of the
+ * previous year when it starts on Friday to Sunday.
+ */
+function getIsoWeekStartSerialNumber(year: number, dateSystem: DateSystem): number {
+    const yearStartSerialNumber = excelDateSerial(new Date(Date.UTC(year, 0, 1)), dateSystem);
+    const yearStartWeekDay = getWeekDayByDateSerialNumber(yearStartSerialNumber, dateSystem);
 
-    const leapDayDateTime = Date.UTC(1900, 1, 28); // February 28, 1900, UTC
-    const dateTime = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
-
-    if (!isDate19000229 && dateTime <= leapDayDateTime) {
-        date = new Date(dateTime - perDayMilliseconds);
+    if (yearStartWeekDay === 0) {
+        // 1 January is a Sunday, which still belongs to the last week of the previous year.
+        return yearStartSerialNumber + 1;
     }
 
-    return date.getUTCDay();
+    if (yearStartWeekDay <= 4) {
+        return yearStartSerialNumber - (yearStartWeekDay - 1);
+    }
+
+    return yearStartSerialNumber + (8 - yearStartWeekDay);
+}
+
+/**
+ * Returns the ISO 8601 week number of a date serial, the value of `ISOWEEKNUM` and
+ * `WEEKNUM(date, 21)`. The time fraction is ignored so a date-time keeps the week of its day.
+ */
+export function getIsoWeekNumber(dateSerialNumber: number, dateSystem = DateSystem.Date1900): number {
+    const serialNumber = Math.floor(dateSerialNumber);
+    const date = excelSerialToDate(serialNumber, dateSystem);
+    // Serial 0 is Excel's 1900-01-00, which is kept in the 1900 calendar year.
+    const currentYear = dateSystem === DateSystem.Date1900 && serialNumber === 0 ? 1900 : date.getUTCFullYear();
+
+    let weekStartSerialNumber = getIsoWeekStartSerialNumber(currentYear, dateSystem);
+
+    if (serialNumber < weekStartSerialNumber) {
+        weekStartSerialNumber = getIsoWeekStartSerialNumber(currentYear - 1, dateSystem);
+    } else if (date.getUTCMonth() === 11) {
+        // The last days of December belong to week 1 of the next year when it starts Monday to Thursday.
+        const nextYearWeekStartSerialNumber = getIsoWeekStartSerialNumber(currentYear + 1, dateSystem);
+
+        if (serialNumber >= nextYearWeekStartSerialNumber) {
+            return 1;
+        }
+    }
+
+    return Math.floor((serialNumber - weekStartSerialNumber) / 7) + 1;
 }
 
 interface ITwoDateDaysType {
@@ -344,14 +360,14 @@ interface ITwoDateDaysType {
     yearDays: number;
 }
 
-export function getTwoDateDaysByBasis(startDateSerialNumber: number, endDateSerialNumber: number, basis: number): ITwoDateDaysType {
+export function getTwoDateDaysByBasis(startDateSerialNumber: number, endDateSerialNumber: number, basis: number, dateSystem = DateSystem.Date1900): ITwoDateDaysType {
     switch (basis) {
         case 0:
             // U.S. (NASD) method 30/360.
-            return getDaysByNASD(startDateSerialNumber, endDateSerialNumber);
+            return getDaysByNASD(startDateSerialNumber, endDateSerialNumber, dateSystem);
         case 1:
             // Actual/actual
-            return getDaysByActual(startDateSerialNumber, endDateSerialNumber);
+            return getDaysByActual(startDateSerialNumber, endDateSerialNumber, dateSystem);
         case 2:
             // Actual/360
             return {
@@ -366,7 +382,7 @@ export function getTwoDateDaysByBasis(startDateSerialNumber: number, endDateSeri
             };
         case 4:
             // European method 30/360.
-            return getDaysByEuropean(startDateSerialNumber, endDateSerialNumber);
+            return getDaysByEuropean(startDateSerialNumber, endDateSerialNumber, dateSystem);
         default:
             return {
                 days: Math.abs(endDateSerialNumber - startDateSerialNumber),
@@ -375,32 +391,92 @@ export function getTwoDateDaysByBasis(startDateSerialNumber: number, endDateSeri
     }
 }
 
-function getDaysByNASD(startDateSerialNumber: number, endDateSerialNumber: number): ITwoDateDaysType {
-    const startDateDate = excelSerialToDate(startDateSerialNumber);
-    const startYear = startDateSerialNumber > 0 ? startDateDate.getUTCFullYear() : 1900;
-    const startMonth = startDateSerialNumber > 0 ? startDateDate.getUTCMonth() + 1 : 1;
-    let startDay = startDateSerialNumber > 0 ? startDateDate.getUTCDate() : 0;
+/** Financial scalars retain their own Boolean and omitted-argument rules. */
+export function getFinancialNumberByObject(value: BaseValueObject, dateSystem = DateSystem.Date1900): number | ErrorValueObject {
+    if (value.isError()) return value as ErrorValueObject;
+    if (value.isBoolean()) return ErrorValueObject.create(ErrorType.VALUE);
+    if (value.isNull()) return (value as NullValueObject).isOmitted() ? ErrorValueObject.create(ErrorType.NA) : 0;
+    const parsed = value.isString() ? value.withDateSystem(dateSystem).convertToNumberObjectValue() : value;
+    if (parsed.isError()) return parsed as ErrorValueObject;
+    const number = Number(parsed.getValue());
+    if (!Number.isFinite(number)) return ErrorValueObject.create(ErrorType.VALUE);
+    return number;
+}
 
-    let endDateDate = excelSerialToDate(endDateSerialNumber);
-    let endYear = endDateSerialNumber > 0 ? endDateDate.getUTCFullYear() : 1900;
-    let endMonth = endDateSerialNumber > 0 ? endDateDate.getUTCMonth() + 1 : 1;
-    let endDay = endDateSerialNumber > 0 ? endDateDate.getUTCDate() : 0;
+/** Converts a financial date while preserving Excel's numeric versus text path. */
+export function getFinancialDateSerialNumberByObject(value: BaseValueObject, dateSystem = DateSystem.Date1900): number | ErrorValueObject {
+    if (value.isBoolean()) return ErrorValueObject.create(ErrorType.VALUE);
+    const serial = getFinancialNumberByObject(value, dateSystem);
+    if (typeof serial !== 'number') return serial;
+    const day = Math.floor(serial);
+    if (day < 0 || day > getDateSystemMaxSerial(dateSystem)) return ErrorValueObject.create(ErrorType.NUM);
+    return day + (dateSystem === DateSystem.Date1904 && !value.isString() ? 1462 : 0);
+}
+
+/** YEARFRAC's day-count convention is also used by the simple security functions. */
+export function getYearFraction(first: number, last: number, basis: number, dateSystem = DateSystem.Date1900): number {
+    const start = Math.min(first, last);
+    const end = Math.max(first, last);
+    // Calendar-dependent bases cannot decompose dates beyond Excel's last year.
+    if ((basis === 1 || ((basis === 0 || basis === 4) && start !== end)) && end > getDateSystemMaxSerial(dateSystem)) return NaN;
+    if (start === end) return 0;
+    let { days, yearDays } = getTwoDateDaysByBasis(start, end, basis, dateSystem);
+    if (basis === 0 || basis === 4) {
+        const [startYear, startMonth, originalDay] = getFinancialDateParts(start, dateSystem);
+        const [endYear, endMonth, originalEndDay] = getFinancialDateParts(end, dateSystem);
+        let startDay = Math.min(originalDay, 30);
+        let endDay = originalEndDay;
+        if (basis === 4) {
+            endDay = Math.min(endDay, 30);
+        } else {
+            if (endDay === 31 && originalDay >= 30) endDay = 30;
+            if (startMonth === 2 && originalDay === getDaysInMonth(startYear, 1)) {
+                startDay = 30;
+                if (endMonth === 2 && endDay === getDaysInMonth(endYear, 1)) endDay = 30;
+            }
+        }
+        days = (endYear - startYear) * 360 + (endMonth - startMonth) * 30 + endDay - startDay;
+    }
+    return days / yearDays;
+}
+
+function getFinancialDateParts(serial: number, dateSystem: DateSystem): [number, number, number] {
+    if (dateSystem === DateSystem.Date1900) {
+        if (serial === 0) return [1900, 1, 0];
+        if (serial === 60) return [1900, 2, 29];
+    }
+    const date = excelSerialToDate(serial, dateSystem);
+    return [date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate()];
+}
+
+function getDaysByNASD(startDateSerialNumber: number, endDateSerialNumber: number, dateSystem: DateSystem): ITwoDateDaysType {
+    const startDateDate = excelSerialToDate(startDateSerialNumber, dateSystem);
+    const startIsDate1900SerialZero = dateSystem === DateSystem.Date1900 && startDateSerialNumber === 0;
+    const startYear = startIsDate1900SerialZero ? 1900 : startDateDate.getUTCFullYear();
+    const startMonth = startIsDate1900SerialZero ? 1 : startDateDate.getUTCMonth() + 1;
+    let startDay = startIsDate1900SerialZero ? 0 : startDateDate.getUTCDate();
+
+    let endDateDate = excelSerialToDate(endDateSerialNumber, dateSystem);
+    const endIsDate1900SerialZero = dateSystem === DateSystem.Date1900 && endDateSerialNumber === 0;
+    let endYear = endIsDate1900SerialZero ? 1900 : endDateDate.getUTCFullYear();
+    let endMonth = endIsDate1900SerialZero ? 1 : endDateDate.getUTCMonth() + 1;
+    let endDay = endIsDate1900SerialZero ? 0 : endDateDate.getUTCDate();
+
+    const startIsLastDayOfFebruary = startMonth === 2 && startDay === getDaysInMonth(startYear, startMonth - 1);
 
     // If the starting date is the last day of a month, it becomes equal to the 30th day of the same month.
     // If the ending date is the last day of a month and the starting date is earlier than the 30th day of a month, the ending date becomes equal to the 1st day of the next month; otherwise the ending date becomes equal to the 30th day of the same month.
-    if (startMonth === 2) {
-        const startDateAfterDay = excelSerialToDate(startDateSerialNumber + 1);
-
-        if (startDateAfterDay.getUTCMonth() + 1 === 3) {
-            startDay = 30;
-        }
+    if (startIsLastDayOfFebruary) {
+        startDay = 30;
     } else if (startDay === 31) {
         startDay = 30;
     }
 
-    if (endDay === 31) {
+    if (endMonth === 2 && endDay === getDaysInMonth(endYear, endMonth - 1) && startIsLastDayOfFebruary) {
+        endDay = 30;
+    } else if (endDay === 31) {
         if (startDay < 30) {
-            endDateDate = excelSerialToDate(endDateSerialNumber + 1);
+            endDateDate = excelSerialToDate(endDateSerialNumber + 1, dateSystem);
             endYear = endDateDate.getUTCFullYear();
             endMonth = endDateDate.getUTCMonth() + 1;
             endDay = endDateDate.getUTCDate();
@@ -421,57 +497,43 @@ function getDaysByNASD(startDateSerialNumber: number, endDateSerialNumber: numbe
     };
 }
 
-function getDaysByActual(startDateSerialNumber: number, endDateSerialNumber: number): ITwoDateDaysType {
-    const startDateDate = excelSerialToDate(startDateSerialNumber);
-    const startYear = startDateSerialNumber > 0 ? startDateDate.getUTCFullYear() : 1900;
-
-    const endDateDate = excelSerialToDate(endDateSerialNumber);
-    const endYear = endDateSerialNumber > 0 ? endDateDate.getUTCFullYear() : 1900;
-
-    const totalDays = Math.abs(endDateSerialNumber - startDateSerialNumber);
-    const totalYear = Math.abs(endYear - startYear) + 1;
-
-    let startYearFirstDaySerialNumber;
-    let endYearLastDaySerialNumber;
-
-    if (endYear < startYear) {
-        const startYearFirstDay = new Date(Date.UTC(endYear, 0, 1));
-        const endYearLastDay = new Date(Date.UTC(startYear, 11, 31));
-
-        startYearFirstDaySerialNumber = excelDateSerial(startYearFirstDay);
-        endYearLastDaySerialNumber = excelDateSerial(endYearLastDay);
-
-        if (endYear === 1900) { // Special handle. excel 1900 days = 365, 1900/12/31 SerialNumber = 366. so start add 1
-            startYearFirstDaySerialNumber += 1;
-        }
-    } else {
-        const startYearFirstDay = new Date(Date.UTC(startYear, 0, 1));
-        const endYearLastDay = new Date(Date.UTC(endYear, 11, 31));
-
-        startYearFirstDaySerialNumber = excelDateSerial(startYearFirstDay);
-        endYearLastDaySerialNumber = excelDateSerial(endYearLastDay);
-
-        if (startYear === 1900) { // Special handle. excel 1900 days = 365, 1900/12/31 SerialNumber = 366. so start add 1
-            startYearFirstDaySerialNumber += 1;
-        }
+function getDaysByActual(start: number, end: number, dateSystem: DateSystem): ITwoDateDaysType {
+    const earlier = Math.min(start, end);
+    const later = Math.max(start, end);
+    const startDate = excelSerialToDate(earlier, dateSystem);
+    const endDate = excelSerialToDate(later, dateSystem);
+    const startZero = dateSystem === DateSystem.Date1900 && earlier === 0;
+    const endZero = dateSystem === DateSystem.Date1900 && later === 0;
+    const startYear = startZero ? 1900 : startDate.getUTCFullYear();
+    const endYear = endZero ? 1900 : endDate.getUTCFullYear();
+    const startMonth = startZero ? 1 : startDate.getUTCMonth() + 1;
+    const endMonth = endZero ? 1 : endDate.getUTCMonth() + 1;
+    const startDay = startZero ? 0 : startDate.getUTCDate();
+    const endDay = endZero ? 0 : endDate.getUTCDate();
+    const days = later - earlier;
+    if (startYear === endYear) return { days, yearDays: isLeapYear(startYear) ? 366 : 365 };
+    if (endYear === startYear + 1 && (endMonth < startMonth || (endMonth === startMonth && endDay <= startDay))) {
+        const containsLeapDay = (isLeapYear(startYear) && startMonth <= 2)
+            || (isLeapYear(endYear) && (endMonth > 2 || (endMonth === 2 && endDay === 29)));
+        return { days, yearDays: containsLeapDay ? 366 : 365 };
     }
-
-    return {
-        days: totalDays,
-        yearDays: (endYearLastDaySerialNumber - startYearFirstDaySerialNumber + 1) / totalYear,
-    };
+    let totalYearDays = 0;
+    for (let year = startYear; year <= endYear; year++) totalYearDays += isLeapYear(year) ? 366 : 365;
+    return { days, yearDays: totalYearDays / (endYear - startYear + 1) };
 }
 
-function getDaysByEuropean(startDateSerialNumber: number, endDateSerialNumber: number): ITwoDateDaysType {
-    const startDateDate = excelSerialToDate(startDateSerialNumber);
-    const startYear = startDateSerialNumber > 0 ? startDateDate.getUTCFullYear() : 1900;
-    const startMonth = startDateSerialNumber > 0 ? startDateDate.getUTCMonth() + 1 : 1;
-    let startDay = startDateSerialNumber > 0 ? startDateDate.getUTCDate() : 0;
+function getDaysByEuropean(startDateSerialNumber: number, endDateSerialNumber: number, dateSystem: DateSystem): ITwoDateDaysType {
+    const startDateDate = excelSerialToDate(startDateSerialNumber, dateSystem);
+    const startIsDate1900SerialZero = dateSystem === DateSystem.Date1900 && startDateSerialNumber === 0;
+    const startYear = startIsDate1900SerialZero ? 1900 : startDateDate.getUTCFullYear();
+    const startMonth = startIsDate1900SerialZero ? 1 : startDateDate.getUTCMonth() + 1;
+    let startDay = startIsDate1900SerialZero ? 0 : startDateDate.getUTCDate();
 
-    const endDateDate = excelSerialToDate(endDateSerialNumber);
-    const endYear = endDateSerialNumber > 0 ? endDateDate.getUTCFullYear() : 1900;
-    const endMonth = endDateSerialNumber > 0 ? endDateDate.getUTCMonth() + 1 : 1;
-    let endDay = endDateSerialNumber > 0 ? endDateDate.getUTCDate() : 0;
+    const endDateDate = excelSerialToDate(endDateSerialNumber, dateSystem);
+    const endIsDate1900SerialZero = dateSystem === DateSystem.Date1900 && endDateSerialNumber === 0;
+    const endYear = endIsDate1900SerialZero ? 1900 : endDateDate.getUTCFullYear();
+    const endMonth = endIsDate1900SerialZero ? 1 : endDateDate.getUTCMonth() + 1;
+    let endDay = endIsDate1900SerialZero ? 0 : endDateDate.getUTCDate();
 
     // Starting dates and ending dates that occur on the 31st day of a month become equal to the 30th day of the same month.
     if (startDay === 31) {
@@ -514,14 +576,14 @@ export function getDaysInYear(year: number): number {
     return isLeapYear1900(year) ? 366 : 365;
 }
 
-export function getNormalYearDaysByBasis(dateSerialNumber: number, basis: number): number {
+export function getNormalYearDaysByBasis(dateSerialNumber: number, basis: number, dateSystem = DateSystem.Date1900): number {
     switch (basis) {
         case 0:
         case 2:
         case 4:
             return 360;
         case 1:
-            return getDaysInYear(excelSerialToDate(dateSerialNumber).getUTCFullYear());
+            return getDaysInYear(excelSerialToDate(dateSerialNumber, dateSystem).getUTCFullYear());
         case 3:
             return 365;
         default:

@@ -17,22 +17,29 @@
 import type enUS from './en-US';
 
 const locale: typeof enUS = {
-    'sheets-filter': {
+    'sheets-filter-ui': {
         toolbar: {
             'smart-toggle-filter-tooltip': 'Inverser le filtre',
             'clear-filter-criteria': 'Effacer les conditions de filtre',
             're-calc-filter-conditions': 'Recalculer les conditions de filtre',
         },
-        command: {
-            'not-valid-filter-range': 'La plage sélectionnée n\'a qu\'une seule ligne et n\'est pas valide pour le filtre.',
-        },
         shortcut: {
             'smart-toggle-filter': 'Inverser le filtre',
+        },
+        permission: {
+            filterErr: 'La plage est protégée et vous n\'avez pas l\'autorisation de filtrer. Pour filtrer, veuillez contacter le créateur.',
         },
         panel: {
             'clear-filter': 'Effacer le filtre',
             cancel: 'Annuler',
             confirm: 'Confirmer',
+            mobile: {
+                resize: 'Redimensionner le panneau de filtre',
+                back: 'Retour',
+                column: 'Colonne {0}',
+                'previous-column': 'Colonne précédente',
+                'next-column': 'Colonne suivante',
+            },
             'by-values': 'Par valeurs',
             'by-colors': 'Par couleurs',
             'filter-by-cell-fill-color': 'Filtrer par couleur de remplissage de cellule',
@@ -42,6 +49,8 @@ const locale: typeof enUS = {
             'filter-only': 'Filtrer uniquement',
             'search-placeholder': 'Utilisez un espace pour séparer les mots-clés',
             'select-all': 'Tout sélectionner',
+            'clear-selection': 'Effacer la sélection',
+            'selection-count': 'Sélection : {0} sur {1}',
             'input-values-placeholder': 'Saisir des valeurs',
             and: 'ET',
             or: 'OU',
@@ -67,9 +76,6 @@ const locale: typeof enUS = {
             between: 'Entre',
             'not-between': 'Pas entre',
             custom: 'Personnalisé',
-        },
-        msg: {
-            'filter-header-forbidden': 'Vous ne pouvez pas déplacer la ligne d\'en-tête d\'un filtre.',
         },
         date: {
             1: 'Jan',

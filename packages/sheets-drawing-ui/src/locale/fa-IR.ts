@@ -17,8 +17,16 @@
 import type enUS from './en-US';
 
 const locale: typeof enUS = {
-    sheetImage: {
+    'sheets-drawing-ui': {
         title: 'تصویر',
+        backgroundImage: {
+            title: 'تصویر پس‌زمینه',
+            add: 'افزودن تصویر پس‌زمینه',
+            delete: 'حذف تصویر پس‌زمینه',
+        },
+        uploadLoading: {
+            loading: 'در حال بارگیری...، باقی مانده',
+        },
 
         upload: {
             float: 'شناور کردن تصویر',
@@ -42,32 +50,46 @@ const locale: typeof enUS = {
             saving: 'در حال ذخیره...',
             error: 'ذخیره تصاویر سلول ناموفق بود',
         },
-    },
-    'image-popup': {
-        replace: 'تعویض',
-        delete: 'حذف',
-        edit: 'ویرایش',
-        crop: 'کراپ',
-        reset: 'بازنشانی اندازه',
-        flipH: 'چرخش افقی',
-        flipV: 'چرخش عمودی',
-    },
-    'drawing-anchor': {
-        title: 'خواص لنگر',
-        both: 'جابه‌جایی و تغییر اندازه با سلول‌ها',
-        position: 'جابه‌جایی اما تغییر اندازه نکردن با سلول‌ها',
-        none: 'جابه‌جایی یا تغییر اندازه نکردن با سلول‌ها',
-    },
-    'update-status': {
-        exceedMaxSize: 'اندازه تصویر از حد مجاز فراتر رفته است، حد مجاز {0}M است',
-        invalidImageType: 'نوع تصویر نامعتبر است',
-        exceedMaxCount: 'فقط {0} تصویر می‌توانند همزمان آپلود شوند',
-        invalidImage: 'تصویر نامعتبر است',
-    },
-    'cell-image': {
-        pasteTitle: 'چسباندن به عنوان تصویر سلول',
-        pasteContent: 'چسباندن تصویر سلول محتوای موجود سلول را پاک خواهد کرد، ادامه چسباندن',
-        pasteError: 'کپی و چسباندن تصویر سلول در این واحد پشتیبانی نمی‌شود',
+        'image-popup': {
+            delete: 'حذف',
+            edit: 'ویرایش',
+            crop: 'کراپ',
+            reset: 'بازنشانی اندازه',
+            flipH: 'چرخش افقی',
+            flipV: 'چرخش عمودی',
+        },
+        'update-status': {
+            exceedMaxSize: 'اندازه تصویر از حد مجاز فراتر رفته است، حد مجاز {0}M است',
+            invalidImageType: 'نوع تصویر نامعتبر است',
+            exceedMaxCount: 'فقط {0} تصویر می‌توانند همزمان آپلود شوند',
+            invalidImage: 'تصویر نامعتبر است',
+        },
+        'image-transparency': {
+            title: 'شفافیت',
+        },
+        'drawing-anchor': {
+            title: 'خواص لنگر',
+            both: 'جابه‌جایی و تغییر اندازه با سلول‌ها',
+            position: 'جابه‌جایی اما تغییر اندازه نکردن با سلول‌ها',
+            none: 'جابه‌جایی یا تغییر اندازه نکردن با سلول‌ها',
+        },
+        'cell-image': {
+            pasteTitle: 'چسباندن به عنوان تصویر سلول',
+            pasteContent: 'چسباندن تصویر سلول محتوای موجود سلول را پاک خواهد کرد، ادامه چسباندن',
+        },
+        permission: {
+            dialog: {
+                editErr: 'شما اجازهٔ ویرایش اشیای این کاربرگ را ندارید. اگر به ویرایش آن‌ها نیاز دارید، با سازنده تماس بگیرید.',
+            },
+        },
+        shortcut: {
+            'drawing-view': 'نمای طراحی',
+            'drawing-move-down': 'جابه‌جایی طراحی به پایین',
+            'drawing-move-up': 'جابه‌جایی طراحی به بالا',
+            'drawing-move-left': 'جابه‌جایی طراحی به چپ',
+            'drawing-move-right': 'جابه‌جایی طراحی به راست',
+            'drawing-delete': 'حذف طراحی',
+        },
     },
 };
 

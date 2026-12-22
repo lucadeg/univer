@@ -15,15 +15,23 @@
  */
 
 import type { Nullable } from '@univerjs/core';
+import { DataStreamTreeNodeType } from '@univerjs/core';
 import type { IDocumentSkeletonPage } from '../../../../basics/i-document-skeleton-cached';
 import type { ISectionBreakConfig } from '../../../../basics/interfaces';
 import type { DataStreamTreeNode } from '../../view-model/data-stream-tree-node';
 import type { DocumentViewModel } from '../../view-model/document-view-model';
 import type { ILayoutContext } from '../tools';
-import { DataStreamTreeNodeType } from '@univerjs/core';
-import { createSkeletonPage } from '../model/page';
+import { createSkeletonPage, getNextSkeletonPageNumber } from '../model/page';
+import { FloatObjectType } from '../tools';
 import { dealWithBlockError } from './block-error';
+import { appendColumnGroupBlockLine, createColumnGroupSkeleton } from './column';
 import { dealWidthParagraph } from './paragraph/paragraph-layout';
+
+export interface IDealWithSectionOptions {
+    startParagraphIndex?: number;
+    maxParagraphs?: number;
+    reuseParagraph?: (paragraph: DataStreamTreeNode, page: IDocumentSkeletonPage) => boolean;
+}
 
 export function dealWithSection(
     ctx: ILayoutContext,
@@ -31,12 +39,13 @@ export function dealWithSection(
     sectionNode: DataStreamTreeNode,
     curPage: IDocumentSkeletonPage,
     sectionBreakConfig: ISectionBreakConfig,
-    layoutAnchor: Nullable<number>
+    layoutAnchor: Nullable<number>,
+    options?: IDealWithSectionOptions
 ) {
     const allCurrentSkeletonPages: IDocumentSkeletonPage[] = [];
     const renderedBlockIdMap = new Map<string, boolean>();
 
-    let paragraphStartIndex = 0;
+    let paragraphStartIndex = options?.startParagraphIndex ?? 0;
 
     if (layoutAnchor != null) {
         const { startIndex, endIndex } = sectionNode;
@@ -51,12 +60,16 @@ export function dealWithSection(
         }
     }
 
-    for (let i = paragraphStartIndex; i < sectionNode.children.length; i++) {
+    const paragraphEndIndex = Math.min(
+        sectionNode.children.length,
+        paragraphStartIndex + (options?.maxParagraphs ?? Number.POSITIVE_INFINITY)
+    );
+
+    for (let i = paragraphStartIndex; i < paragraphEndIndex; i++) {
         const paragraphNode = sectionNode.children[i];
-        // const { paragraph, table, tableOfContents, blockType, customBlock, blockId } = block;
-        // if (preRenderedBlockIdMap?.get(blockId)) {
-        //     continue;
-        // }
+        if (viewModel.getCollapsedHeadingAtOffset(paragraphNode.startIndex)) {
+            continue;
+        }
         let skeletonPages: IDocumentSkeletonPage[] = [];
         let currentPageCache = curPage;
         if (allCurrentSkeletonPages.length > 0) {
@@ -65,21 +78,47 @@ export function dealWithSection(
 
         if (paragraphNode.nodeType === DataStreamTreeNodeType.PARAGRAPH) {
             // Paragraph
-            if (ctx.paragraphsOpenNewPage.has(paragraphNode.endIndex)) {
+            // Opening the anchor paragraph on a new page is a one-shot relayout instruction.
+            // Keeping it would advance the paragraph by one more page on every dirty-layout retry.
+            if (
+                ctx.paragraphsOpenNewPage.delete(paragraphNode.endIndex) &&
+                currentPageCache.sections.some((section) => section.columns.some((column) => column.lines.length > 0))
+            ) {
                 currentPageCache = createSkeletonPage(
                     ctx,
                     sectionBreakConfig,
                     ctx.skeletonResourceReference,
-                    currentPageCache.pageNumber + 1
+                    getNextSkeletonPageNumber(currentPageCache, sectionBreakConfig),
+                    undefined,
+                    currentPageCache
                 );
             }
-            skeletonPages = dealWidthParagraph(
+            skeletonPages = options?.reuseParagraph?.(paragraphNode, currentPageCache)
+                ? [currentPageCache]
+                : dealWidthParagraph(
+                    ctx,
+                    viewModel,
+                    paragraphNode,
+                    currentPageCache,
+                    sectionBreakConfig,
+                    sectionNode.children[i + 1]?.nodeType === DataStreamTreeNodeType.PARAGRAPH
+                        ? sectionNode.children[i + 1]
+                        : undefined
+                );
+        }
+
+        if (paragraphNode.nodeType === DataStreamTreeNodeType.COLUMN_GROUP) {
+            const columnGroupSkeleton = createColumnGroupSkeleton(
                 ctx,
+                currentPageCache,
                 viewModel,
                 paragraphNode,
-                currentPageCache,
                 sectionBreakConfig
             );
+
+            if (columnGroupSkeleton && appendColumnGroupBlockLine(currentPageCache, columnGroupSkeleton)) {
+                skeletonPages = [currentPageCache];
+            }
         }
 
         if (skeletonPages.length === 0) {
@@ -88,7 +127,6 @@ export function dealWithSection(
 
         _pushPage(allCurrentSkeletonPages, skeletonPages);
 
-        // renderedBlockIdMap.set(blockId, true);
         if (ctx.isDirty) {
             break;
         }
@@ -98,17 +136,37 @@ export function dealWithSection(
 
     if (ctx.isDirty && ctx.layoutStartPointer[segmentId] != null) {
         // Rollback the skeleton to the layout start point.
-        _rollbackPages(ctx.layoutStartPointer[segmentId] as number, allCurrentSkeletonPages);
+        rollbackSectionPages(
+            ctx.layoutStartPointer[segmentId] as number,
+            allCurrentSkeletonPages,
+            getRetainedFloatTableIds(ctx, segmentId)
+        );
     }
 
     return {
         pages: allCurrentSkeletonPages,
         renderedBlockIdMap,
+        nextParagraphIndex: paragraphEndIndex,
+        complete: paragraphEndIndex >= sectionNode.children.length,
     };
 }
 
+export function getRetainedFloatTableIds(ctx: ILayoutContext, segmentId: string): Set<string> {
+    const retainedTableIds = new Set<string>();
+    for (const [id, entry] of ctx.floatObjectsCache) {
+        if (entry.floatObject.type === FloatObjectType.TABLE && entry.page.segmentId === segmentId) {
+            retainedTableIds.add(id);
+        }
+    }
+    return retainedTableIds;
+}
+
 // Roll back pages to the state it was in before the dirty paragraph.
-function _rollbackPages(paragraphIndex: number, allCurrentSkeletonPages: IDocumentSkeletonPage[]) {
+export function rollbackSectionPages(
+    paragraphIndex: number,
+    allCurrentSkeletonPages: IDocumentSkeletonPage[],
+    retainedTableIds?: ReadonlySet<string>
+): void {
     let findFirstDirtyLine = false;
     for (let pageIndex = 0; pageIndex < allCurrentSkeletonPages.length; pageIndex++) {
         const page = allCurrentSkeletonPages[pageIndex];
@@ -130,13 +188,15 @@ function _rollbackPages(paragraphIndex: number, allCurrentSkeletonPages: IDocume
                 }
 
                 if (findFirstDirtyLine) {
-                    let columnSplitIndex = column.lines.length ? columnIndex + 1 : columnIndex;
-                    columnSplitIndex = Math.max(columnSplitIndex, 1);
-                    const preColumnIndex = columnSplitIndex - 1;
-                    if (preColumnIndex >= 0) {
-                        section.columns[preColumnIndex].isFull = false;
+                    // Reflow invalidates line content. Later columns retain their section-defined widths and offsets.
+                    if (column.lines.length === 0 && columnIndex > 0) {
+                        section.columns[columnIndex - 1].isFull = false;
                     }
-                    section.columns.splice(columnSplitIndex);
+                    column.isFull = false;
+                    for (let i = columnIndex + 1; i < section.columns.length; i++) {
+                        section.columns[i].lines.length = 0;
+                        section.columns[i].isFull = false;
+                    }
                     break;
                 }
             }
@@ -149,6 +209,14 @@ function _rollbackPages(paragraphIndex: number, allCurrentSkeletonPages: IDocume
         }
 
         if (findFirstDirtyLine) {
+            for (const [tableId, table] of page.skeTables.entries()) {
+                const sourceTableId = table.tableSource?.tableId;
+                const isRetained = retainedTableIds?.has(tableId) === true ||
+                    (sourceTableId != null && retainedTableIds?.has(sourceTableId) === true);
+                if (table.ed >= paragraphIndex && !isRetained) {
+                    page.skeTables.delete(tableId);
+                }
+            }
             // Even if all the rows are removed, leave an empty page with an empty section and column.
             // This is because this keeps the image cache(skeDrawings) on the page.
             const pageSplitIndex = pageIndex + 1;

@@ -20,8 +20,7 @@ import type { UnitModel } from './common/unit';
 import type { LogLevel } from './services/log/log.service';
 import type { DependencyOverride } from './services/plugin/plugin-override';
 import type { Plugin, PluginCtor } from './services/plugin/plugin.service';
-import type { ILocales } from './shared';
-import type { LocaleType } from './types/enum/locale-type';
+import type { ILocales } from './shared/locale';
 import { Injector, touchDependencies } from './common/di';
 import { UniverInstanceType } from './common/unit';
 import { DocumentDataModel } from './docs/data-model/document-data-model';
@@ -38,20 +37,25 @@ import { LocaleService } from './services/locale/locale.service';
 import { DesktopLogService, ILogService } from './services/log/log.service';
 import { MentionIOLocalService } from './services/mention-io/mention-io-local.service';
 import { IMentionIOService } from './services/mention-io/type';
+import { ObjectPermissionService } from './services/permission/object-permission.service';
 import { PermissionService } from './services/permission/permission.service';
 import { IPermissionService } from './services/permission/type';
 import { mergeOverrideWithDependencies } from './services/plugin/plugin-override';
 import { PluginService } from './services/plugin/plugin.service';
+import { RegionService } from './services/region/region.service';
 import { ResourceLoaderService } from './services/resource-loader/resource-loader.service';
 import { IResourceLoaderService } from './services/resource-loader/type';
 import { ResourceManagerService } from './services/resource-manager/resource-manager.service';
 import { IResourceManagerService } from './services/resource-manager/type';
 import { ThemeService } from './services/theme/theme.service';
-import { IUndoRedoService, LocalUndoRedoService } from './services/undoredo/undoredo.service';
+import {
+    DEFAULT_UNDO_REDO_HISTORY_LIMIT,
+    IUndoRedoService,
+    LocalUndoRedoService,
+    UNDO_REDO_HISTORY_LIMIT_CONFIG_KEY,
+} from './services/undoredo/undoredo.service';
 import { UserManagerService } from './services/user-manager/user-manager.service';
-import { DisposableCollection, toDisposable } from './shared';
 import { Workbook } from './sheets/workbook';
-import { SlideDataModel } from './slides/slide-data-model';
 
 export interface IUniverConfig {
     /**
@@ -66,9 +70,14 @@ export interface IUniverConfig {
     darkMode?: boolean;
 
     /**
-     * The locale of the Univer instance.
+     * BCP 47 interface language tag, e.g. en-US.
      */
-    locale?: LocaleType;
+    locale?: string;
+
+    /**
+     * The BCP 47 tag used for regional formatting. It follows locale until explicitly configured.
+     */
+    region?: string;
 
     /**
      * The direction of the Univer instance.
@@ -77,7 +86,7 @@ export interface IUniverConfig {
     direction?: 'ltr' | 'rtl';
 
     /**
-     * The locales to be used
+     * Language packs keyed by BCP 47 tags.
      */
     locales?: ILocales;
 
@@ -91,6 +100,13 @@ export interface IUniverConfig {
      * @default false
      */
     logCommandExecution?: boolean;
+
+    /**
+     * The maximum number of undoable command groups retained for each unit.
+     * Set to `0` to disable undo history.
+     * @default 50
+     */
+    undoRedoHistoryLimit?: number;
 
     /**
      * The override dependencies of the Univer instance.
@@ -113,7 +129,7 @@ export class Univer implements IDisposable {
         return this._injector.get(PluginService);
     }
 
-    private _disposingCallbacks = new DisposableCollection();
+    private readonly _lifecycleService: LifecycleService;
 
     /**
      * Create a Univer instance.
@@ -123,17 +139,24 @@ export class Univer implements IDisposable {
     constructor(config: Partial<IUniverConfig> = {}, parentInjector?: Injector) {
         const injector = this._injector = createUniverInjector(parentInjector, config?.override);
 
-        const { theme, darkMode, locale, locales, direction, logLevel, logCommandExecution } = config;
+        const { theme, darkMode, locale, region, locales, direction, logLevel, logCommandExecution, undoRedoHistoryLimit } = config;
+        const configService = this._injector.get(IConfigService);
         if (theme) this._injector.get(ThemeService).setTheme(theme);
         if (darkMode) this._injector.get(ThemeService).setDarkMode(darkMode);
         if (locales) this._injector.get(LocaleService).load(locales);
-        if (locale) this._injector.get(LocaleService).setLocale(locale);
+        if (locale !== undefined) this._injector.get(LocaleService).setLocale(locale);
+        if (region !== undefined) this._injector.get(RegionService).setRegion(region);
         if (direction) this._injector.get(LocaleService).setDirection(direction);
         if (logLevel) this._injector.get(ILogService).setLogLevel(logLevel);
         if (logCommandExecution !== undefined) {
-            this._injector.get(IConfigService).setConfig(COMMAND_LOG_EXECUTION_CONFIG_KEY, logCommandExecution);
+            configService.setConfig(COMMAND_LOG_EXECUTION_CONFIG_KEY, logCommandExecution);
         }
+        configService.setConfig(
+            UNDO_REDO_HISTORY_LIMIT_CONFIG_KEY,
+            undoRedoHistoryLimit ?? DEFAULT_UNDO_REDO_HISTORY_LIMIT
+        );
 
+        this._lifecycleService = injector.get(LifecycleService);
         this._init(injector);
     }
 
@@ -153,17 +176,20 @@ export class Univer implements IDisposable {
      * @returns To remove this callback function from this Univer instance's on disposing list.
      */
     onDispose(callback: () => void): IDisposable {
-        const d = this._disposingCallbacks.add(toDisposable(callback));
-        return toDisposable(() => d.dispose(true));
+        return this._lifecycleService.onDispose(callback);
     }
 
     dispose(): void {
-        this._disposingCallbacks.dispose();
+        this._lifecycleService.dispose();
         this._injector.dispose();
     }
 
-    setLocale(locale: LocaleType): void {
+    setLocale(locale: string): void {
         this._injector.get(LocaleService).setLocale(locale);
+    }
+
+    setRegion(region: string): void {
+        this._injector.get(RegionService).setRegion(region);
     }
 
     createUnit<T, U extends UnitModel>(type: UniverInstanceType, data: Partial<T>): U {
@@ -173,7 +199,6 @@ export class Univer implements IDisposable {
     private _init(injector: Injector): void {
         this._univerInstanceService.registerCtorForType(UniverInstanceType.UNIVER_SHEET, Workbook);
         this._univerInstanceService.registerCtorForType(UniverInstanceType.UNIVER_DOC, DocumentDataModel);
-        this._univerInstanceService.registerCtorForType(UniverInstanceType.UNIVER_SLIDE, SlideDataModel);
 
         const univerInstanceService = injector.get(IUniverInstanceService) as UniverInstanceService;
         univerInstanceService.__setCreateHandler(
@@ -202,9 +227,8 @@ export class Univer implements IDisposable {
     }
 
     private _tryProgressToReady(): void {
-        const lifecycleService = this._injector.get(LifecycleService);
-        if (lifecycleService.stage < LifecycleStages.Ready) {
-            this._injector.get(LifecycleService).stage = LifecycleStages.Ready;
+        if (this._lifecycleService.stage < LifecycleStages.Ready) {
+            this._lifecycleService.stage = LifecycleStages.Ready;
         }
     }
 
@@ -246,6 +270,7 @@ function createUniverInjector(parentInjector?: Injector, override?: DependencyOv
     const dependencies: Dependency[] = mergeOverrideWithDependencies([
         [ErrorService],
         [LocaleService],
+        [RegionService],
         [ThemeService],
         [LifecycleService],
         [PluginService],
@@ -254,6 +279,7 @@ function createUniverInjector(parentInjector?: Injector, override?: DependencyOv
         // abstract services
         [IUniverInstanceService, { useClass: UniverInstanceService }],
         [IPermissionService, { useClass: PermissionService }],
+        [ObjectPermissionService],
         [ILogService, { useClass: DesktopLogService, lazy: true }],
         [ICommandService, { useClass: CommandService }],
         [IUndoRedoService, { useClass: LocalUndoRedoService, lazy: true }],

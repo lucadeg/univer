@@ -15,15 +15,17 @@
  */
 
 import type { IDisposable } from '@univerjs/core';
-import type { INotificationOptions } from '../../components/notification/Notification';
-
+import { Disposable, Inject, Injector } from '@univerjs/core';
+import { createElement } from 'react';
+import type { INotificationOptions } from '../../views/notification/Notification';
 import type { INotificationService } from './notification.service';
-import { Disposable, Inject, Injector, toDisposable } from '@univerjs/core';
-import { notification, Notification } from '../../components/notification/Notification';
 import { connectInjector } from '../../utils/di';
+import { createNotifications, Notification } from '../../views/notification/Notification';
 import { BuiltInUIPart, IUIPartsService } from '../parts/parts.service';
 
 export class DesktopNotificationService extends Disposable implements INotificationService {
+    private readonly _notifications = createNotifications();
+
     constructor(
         @Inject(Injector) private readonly _injector: Injector,
         @IUIPartsService private readonly _uiPartsService: IUIPartsService
@@ -34,14 +36,20 @@ export class DesktopNotificationService extends Disposable implements INotificat
     }
 
     show(params: INotificationOptions): IDisposable {
-        notification.show(params);
+        return this._notifications.show(params);
+    }
 
-        return toDisposable(() => { /* empty */ });
+    override dispose(): void {
+        this._notifications.dismissAll();
+        super.dispose();
     }
 
     protected _initUIPart(): void {
         this.disposeWithMe(
-            this._uiPartsService.registerComponent(BuiltInUIPart.GLOBAL, () => connectInjector(Notification, this._injector))
+            this._uiPartsService.registerComponent(BuiltInUIPart.GLOBAL, () => connectInjector(
+                () => createElement(Notification, { toasterId: this._notifications.toasterId }),
+                this._injector
+            ))
         );
     }
 }

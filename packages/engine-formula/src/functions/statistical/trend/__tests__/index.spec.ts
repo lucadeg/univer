@@ -14,17 +14,22 @@
  * limitations under the License.
  */
 
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { Trend } from '../index';
+import { getRegisteredFunction } from '../../../__tests__/registered-function-case';
 import { ErrorType } from '../../../../basics/error-type';
 import { ArrayValueObject, transformToValueObject } from '../../../../engine/value-object/array-value-object';
 import { ErrorValueObject } from '../../../../engine/value-object/base-value-object';
 import { BooleanValueObject, NumberValueObject } from '../../../../engine/value-object/primitive-object';
 import { getObjectValue } from '../../../util';
 import { FUNCTION_NAMES_STATISTICAL } from '../../function-names';
-import { Trend } from '../index';
 
 describe('Test trend function', () => {
-    const testFunction = new Trend(FUNCTION_NAMES_STATISTICAL.TREND);
+    let testFunction: Trend;
+
+    beforeEach(() => {
+        testFunction = getRegisteredFunction(FUNCTION_NAMES_STATISTICAL.TREND);
+    });
 
     describe('Trend', () => {
         it('Value is normal', () => {
@@ -378,7 +383,11 @@ describe('Test trend function', () => {
                 column: 0,
             });
             const result3 = testFunction.calculate(knownYs2, undefined, undefined, constb2);
-            expect(getObjectValue(result3)).toBe(ErrorType.VALUE);
+            const errorsAndValues = getObjectValue(result3) as Array<Array<string | number>>;
+            expect(errorsAndValues[0][0]).toBe(ErrorType.VALUE);
+            expect(errorsAndValues[1][1]).toBe(ErrorType.NAME);
+            expect(errorsAndValues[0][1]).toBeCloseTo(12452.380952381, 8);
+            expect(errorsAndValues[1][0]).toBeCloseTo(12452.380952381, 8);
 
             const result4 = testFunction.calculate(knownYs2, undefined, undefined, constb);
             expect(getObjectValue(result4, true)).toStrictEqual([
@@ -570,19 +579,9 @@ describe('Test trend function', () => {
             ]);
 
             const result4 = testFunction.calculate(knownYs2, knownXs2, newXs3, constb2);
-            expect(getObjectValue(result4)).toStrictEqual([
-                [1],
-                [2],
-                [3],
-                [4],
-                [5],
-                [6],
-                [7],
-                [8],
-                [9],
-                [10],
-                [11],
-            ]);
+            expect(getObjectValue(result4)).toStrictEqual(
+                Array.from({ length: 11 }, (_, index) => [expect.closeTo(index + 1, 11)])
+            );
 
             const knownYs3 = ArrayValueObject.create({
                 calculateValueList: transformToValueObject([
@@ -628,7 +627,7 @@ describe('Test trend function', () => {
             const knownXs4 = NumberValueObject.create(1);
             const newXs5 = NumberValueObject.create(2);
             const result6 = testFunction.calculate(knownYs4, knownXs4, newXs5);
-            expect(getObjectValue(result6)).toBe(ErrorType.NA);
+            expect(getObjectValue(result6)).toStrictEqual([[1]]);
         });
     });
 });

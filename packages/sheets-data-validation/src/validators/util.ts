@@ -18,15 +18,27 @@ import type { ICellData, ISheetDataValidationRule, IUnitRangeName, IUniverInstan
 import type { LexerTreeBuilder } from '@univerjs/engine-formula';
 import type { ISheetLocationBase } from '@univerjs/sheets';
 import { isFormulaString, Range, UniverInstanceType } from '@univerjs/core';
+import { deserializeListOptions } from '@univerjs/sheets';
 import { getCellValueOrigin } from '../utils/get-cell-data-origin';
+import { getRangeInWorksheet } from '../utils/range';
 
 export function getSheetRangeValueSet(grid: IUnitRangeName, univerInstanceService: IUniverInstanceService, currUnitId: string, currSubUnitId: string) {
     const set = new Set<string>();
     const unitId = grid.unitId || currUnitId;
-    const workbook = univerInstanceService.getUniverSheetInstance(unitId) ?? univerInstanceService.getCurrentUnitForType<Workbook>(UniverInstanceType.UNIVER_SHEET)!;
+    const workbook = univerInstanceService.getUnit<Workbook>(unitId, UniverInstanceType.UNIVER_SHEET) ?? univerInstanceService.getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET);
+    if (!workbook) {
+        return [];
+    }
     const worksheet = workbook.getSheetBySheetName(grid.sheetName) ?? workbook.getSheetBySheetId(currSubUnitId) ?? workbook.getActiveSheet();
-    Range.foreach(grid.range, (row, col) => {
-        const data = worksheet?.getCellRaw(row, col);
+    if (!worksheet) {
+        return [];
+    }
+    const range = getRangeInWorksheet(grid.range, worksheet);
+    if (!range) {
+        return [];
+    }
+    Range.foreach(range, (row, col) => {
+        const data = worksheet.getCellRaw(row, col);
         if (!data) {
             return;
         }
@@ -49,14 +61,6 @@ export function getSheetRangeValueSet(grid: IUnitRangeName, univerInstanceServic
     return Array.from(set);
 }
 
-export function serializeListOptions(options: string[]) {
-    return options.filter(Boolean).join(',');
-}
-
-export function deserializeListOptions(optionsStr: string) {
-    return optionsStr.split(',').filter(Boolean);
-}
-
 export function getDataValidationCellValue(cellData: Nullable<ICellData>) {
     const cellValue = getCellValueOrigin(cellData);
     if (cellValue === undefined || cellValue === null) {
@@ -73,8 +77,8 @@ export function getTransformedFormula(lexerTreeBuilder: LexerTreeBuilder, rule: 
     const offsetRow = position.row - originStartRow;
     const offsetColumn = position.col - originStartColumn;
 
-    const transformedFormula1 = isFormulaString(formula1) ? lexerTreeBuilder.moveFormulaRefOffset(formula1!, offsetColumn, offsetRow, true) : formula1;
-    const transformedFormula2 = isFormulaString(formula2) ? lexerTreeBuilder.moveFormulaRefOffset(formula2!, offsetColumn, offsetRow, true) : formula2;
+    const transformedFormula1 = isFormulaString(formula1) ? lexerTreeBuilder.moveFormulaRefOffset(formula1!, offsetColumn, offsetRow) : formula1;
+    const transformedFormula2 = isFormulaString(formula2) ? lexerTreeBuilder.moveFormulaRefOffset(formula2!, offsetColumn, offsetRow) : formula2;
 
     return {
         transformedFormula1,

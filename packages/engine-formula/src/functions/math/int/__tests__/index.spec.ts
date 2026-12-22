@@ -14,23 +14,34 @@
  * limitations under the License.
  */
 
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { Int } from '../index';
+import { getRegisteredFunction } from '../../../__tests__/registered-function-case';
 import { ErrorType } from '../../../../basics/error-type';
 import { ArrayValueObject, transformToValueObject } from '../../../../engine/value-object/array-value-object';
 import { ErrorValueObject } from '../../../../engine/value-object/base-value-object';
 import { BooleanValueObject, NullValueObject, NumberValueObject, StringValueObject } from '../../../../engine/value-object/primitive-object';
 import { getObjectValue } from '../../../util';
 import { FUNCTION_NAMES_MATH } from '../../function-names';
-import { Int } from '../index';
 
 describe('Test int function', () => {
-    const testFunction = new Int(FUNCTION_NAMES_MATH.INT);
+    let testFunction: Int;
+
+    beforeEach(() => {
+        testFunction = getRegisteredFunction(FUNCTION_NAMES_MATH.INT);
+    });
 
     describe('Int', () => {
         it('Value is normal number', () => {
             const number = NumberValueObject.create(8.9);
             const result = testFunction.calculate(number);
             expect(getObjectValue(result)).toBe(8);
+        });
+
+        it('Value is near integer from floating point arithmetic', () => {
+            const number = NumberValueObject.create(5.999999999999999);
+            const result = testFunction.calculate(number);
+            expect(getObjectValue(result)).toBe(6);
         });
 
         it('Value is number negative', () => {

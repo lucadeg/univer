@@ -16,13 +16,31 @@
 
 import type { DocumentDataModel, IPosition, Nullable } from '@univerjs/core';
 import type { DocumentSkeleton, IDocumentLayoutObject, Scene } from '@univerjs/engine-render';
-import { Disposable, DOCS_NORMAL_EDITOR_UNIT_ID_KEY, HorizontalAlign, IConfigService, IUniverInstanceService, UniverInstanceType, VerticalAlign, WrapStrategy } from '@univerjs/core';
+import {
+    Disposable,
+    DOCS_NORMAL_EDITOR_UNIT_ID_KEY,
+    HorizontalAlign,
+    IConfigService,
+    IUniverInstanceService,
+    Optional,
+    UniverInstanceType,
+    VerticalAlign,
+    WrapStrategy,
+} from '@univerjs/core';
 import { DocSkeletonManagerService } from '@univerjs/docs';
 import { DOCS_COMPONENT_MAIN_LAYER_INDEX, VIEWPORT_KEY } from '@univerjs/docs-ui';
-import { convertTextRotation, fixLineWidthByScale, getCurrentTypeOfRenderer, IRenderManagerService, Rect, ScrollBar } from '@univerjs/engine-render';
+import {
+    convertTextRotation,
+    fixLineWidthByScale,
+    getCurrentTypeOfRenderer,
+    IRenderManagerService,
+    Rect,
+    ScrollBar,
+} from '@univerjs/engine-render';
 import { ILayoutService } from '@univerjs/ui';
 import { getEditorObject } from '../../basics/editor/get-editor-object';
 import { IEditorBridgeService } from '../editor-bridge.service';
+import { ISheetEmbedFloatingGeometryService } from '../sheet-embed-integration.service';
 import { SheetSkeletonManagerService } from '../sheet-skeleton-manager.service';
 import { ICellEditorManagerService } from './cell-editor-manager.service';
 
@@ -36,15 +54,33 @@ interface ICanvasOffset {
 }
 
 export class SheetCellEditorResizeService extends Disposable {
+    private _editorWidth = 0;
+
+    private _editorHeight = 0;
+
+    private _initialEditorSize: Nullable<{ width: number; height: number }> = null;
+
+    private _cellSize: Nullable<{ width: number; height: number }> = null;
+
     constructor(
         @ILayoutService private readonly _layoutService: ILayoutService,
         @ICellEditorManagerService private readonly _cellEditorManagerService: ICellEditorManagerService,
         @IEditorBridgeService private readonly _editorBridgeService: IEditorBridgeService,
         @IRenderManagerService private readonly _renderManagerService: IRenderManagerService,
         @IUniverInstanceService private readonly _univerInstanceService: IUniverInstanceService,
-        @IConfigService private readonly _configService: IConfigService
+        @IConfigService private readonly _configService: IConfigService,
+        @Optional(ISheetEmbedFloatingGeometryService) private readonly _embedFloatingGeometryService?: ISheetEmbedFloatingGeometryService
     ) {
         super();
+
+        this.disposeWithMe(this._editorBridgeService.visible$.subscribe(({ visible }) => {
+            if (!visible) {
+                this._editorWidth = 0;
+                this._editorHeight = 0;
+                this._initialEditorSize = null;
+                this._cellSize = null;
+            }
+        }));
     }
 
     private get _currentRenderer() {
@@ -56,12 +92,11 @@ export class SheetCellEditorResizeService extends Disposable {
     }
 
     private get _editingRenderer() {
-        return this._renderManagerService.getRenderById(this._editingUnitId);
+        return this._renderManagerService.getRenderUnitById(this._editingUnitId);
     }
 
     private get _renderer() {
-        const currentUnitId = this._univerInstanceService.getCurrentUnitOfType(UniverInstanceType.UNIVER_SHEET)?.getUnitId();
-        return this._editingUnitId === currentUnitId ? this._editingRenderer : this._currentRenderer;
+        return this._editingRenderer ?? this._currentRenderer;
     }
 
     private get _sheetSkeletonManagerService() {
@@ -78,6 +113,8 @@ export class SheetCellEditorResizeService extends Disposable {
         const { position, documentLayoutObject, canvasOffset, scaleX, scaleY } = param;
 
         const { startX, startY, endX, endY } = position;
+        const cellWidth = endX - startX;
+        const cellHeight = endY - startY;
         const documentDataModel = this._univerInstanceService.getUnit<DocumentDataModel>(DOCS_NORMAL_EDITOR_UNIT_ID_KEY, UniverInstanceType.UNIVER_DOC);
 
         if (documentDataModel == null) {
@@ -86,6 +123,10 @@ export class SheetCellEditorResizeService extends Disposable {
 
         const documentSkeleton = this._getEditorSkeleton();
         if (!documentSkeleton) return;
+        this._syncCellSize(cellWidth / scaleX, cellHeight / scaleY);
+        // Cell editors are embedded docs with unspecified compatibility mode. Reset before
+        // measuring so stale page width from a previous resize does not leak into this editor.
+        documentSkeleton.resetInitialWidth();
 
         const info = this._predictingSize(
             position,
@@ -100,15 +141,10 @@ export class SheetCellEditorResizeService extends Disposable {
         const { verticalAlign, horizontalAlign, paddingData, fill } = documentLayoutObject;
         actualWidth = actualWidth + (paddingData.l ?? 0) * scaleX + (paddingData.r ?? 0) * scaleX;
         actualHeight = actualHeight + (paddingData.t ?? 0) * scaleY + (paddingData.b ?? 0) * scaleY;
-        let editorWidth = endX - startX;
-        let editorHeight = endY - startY;
-        if (editorWidth < actualWidth) {
-            editorWidth = Math.ceil(actualWidth);
-        }
-
-        if (editorHeight < actualHeight) {
-            editorHeight = Math.ceil(actualHeight);
-        }
+        const contentWidth = cellWidth < actualWidth ? Math.ceil(actualWidth) : cellWidth;
+        const contentHeight = cellHeight < actualHeight ? Math.ceil(actualHeight) : cellHeight;
+        const editorWidth = Math.max(contentWidth, Math.min(this._editorWidth * scaleX, info.maxSize.width));
+        const editorHeight = Math.max(contentHeight, Math.min(this._editorHeight * scaleY, info.maxSize.height));
 
         // Set the top margin under vertical alignment.
         let offsetTop = 0;
@@ -123,11 +159,9 @@ export class SheetCellEditorResizeService extends Disposable {
         }
 
         let offsetLeft = 0;
-        if (horizontalAlign === HorizontalAlign.CENTER) {
-            // offsetLeft = ((editorWidth - actualWidth) / 2 / scaleX);
-        } else if (horizontalAlign === HorizontalAlign.RIGHT) {
+        if (horizontalAlign === HorizontalAlign.RIGHT) {
             offsetLeft = (editorWidth - actualWidth) / scaleX;
-        } else {
+        } else if (horizontalAlign !== HorizontalAlign.CENTER) {
             offsetLeft = paddingData.l || 0;
         }
         offsetTop = Math.max(offsetTop, paddingData.t || 0);
@@ -139,8 +173,7 @@ export class SheetCellEditorResizeService extends Disposable {
 
         documentSkeleton.calculate();
         this._editAreaProcessing(
-            editorWidth,
-            editorHeight,
+            { width: editorWidth, height: editorHeight, contentWidth },
             position,
             canvasOffset,
             fill,
@@ -149,6 +182,18 @@ export class SheetCellEditorResizeService extends Disposable {
             horizontalAlign,
             callback
         );
+    }
+
+    private _syncCellSize(width: number, height: number) {
+        if (this._cellSize && (
+            Math.abs(this._cellSize.width - width) > 1e-6 ||
+            Math.abs(this._cellSize.height - height) > 1e-6
+        )) {
+            // Refit resized cells while still covering the original worksheet text until the edit is submitted.
+            this._editorWidth = this._initialEditorSize?.width ?? 0;
+            this._editorHeight = this._initialEditorSize?.height ?? 0;
+        }
+        this._cellSize = { width, height };
     }
 
     /**
@@ -171,26 +216,28 @@ export class SheetCellEditorResizeService extends Disposable {
         const documentDataModel = this._univerInstanceService.getUnit<DocumentDataModel>(DOCS_NORMAL_EDITOR_UNIT_ID_KEY, UniverInstanceType.UNIVER_DOC);
 
         const { vertexAngle: angle } = convertTextRotation(textRotation);
+        const maxSize = this._getEditorMaxSize(actualRangeWithCoord, canvasOffset, documentLayoutObject.horizontalAlign);
+        if (!maxSize) return;
 
+        // Measure content without alignment margins left over from the previous editor size.
+        documentDataModel?.updateDocumentDataMargin({ l: paddingData.l, t: paddingData.t });
         if (wrapStrategy === WrapStrategy.WRAP && angle === 0) {
             documentDataModel?.updateDocumentDataPageSize((endX - startX) / scaleX);
-            documentDataModel?.updateDocumentDataMargin({ l: paddingData.l, t: paddingData.t });
             documentSkeleton.calculate();
             const { actualWidth, actualHeight } = documentSkeleton.getActualSize();
             // The skeleton obtains the original volume, which needs to be multiplied by the magnification factor.
             return {
                 actualWidth: actualWidth * scaleX,
                 actualHeight: actualHeight * scaleY,
+                maxSize,
             };
         }
 
-        const maxSize = this._getEditorMaxSize(actualRangeWithCoord, canvasOffset, documentLayoutObject.horizontalAlign);
-        if (!maxSize) return;
         documentDataModel?.updateDocumentDataPageSize(maxSize.width / scaleX);
         documentSkeleton.calculate();
 
         const size = documentSkeleton.getActualSize();
-        let editorWidth = endX - startX;
+        let editorWidth = Math.max(endX - startX, Math.min(this._editorWidth * scaleX, maxSize.width));
 
         if (editorWidth < size.actualWidth * scaleX + EDITOR_INPUT_SELF_EXTEND_GAP * scaleX) {
             editorWidth = size.actualWidth * scaleX + EDITOR_INPUT_SELF_EXTEND_GAP * scaleX;
@@ -210,6 +257,7 @@ export class SheetCellEditorResizeService extends Disposable {
         return {
             actualWidth: size.actualWidth * scaleX,
             actualHeight: size.actualHeight * scaleY,
+            maxSize,
         };
     }
 
@@ -218,8 +266,8 @@ export class SheetCellEditorResizeService extends Disposable {
         if (editorObject == null) {
             return;
         }
-        function pxToNum(width: string): number {
-            return Number.parseInt(width.replace('px', ''));
+        function pxToNum(size: string | undefined): number {
+            return Number.parseFloat(size?.replace('px', '') ?? '');
         }
 
         const engine = this.engine;
@@ -229,27 +277,40 @@ export class SheetCellEditorResizeService extends Disposable {
 
         // We should take the scale into account when canvas is scaled by CSS.
         const widthOfCanvas = pxToNum(canvasElement.style.width); // declared width
+        const heightOfCanvas = pxToNum(canvasElement.style.height); // declared height
         const { width, height } = canvasClientRect; // real width affected by scale
-        const scaleAdjust = width / widthOfCanvas;
+        const contentElement = this._getEditorContentElement();
+        const contentBoundingRect = contentElement.getBoundingClientRect();
+        const contentScaleX = resolveElementScale(contentBoundingRect.width, contentElement.offsetWidth);
+        const contentScaleY = resolveElementScale(contentBoundingRect.height, contentElement.offsetHeight, contentScaleX);
+        const scaleAdjustX = width / widthOfCanvas / contentScaleX;
+        const scaleAdjustY = Number.isFinite(heightOfCanvas) && heightOfCanvas > 0
+            ? height / heightOfCanvas / contentScaleY
+            : scaleAdjustX;
         const { startX, startY, endX } = position;
         const enginWidth = engine.width;
 
-        const maxHeight = height - startY - EDITOR_BORDER_SIZE * 2;
+        const maxHeight = height / contentScaleY - startY - EDITOR_BORDER_SIZE * 2;
 
-        let maxWidth = width - startX;
+        const cellWidth = endX - startX;
+        let maxWidth = width / contentScaleX - startX;
         if (horizontalAlign === HorizontalAlign.CENTER) {
             const rightGap = enginWidth - endX;
             const leftGap = startX;
-            maxWidth = (endX - startX) + Math.min(leftGap, rightGap) * 2;
+            maxWidth = cellWidth + Math.min(leftGap, rightGap) * 2;
         } else if (horizontalAlign === HorizontalAlign.RIGHT) {
             maxWidth = endX;
         }
         maxWidth = maxWidth - EDITOR_BORDER_SIZE * 2;
+        maxWidth = Math.max(maxWidth, cellWidth);
 
         return {
             height: maxHeight,
             width: maxWidth,
-            scaleAdjust,
+            contentScaleX,
+            contentScaleY,
+            scaleAdjustX,
+            scaleAdjustY,
         };
     }
 
@@ -258,10 +319,8 @@ export class SheetCellEditorResizeService extends Disposable {
      * determine whether a scrollbar appears,
      * and calculate the editor's boundaries relative to the browser.
      */
-    // eslint-disable-next-line max-lines-per-function
     private _editAreaProcessing(
-        editorWidth: number,
-        editorHeight: number,
+        size: { width: number; height: number; contentWidth: number },
         actualRangeWithCoord: IPosition,
         canvasOffset: ICanvasOffset,
         fill: Nullable<string>,
@@ -283,36 +342,17 @@ export class SheetCellEditorResizeService extends Disposable {
         let { startX, startY } = actualRangeWithCoord;
 
         const { document: documentComponent, scene: editorScene, engine: docEngine } = editorObject;
-        const viewportMain = editorScene.getViewport(VIEWPORT_KEY.VIEW_MAIN);
-
         const info = this._getEditorMaxSize(actualRangeWithCoord, canvasOffset, horizontalAlign)!;
+        const { height: clientHeight, width: clientWidth, contentScaleX, contentScaleY, scaleAdjustX, scaleAdjustY } = info;
+        const { physicHeight, scrollBarWidth } = this._fitEditorViewport(editorScene, size.height, clientHeight);
+        const editorWidth = Math.min(Math.max(size.width, size.contentWidth + scrollBarWidth), clientWidth);
+        const editorHeight = size.height;
 
-        const { height: clientHeight, width: clientWidth, scaleAdjust } = info;
-
-        let physicHeight = editorHeight;
-
-        let scrollBar = viewportMain?.getScrollBar() as Nullable<ScrollBar>;
-
-        if (physicHeight > clientHeight) {
-            if (scrollBar == null) {
-                viewportMain && new ScrollBar(viewportMain, { enableHorizontal: false, barSize: 8 });
-            } else {
-                viewportMain?.resetCanvasSizeAndUpdateScroll();
-            }
-            viewportMain?.scrollToViewportPos({
-                viewportScrollY: physicHeight - clientHeight,
-            });
-
-            physicHeight = clientHeight;
-        } else {
-            scrollBar = null;
-            viewportMain?.getScrollBar()?.dispose();
-        }
-
-        editorWidth += scrollBar?.barSize || 0;
-
-        if (editorWidth > clientWidth) {
-            editorWidth = clientWidth;
+        // Keep the visible extent for this edit only; skeleton measurements must still discard stale layout width.
+        this._editorWidth = Math.max(this._editorWidth, editorWidth / scaleX);
+        this._editorHeight = Math.max(this._editorHeight, physicHeight / scaleY);
+        if (!this._initialEditorSize && this._editorBridgeService.isVisible().visible) {
+            this._initialEditorSize = { width: editorWidth / scaleX, height: physicHeight / scaleY };
         }
 
         this._addBackground(editorScene, editorWidth / scaleX, editorHeight / scaleY, fill);
@@ -320,19 +360,15 @@ export class SheetCellEditorResizeService extends Disposable {
         const { scaleX: precisionScaleX, scaleY: precisionScaleY } = editorScene.getPrecisionScale();
 
         editorScene.transformByState({
-            width: editorWidth * scaleAdjust / scaleX,
-            height: editorHeight * scaleAdjust / scaleY,
-            scaleX: scaleX * scaleAdjust,
-            scaleY: scaleY * scaleAdjust,
+            width: editorWidth * scaleAdjustX / scaleX,
+            height: editorHeight * scaleAdjustY / scaleY,
+            scaleX: scaleX * scaleAdjustX,
+            scaleY: scaleY * scaleAdjustY,
         });
 
-        documentComponent.resize(editorWidth * scaleAdjust / scaleX, editorHeight * scaleAdjust / scaleY);
+        documentComponent.resize(editorWidth * scaleAdjustX / scaleX, editorHeight * scaleAdjustY / scaleY);
 
-        /**
-         * sometimes requestIdleCallback is invalid, so use setTimeout to ensure the successful execution of the resizeBySize method.
-         * resize canvas
-         * When modifying the selection area for a formula, it is necessary to add a setTimeout to ensure successful updating.
-         */
+        // Defer canvas resizing until formula selections have updated the render scene.
         setTimeout(() => {
             docEngine.resizeBySize(
                 fixLineWidthByScale(editorWidth, precisionScaleX),
@@ -342,26 +378,54 @@ export class SheetCellEditorResizeService extends Disposable {
             callback?.();
         }, 0);
 
-        const contentBoundingRect = this._layoutService.getContentElement().getBoundingClientRect();
+        const contentBoundingRect = this._getEditorContentElement().getBoundingClientRect();
         const canvasBoundingRect = canvasElement.getBoundingClientRect();
-        startX = startX * scaleAdjust + (canvasBoundingRect.left - contentBoundingRect.left);
-        startY = startY * scaleAdjust + (canvasBoundingRect.top - contentBoundingRect.top);
+        startX = startX * scaleAdjustX + (canvasBoundingRect.left - contentBoundingRect.left) / contentScaleX;
+        startY = startY * scaleAdjustY + (canvasBoundingRect.top - contentBoundingRect.top) / contentScaleY;
 
         const cellWidth = actualRangeWithCoord.endX - actualRangeWithCoord.startX;
         if (horizontalAlign === HorizontalAlign.RIGHT) {
-            startX += (cellWidth - editorWidth) * scaleAdjust;
+            startX += (cellWidth - editorWidth) * scaleAdjustX;
         } else if (horizontalAlign === HorizontalAlign.CENTER) {
-            startX += (cellWidth - editorWidth * scaleAdjust) / 2;
+            startX += (cellWidth - editorWidth * scaleAdjustX) / 2;
         }
 
         // Update cell editor container position and size.
         this._cellEditorManagerService.setState({
             startX,
             startY,
-            endX: editorWidth * scaleAdjust + startX,
-            endY: physicHeight * scaleAdjust + startY,
+            endX: editorWidth * scaleAdjustX + startX,
+            endY: physicHeight * scaleAdjustY + startY,
             show: true,
         });
+    }
+
+    private _fitEditorViewport(editorScene: Scene, editorHeight: number, clientHeight: number) {
+        const viewportMain = editorScene.getViewport(VIEWPORT_KEY.VIEW_MAIN);
+        let scrollBar = viewportMain?.getScrollBar() as Nullable<ScrollBar>;
+
+        if (editorHeight > clientHeight) {
+            if (scrollBar == null) {
+                viewportMain && new ScrollBar(viewportMain, { enableHorizontal: false, barSize: 8 });
+            } else {
+                viewportMain?.resetCanvasSizeAndUpdateScroll();
+            }
+            viewportMain?.scrollToViewportPos({ viewportScrollY: editorHeight - clientHeight });
+        } else {
+            scrollBar = null;
+            viewportMain?.getScrollBar()?.dispose();
+        }
+
+        return {
+            physicHeight: Math.min(editorHeight, clientHeight),
+            scrollBarWidth: scrollBar?.barSize ?? 0,
+        };
+    }
+
+    private _getEditorContentElement(): HTMLElement {
+        return this._embedFloatingGeometryService
+            ?.getRegistrationByChildUnitId(this._editingUnitId)
+            ?.contentRoot ?? this._layoutService.getContentElement();
     }
 
     /**
@@ -416,11 +480,11 @@ export class SheetCellEditorResizeService extends Disposable {
         const { horizontalAlign } = documentLayoutObject;
         const maxSize = this._getEditorMaxSize(position, canvasOffset, horizontalAlign);
         if (!maxSize) return;
-        const { height: clientHeight, width: clientWidth, scaleAdjust } = maxSize;
+        const { height: clientHeight, width: clientWidth, scaleAdjustX, scaleAdjustY } = maxSize;
 
         const cell = skeleton.getCellWithCoordByIndex(row, column);
-        const height = Math.min((cell.mergeInfo.endY - cell.mergeInfo.startY) * scaleY, clientHeight) * scaleAdjust;
-        const width = Math.min((cell.mergeInfo.endX - cell.mergeInfo.startX) * scaleX, clientWidth) * scaleAdjust;
+        const height = Math.min((cell.mergeInfo.endY - cell.mergeInfo.startY) * scaleY, clientHeight) * scaleAdjustY;
+        const width = Math.min((cell.mergeInfo.endX - cell.mergeInfo.startX) * scaleX, clientWidth) * scaleAdjustX;
         const currentHeight = state.endY! - state.startY!;
         const currentWidth = state.endX! - state.startX!;
 
@@ -440,6 +504,14 @@ export class SheetCellEditorResizeService extends Disposable {
     }
 
     private _getEditorSkeleton() {
-        return this._renderManagerService.getRenderById(DOCS_NORMAL_EDITOR_UNIT_ID_KEY)?.with(DocSkeletonManagerService).getSkeleton();
+        return this._renderManagerService.getRenderUnitById(DOCS_NORMAL_EDITOR_UNIT_ID_KEY)?.with(DocSkeletonManagerService).getSkeleton();
     }
+}
+
+function resolveElementScale(renderedSize: number, layoutSize: number, fallback = 1): number {
+    if (!Number.isFinite(renderedSize) || !Number.isFinite(layoutSize) || renderedSize <= 0 || layoutSize <= 0) {
+        return fallback;
+    }
+
+    return renderedSize / layoutSize;
 }

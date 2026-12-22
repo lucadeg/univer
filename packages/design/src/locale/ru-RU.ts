@@ -18,6 +18,22 @@ import type enUS from './en-US';
 
 const locale: typeof enUS = {
     design: {
+        Accessibility: {
+            notifications: 'Уведомления',
+            clearInput: 'Очистить поле',
+            closeBadge: 'Закрыть метку',
+            close: 'Закрыть',
+            menu: 'Меню',
+            previous: 'Предыдущее',
+            next: 'Следующее',
+            imageGallery: 'Галерея изображений',
+            image: 'Изображение {0} из {1}',
+            zoomIn: 'Увеличить',
+            zoomOut: 'Уменьшить',
+            resetZoom: 'Сбросить масштаб',
+            increment: 'Увеличить значение',
+            decrement: 'Уменьшить значение',
+        },
         Confirm: {
             cancel: 'отмена',
             confirm: 'ок',
@@ -25,11 +41,8 @@ const locale: typeof enUS = {
         CascaderList: {
             empty: 'Нет',
         },
-        Select: {
-            empty: 'Нет',
-        },
         Calendar: {
-            year: '',
+            year: 'Год',
             weekDays: ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'],
             months: [
                 'Январь',
@@ -45,21 +58,31 @@ const locale: typeof enUS = {
                 'Ноябрь',
                 'Декабрь',
             ],
+            ariaLabels: {
+                previousMonth: 'Предыдущий месяц',
+                nextMonth: 'Следующий месяц',
+                selectYear: 'Выбрать год',
+                selectMonth: 'Выбрать месяц',
+            },
         },
         ColorPicker: {
+            hue: 'Цветовой тон',
+            opacity: 'Непрозрачность',
+            spectrum: 'Цветовой спектр',
             more: 'Больше цветов',
-            cancel: 'отмена',
-            confirm: 'ок',
+            cancel: 'Отмена',
+            confirm: 'ОК',
         },
         GradientColorPicker: {
-            linear: 'линейный',
-            radial: 'радиальный',
-            angular: 'угловой',
-            diamond: 'ромбовидный',
-            offset: 'смещение',
-            angle: 'угол',
-            flip: 'перевернуть',
-            delete: 'удалить',
+            add: 'Добавить точку градиента',
+            linear: 'Линейный',
+            radial: 'Радиальный',
+            angular: 'Угловой',
+            diamond: 'Ромбовидный',
+            offset: 'Смещение',
+            angle: 'Угол',
+            delete: 'Удалить',
+            transparency: 'Прозрачность',
         },
     },
 };

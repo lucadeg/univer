@@ -15,49 +15,31 @@
  */
 
 import type enUS from './en-US';
-import array from './function-list/array/fa-IR';
-import compatibility from './function-list/compatibility/fa-IR';
-import cube from './function-list/cube/fa-IR';
-import database from './function-list/database/fa-IR';
-import date from './function-list/date/fa-IR';
-import engineering from './function-list/engineering/fa-IR';
-import financial from './function-list/financial/fa-IR';
-import information from './function-list/information/fa-IR';
-import logical from './function-list/logical/fa-IR';
-import lookup from './function-list/lookup/fa-IR';
-import math from './function-list/math/fa-IR';
-import statistical from './function-list/statistical/fa-IR';
-import text from './function-list/text/fa-IR';
-import univer from './function-list/univer/fa-IR';
-import web from './function-list/web/fa-IR';
 
 const locale: typeof enUS = {
-    shortcut: {
-        'sheets-formula-ui': {
+    'sheets-formula-ui': {
+        calculation: {
+            circularTitle: 'ارجاع دوری',
+            title: 'گزینه‌های محاسبه',
+            enable: 'فعال‌سازی محاسبه تکراری',
+            iterations: 'حداکثر تکرار (1–{0})',
+            change: 'حداکثر تغییر',
+            workbook: 'این تنظیمات برای کارپوشه فعلی اعمال می‌شوند.',
+            invalidIterations: 'حداکثر تکرار باید عددی صحیح از 1 تا {0} باشد.',
+            invalidChange: 'حداکثر تغییر باید عددی مثبت و متناهی باشد.',
+            cancel: 'لغو',
+            confirm: 'تأیید',
+            circular: 'این فرمول ارجاع دوری دارد. برای فعال‌سازی محاسبه تکراری گزینه‌های محاسبه را باز کنید.',
+            action: 'محاسبه تکراری',
+        },
+
+        shortcut: {
             'quick-sum': 'جمع سریع',
         },
-    },
-    formula: {
+
         insert: {
             tooltip: 'توابع',
             common: 'توابع پرکاربرد',
-        },
-        functionList: {
-            ...financial,
-            ...date,
-            ...math,
-            ...statistical,
-            ...lookup,
-            ...database,
-            ...text,
-            ...logical,
-            ...information,
-            ...engineering,
-            ...cube,
-            ...compatibility,
-            ...web,
-            ...array,
-            ...univer,
         },
         prompt: {
             helpExample: 'مثال',
@@ -108,9 +90,28 @@ const locale: typeof enUS = {
             allFunctions: 'همه توابع',
             syntax: 'سینتکس',
         },
+        mobileFunction: {
+            title: 'درج تابع',
+            recommended: 'پیشنهادی',
+            recent: 'اخیر',
+            details: 'جزئیات',
+            insert: 'درج تابع',
+            empty: 'تابعی وجود ندارد',
+            close: 'بستن',
+        },
         operation: {
             copyFormulaOnly: 'کپی فقط فرمول',
             pasteFormula: 'چسباندن فرمول',
+        },
+
+        rangeSelector: {
+            title: 'انتخاب محدوده داده',
+            removeRange: 'حذف محدودهٔ {0}',
+            addAnotherRange: 'افزودن محدوده',
+            buttonTooltip: 'انتخاب محدوده داده',
+            placeHolder: 'انتخاب محدوده یا وارد کردن.',
+            confirm: 'تایید',
+            cancel: 'انصراف',
         },
     },
 };

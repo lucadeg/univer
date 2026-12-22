@@ -17,7 +17,6 @@
 import type { Dependency, ICommandInfo, IWorkbookData } from '@univerjs/core';
 import type { ISetDefinedNameMutationParam } from '@univerjs/engine-formula';
 import type { IInsertSheetMutationParams, IRemoveRowsMutationParams } from '@univerjs/sheets';
-import type { ITestBed } from '../../facade/__tests__/create-test-bed';
 import { LocaleType } from '@univerjs/core';
 import {
     ActiveDirtyManagerService,
@@ -25,7 +24,6 @@ import {
     IActiveDirtyManagerService,
     RemoveDefinedNameMutation,
     SetDefinedNameMutation,
-    SetTriggerFormulaCalculationStartMutation,
 } from '@univerjs/engine-formula';
 import {
     InsertSheetMutation,
@@ -37,9 +35,13 @@ import {
     SetRangeValuesMutation,
     SetRowHiddenMutation,
     SetStyleCommand,
+    SetWorkbookCalculationSettingsMutation,
+    SetWorksheetColumnCountMutation,
+    SetWorksheetOrderMutation,
+    SetWorksheetRowCountMutation,
 } from '@univerjs/sheets';
 import { afterEach, describe, expect, it } from 'vitest';
-
+import type { ITestBed } from '../../facade/__tests__/create-test-bed';
 import { createFacadeTestBed } from '../../facade/__tests__/create-test-bed';
 import { ActiveDirtyController } from '../active-dirty.controller';
 
@@ -81,11 +83,63 @@ function getDirtyData(testBed: ITestBed, command: ICommandInfo) {
     return conversion!.getDirtyData(command);
 }
 
+function shouldTrigger(testBed: ITestBed, command: ICommandInfo) {
+    const conversion = testBed.injector.get(IActiveDirtyManagerService).get(command.id);
+    expect(conversion).toBeDefined();
+    return conversion!.shouldTrigger?.(command);
+}
+
 describe('ActiveDirtyController', () => {
     let testBed: ITestBed;
 
     afterEach(() => {
         testBed?.univer.dispose();
+    });
+
+    it('reports reference context changes without forcing every formula', () => {
+        testBed = createControllerTestBed();
+        testBed.injector.get(ActiveDirtyController);
+        const dirty = getDirtyData(testBed, {
+            id: SetWorksheetOrderMutation.id,
+            params: { unitId: 'test', subUnitId: 'sheet1', fromOrder: 0, toOrder: 1 },
+        });
+        expect(dirty.forceCalculation).toBeUndefined();
+        expect(dirty.dirtyReferenceUnits).toEqual(['test']);
+        expect(dirty.clearDependencyTreeCache).toBeUndefined();
+    });
+
+    it('marks iteration-sensitive workbooks without making every sheet dirty', () => {
+        testBed = createControllerTestBed();
+        testBed.injector.get(ActiveDirtyController);
+        const dirty = getDirtyData(testBed, {
+            id: SetWorkbookCalculationSettingsMutation.id,
+            params: { unitId: 'test', settings: { iterativeCalculation: true, maxIterations: 3, maxChange: 0.001 } },
+        });
+        expect(dirty.dirtyIterationUnits).toEqual(['test']);
+        expect(dirty.dirtyRanges ?? []).toEqual([]);
+    });
+
+    it.each([SetWorksheetRowCountMutation.id, SetWorksheetColumnCountMutation.id])('triggers calculation for direct dimension changes: %s', (id) => {
+        testBed = createControllerTestBed();
+        testBed.injector.get(ActiveDirtyController);
+        expect(getDirtyData(testBed, { id, params: { unitId: 'test', subUnitId: 'sheet1', rowCount: 12, columnCount: 16 } })).toEqual({ dirtyReferenceUnits: ['test'] });
+    });
+
+    it.each(['__proto__', 'constructor', 'prototype', 'toString'])('keeps dirty sheet names local for special unit identifiers (%s)', (key) => {
+        testBed = createControllerTestBed();
+        testBed.injector.get(ActiveDirtyController);
+        const marker = '__formula_pollution__';
+        try {
+            const data = getDirtyData(testBed, {
+                id: RemoveSheetMutation.id,
+                params: { unitId: key, subUnitId: marker, subUnitName: 'Sheet 1' },
+            });
+            expect(data.dirtyNameMap?.[key]?.[marker]).toBe('Sheet 1');
+            expect(Object.getOwnPropertyDescriptor(Object.prototype, marker)).toBeUndefined();
+        } finally {
+            Reflect.deleteProperty(Object.prototype, marker);
+            Reflect.deleteProperty(Object, marker);
+        }
     });
 
     it('should convert range mutations into dirty ranges and skip style-triggered updates', () => {
@@ -110,7 +164,7 @@ describe('ActiveDirtyController', () => {
 
         testBed.injector.get(ActiveDirtyController);
 
-        expect(getDirtyData(testBed, {
+        expect(shouldTrigger(testBed, {
             id: SetRangeValuesMutation.id,
             params: {
                 unitId: 'test',
@@ -122,7 +176,7 @@ describe('ActiveDirtyController', () => {
                     },
                 },
             },
-        } as ICommandInfo)).toEqual({});
+        } as ICommandInfo)).toBe(false);
 
         expect(getDirtyData(testBed, {
             id: SetRangeValuesMutation.id,
@@ -333,27 +387,6 @@ describe('ActiveDirtyController', () => {
                 name: 'Added Sheet',
             },
         } as IInsertSheetMutationParams;
-
-        expect(getDirtyData(testBed, {
-            id: SetTriggerFormulaCalculationStartMutation.id,
-            params: {
-                forceCalculation: true,
-                dirtyRanges: [],
-                dirtyNameMap: { test: { sheet1: 'Sheet1' } },
-                dirtyDefinedNameMap: {},
-                dirtyUnitFeatureMap: {},
-                dirtyUnitOtherFormulaMap: {},
-                clearDependencyTreeCache: {},
-            },
-        } as ICommandInfo)).toEqual({
-            forceCalculation: true,
-            dirtyRanges: [],
-            dirtyNameMap: { test: { sheet1: 'Sheet1' } },
-            dirtyDefinedNameMap: {},
-            dirtyUnitFeatureMap: {},
-            dirtyUnitOtherFormulaMap: {},
-            clearDependencyTreeCache: {},
-        });
 
         expect(getDirtyData(testBed, {
             id: RemoveSheetMutation.id,

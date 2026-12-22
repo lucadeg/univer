@@ -15,19 +15,102 @@
  */
 
 import type { Nullable } from '@univerjs/core';
+import { Disposable, requestImmediateMacroTask, sortRules, toDisposable } from '@univerjs/core';
+import type { IBoundRectNoAngle, IViewportInfo } from './basics/vector2';
 import type { UniverRenderingContext } from './context';
-
 import type { Scene } from './scene';
 import type { SceneViewer } from './scene-viewer';
-import { Disposable, requestImmediateMacroTask, sortRules, toDisposable } from '@univerjs/core';
 import { BaseObject } from './base-object';
 import { RENDER_CLASS_TYPE } from './basics/const';
 import { Canvas } from './canvas';
+
+export interface IScrollRenderInfo {
+    bounds: IBoundRectNoAngle;
+    offsetX: number;
+    offsetY: number;
+}
+
+export interface ILayerRenderOptions {
+    dirtyBounds?: IBoundRectNoAngle[];
+    preserveCache?: boolean;
+    viewportInfos?: Map<string, IViewportInfo>;
+    retainedViewportCache?: { bottom: number; viewportKeys: ReadonlySet<string> };
+}
+
+function clipContextToBounds(ctx: UniverRenderingContext, bounds: IBoundRectNoAngle[]) {
+    ctx.beginPath();
+    for (const bound of bounds) {
+        ctx.rect(bound.left, bound.top, bound.right - bound.left, bound.bottom - bound.top);
+    }
+    ctx.clip();
+}
+
+export function scrollAndClearCanvas(
+    ctx: UniverRenderingContext,
+    pixelRatio: number,
+    scrollRenderInfos: IScrollRenderInfo[],
+    dirtyBounds: IBoundRectNoAngle[]
+) {
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = 'copy';
+
+    for (const { bounds, offsetX, offsetY } of scrollRenderInfos) {
+        const width = bounds.right - bounds.left;
+        const height = bounds.bottom - bounds.top;
+        const copyWidth = width - Math.abs(offsetX);
+        const copyHeight = height - Math.abs(offsetY);
+        if (copyWidth <= 0 || copyHeight <= 0) {
+            continue;
+        }
+
+        const sourceX = (bounds.left + Math.max(0, -offsetX)) * pixelRatio;
+        const sourceY = (bounds.top + Math.max(0, -offsetY)) * pixelRatio;
+        const targetX = (bounds.left + Math.max(0, offsetX)) * pixelRatio;
+        const targetY = (bounds.top + Math.max(0, offsetY)) * pixelRatio;
+        const pixelCopyWidth = copyWidth * pixelRatio;
+        const pixelCopyHeight = copyHeight * pixelRatio;
+
+        // Keep each `copy` operation from clearing pixels retained by the other viewports.
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(targetX, targetY, pixelCopyWidth, pixelCopyHeight);
+        ctx.clip();
+        ctx.drawImage(
+            ctx.canvas,
+            sourceX,
+            sourceY,
+            pixelCopyWidth,
+            pixelCopyHeight,
+            targetX,
+            targetY,
+            pixelCopyWidth,
+            pixelCopyHeight
+        );
+        ctx.restore();
+    }
+
+    clearCanvasBounds(ctx, pixelRatio, dirtyBounds);
+    ctx.restore();
+}
+
+function clearCanvasBounds(ctx: UniverRenderingContext, pixelRatio: number, dirtyBounds: IBoundRectNoAngle[]) {
+    for (const bound of dirtyBounds) {
+        ctx.clearRect(
+            bound.left * pixelRatio,
+            bound.top * pixelRatio,
+            (bound.right - bound.left) * pixelRatio,
+            (bound.bottom - bound.top) * pixelRatio
+        );
+    }
+}
 
 export class Layer extends Disposable {
     private _objects: BaseObject[] = [];
 
     private _cacheCanvas: Nullable<Canvas>;
+    private _cacheValid = false;
+    private _retainedCacheValid = false;
 
     protected _dirty: boolean = true;
 
@@ -65,6 +148,8 @@ export class Layer extends Disposable {
         this._allowCache = false;
         this._cacheCanvas?.dispose();
         this._cacheCanvas = null;
+        this._cacheValid = false;
+        this._retainedCacheValid = false;
     }
 
     isAllowCache(): boolean {
@@ -130,6 +215,7 @@ export class Layer extends Disposable {
     }
 
     removeObject(object: BaseObject | string) {
+        this.makeDirty(true);
         const objects = this.getObjects();
         const objectsLength = objects.length;
 
@@ -166,6 +252,7 @@ export class Layer extends Disposable {
     }
 
     removeObjects(objects: BaseObject[] | string[]) {
+        this.makeDirty(true);
         const allObjects = this.getObjects();
         const allObjectsLength = allObjects.length;
 
@@ -189,6 +276,13 @@ export class Layer extends Disposable {
 
     makeDirty(state: boolean = true) {
         this._dirty = state;
+        if (!state) {
+            this._retainedCacheValid = false;
+        }
+        if (state) {
+            this._retainedCacheValid = false;
+            this._cacheValid = false;
+        }
         /**
          * parent is SceneViewer, make it dirty
          */
@@ -200,7 +294,23 @@ export class Layer extends Disposable {
         return this;
     }
 
+    canReuseViewportCache(): boolean {
+        return this._allowCache && !!this._cacheCanvas &&
+            ((this._cacheValid && !this._dirty) || this._retainedCacheValid) &&
+            this.getObjectsByOrder().every((object) => !object.isDirty() && !object.isForceDirty() && object.canReuseViewportCache());
+    }
+
+    makeDirtyForViewportScroll(): void {
+        this._retainedCacheValid = this.canReuseViewportCache();
+        this._cacheValid = false;
+        this._dirty = true;
+    }
+
     makeDirtyWithDebounce(state: boolean = true) {
+        if (state) {
+            this._cacheValid = false;
+            this._retainedCacheValid = false;
+        }
         if (this._debounceDirtyFunc) {
             this._debounceDirtyFunc();
         }
@@ -216,26 +326,65 @@ export class Layer extends Disposable {
         return this._dirty;
     }
 
-    render(parentCtx?: UniverRenderingContext, isMaxLayer = false) {
+    render(parentCtx?: UniverRenderingContext, isMaxLayer = false, options: ILayerRenderOptions = {}) {
         const mainCtx = parentCtx || this._scene.getEngine()?.getCanvas().getContext();
         if (mainCtx) {
+            const { dirtyBounds, preserveCache = false, viewportInfos } = options;
             if (this._allowCache && this._cacheCanvas) {
-                if (this.isDirty()) {
+                if (preserveCache && dirtyBounds) {
+                    mainCtx.save();
+                    clipContextToBounds(mainCtx, dirtyBounds);
+                    this._draw(mainCtx, isMaxLayer, viewportInfos);
+                    mainCtx.restore();
+                    // The visible frame is current, but the offscreen layer cache still represents the pre-scroll frame.
+                    this._cacheValid = false;
+                    this.makeDirty(false);
+                    return this;
+                }
+                if (this.isDirty() || !this._cacheValid) {
                     const ctx = this._cacheCanvas.getContext();
 
-                    this._cacheCanvas.clear();
+                    const retained = options.retainedViewportCache && this._retainedCacheValid &&
+                        Number.isInteger(options.retainedViewportCache.bottom * this._cacheCanvas.getPixelRatio()) &&
+                        options.retainedViewportCache.bottom < this._cacheCanvas.getHeight() &&
+                        this._cacheCanvas.getWidth() === this.scene.getEngine()?.getCanvas().getWidth() &&
+                        this._cacheCanvas.getHeight() === this.scene.getEngine()?.getCanvas().getHeight() &&
+                        this.getObjectsByOrder().every((object) => !object.isDirty() && !object.isForceDirty() && object.canReuseViewportCache())
+                        ? options.retainedViewportCache
+                        : undefined;
+                    if (retained) {
+                        this.scene.getEngine()?.renderFrameTags$.next(['retainedViewportCache', this.zIndex]);
+                        ctx.save();
+                        try {
+                            const ratio = this._cacheCanvas.getPixelRatio();
+                            ctx.setTransform(1, 0, 0, 1, 0, 0);
+                            ctx.clearRect(0, retained.bottom * ratio, this._cacheCanvas.getWidth() * ratio, (this._cacheCanvas.getHeight() - retained.bottom) * ratio);
+                        } finally {
+                            ctx.restore();
+                        }
+                    } else {
+                        this._cacheCanvas.clear();
+                    }
 
                     ctx.save();
 
                     ctx.setTransform(mainCtx.getTransform());
-                    this._draw(ctx, isMaxLayer);
+                    try {
+                        this._draw(ctx, isMaxLayer, viewportInfos, retained?.viewportKeys);
+                    } finally {
+                        this._retainedCacheValid = false;
+                        ctx.restore();
+                    }
 
-                    ctx.restore();
+                    this._cacheValid = true;
                 }
                 this._applyCache(mainCtx);
             } else {
                 mainCtx.save();
-                this._draw(mainCtx, isMaxLayer);
+                if (dirtyBounds) {
+                    clipContextToBounds(mainCtx, dirtyBounds);
+                }
+                this._draw(mainCtx, isMaxLayer, viewportInfos);
                 mainCtx.restore();
             }
         }
@@ -265,13 +414,20 @@ export class Layer extends Disposable {
         }
 
         this._cacheCanvas = new Canvas({ colorService: engine?.canvasColorService });
+        this._cacheValid = false;
+        this._retainedCacheValid = false;
+        this._resizeCacheCanvas();
     }
 
-    private _draw(mainCtx: UniverRenderingContext, isMaxLayer: boolean) {
+    private _draw(mainCtx: UniverRenderingContext, isMaxLayer: boolean, viewportInfos?: Map<string, IViewportInfo>, retainedViewportKeys?: ReadonlySet<string>) {
         const viewports = this._scene.getViewports().filter((vp) => vp.shouldIntoRender());
         const objects = this.getObjectsByOrder();
         for (const [_index, vp] of viewports.entries()) {
-            vp.render(mainCtx, objects, isMaxLayer);
+            if (retainedViewportKeys?.has(vp.viewportKey)) {
+                vp.reuseCachedRender(objects, viewportInfos?.get(vp.viewportKey));
+            } else {
+                vp.render(mainCtx, objects, isMaxLayer, viewportInfos?.get(vp.viewportKey));
+            }
         }
         objects.forEach((o) => {
             o.makeDirty(false);
@@ -300,6 +456,7 @@ export class Layer extends Disposable {
     }
 
     clear() {
+        this.makeDirty(true);
         this._objects = [];
     }
 
@@ -316,5 +473,7 @@ export class Layer extends Disposable {
 
         this._cacheCanvas?.dispose();
         this._cacheCanvas = null;
+        this._cacheValid = false;
+        this._retainedCacheValid = false;
     }
 }

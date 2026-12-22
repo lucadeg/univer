@@ -15,9 +15,9 @@
  */
 
 const locale = {
-    crosshair: {
+    'sheets-crosshair-highlight': {
         button: {
-            tooltip: 'Crosshair Highlight',
+            tooltip: 'Crosshair highlight',
         },
     },
 };

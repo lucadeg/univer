@@ -14,71 +14,49 @@
  * limitations under the License.
  */
 
-import { DOCS_NORMAL_EDITOR_UNIT_ID_KEY, IUniverInstanceService, UniverInstanceType } from '@univerjs/core';
+import type { DocumentDataModel, IDocumentData } from '@univerjs/core';
+import { DOCS_NORMAL_EDITOR_UNIT_ID_KEY, Univer, UniverInstanceType } from '@univerjs/core';
 import { DocSelectionManagerService } from '@univerjs/docs';
-import { IEditorService } from '@univerjs/docs-ui';
-import { describe, expect, it, vi } from 'vitest';
+import { EditorService, IEditorService } from '@univerjs/docs-ui';
+import { IRenderManagerService, RenderManagerService } from '@univerjs/engine-render';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { getFontStyleAtCursor } from '../utils';
 
-function createAccessor(pairs: Array<[unknown, unknown]>) {
-    const map = new Map<unknown, unknown>(pairs);
-    return {
-        get(token: unknown) {
-            if (!map.has(token)) {
-                throw new Error(`Unknown token: ${String(token)}`);
-            }
-            return map.get(token);
-        },
-    } as any;
-}
+describe('getFontStyleAtCursor', () => {
+    it.each([
+        { collapsed: true, fontSize: undefined, expected: 24 },
+        { collapsed: false, fontSize: undefined, expected: 24 },
+        { collapsed: true, fontSize: 16, expected: 16 },
+        { collapsed: false, fontSize: 16, expected: 16 },
+    ])('resolves font size $expected with collapsed=$collapsed and inline font size $fontSize', ({ collapsed, fontSize, expected }) => {
+        const univer = new Univer();
+        onTestFinished(() => univer.dispose());
+        const injector = univer.__getInjector();
+        injector.add([DocSelectionManagerService]);
+        injector.add([IRenderManagerService, { useClass: RenderManagerService }]);
+        injector.add([IEditorService, { useClass: EditorService }]);
+        const selections = injector.get(DocSelectionManagerService);
+        const document = univer.createUnit<IDocumentData, DocumentDataModel>(UniverInstanceType.UNIVER_DOC, {
+            id: DOCS_NORMAL_EDITOR_UNIT_ID_KEY,
+            documentStyle: { textStyle: { fs: 24 } },
+            body: {
+                dataStream: 'a\r\n',
+                textRuns: [{ st: 0, ed: 1, ts: { fs: fontSize, cl: { rgb: '#1B1C1F' } } }],
+                paragraphs: [{ startIndex: 1, paragraphId: 'paragraph-1' }],
+            },
+        });
+        selections.__TEST_ONLY_setCurrentSelection({
+            unitId: document.getUnitId(),
+            subUnitId: document.getUnitId(),
+        });
+        selections.__TEST_ONLY_add([{
+            startOffset: collapsed ? 1 : 0,
+            endOffset: 1,
+            collapsed,
+            isActive: true,
+        }]);
 
-describe('menu utils', () => {
-    it('returns null when editor model or active range is missing', () => {
-        const getUnit = vi.fn();
-        getUnit.mockReturnValue(null);
-        const getActiveTextRange = vi.fn();
-        getActiveTextRange.mockReturnValue({ startOffset: 0, endOffset: 1 });
-        const univerInstanceService = { getUnit };
-        const textSelectionService = { getActiveTextRange };
-        const editorService = { getFocusId: vi.fn(() => 'doc-1') };
-        const accessor = createAccessor([
-            [IUniverInstanceService, univerInstanceService],
-            [DocSelectionManagerService, textSelectionService],
-            [IEditorService, editorService],
-        ]);
-
-        expect(getFontStyleAtCursor(accessor)).toBeNull();
-
-        getUnit.mockReturnValue({ getBody: () => ({ textRuns: [] }) });
-        getActiveTextRange.mockReturnValue(null);
-        expect(getFontStyleAtCursor(accessor)).toBeNull();
-    });
-
-    it('returns undefined when editor model body has no textRuns', () => {
-        const accessor = createAccessor([
-            [IUniverInstanceService, { getUnit: vi.fn(() => ({ getBody: () => ({}) })) }],
-            [DocSelectionManagerService, { getActiveTextRange: vi.fn(() => ({ startOffset: 1, endOffset: 2 })) }],
-            [IEditorService, { getFocusId: vi.fn(() => 'doc-1') }],
-        ]);
-
-        expect(getFontStyleAtCursor(accessor)).toBeUndefined();
-    });
-
-    it('uses default editor id and returns the text run at cursor', () => {
-        const matchRun = { st: 10, ed: 20, ts: { bl: true } };
-        const getUnit = vi.fn(() => ({
-            getBody: () => ({
-                textRuns: [{ st: 0, ed: 9 }, matchRun, { st: 21, ed: 30 }],
-            }),
-        }));
-
-        const accessor = createAccessor([
-            [IUniverInstanceService, { getUnit }],
-            [DocSelectionManagerService, { getActiveTextRange: () => ({ startOffset: 12, endOffset: 18 }) }],
-            [IEditorService, { getFocusId: () => undefined }],
-        ]);
-
-        expect(getFontStyleAtCursor(accessor)).toBe(matchRun);
-        expect(getUnit).toHaveBeenCalledWith(DOCS_NORMAL_EDITOR_UNIT_ID_KEY, UniverInstanceType.UNIVER_DOC);
+        expect(getFontStyleAtCursor(injector)?.ts?.fs).toBe(expected);
+        expect(document.getBody()?.textRuns?.[0].ts?.fs).toBe(fontSize);
     });
 });

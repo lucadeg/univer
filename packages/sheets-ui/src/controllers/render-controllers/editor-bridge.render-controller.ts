@@ -15,25 +15,35 @@
  */
 
 import type { ICommandInfo, IDisposable, IExecutionOptions, ISelectionCell, Nullable, Workbook } from '@univerjs/core';
-import type { IEditorInputConfig } from '@univerjs/docs-ui';
-import type { IRender, IRenderContext, IRenderModule } from '@univerjs/engine-render';
-import type { ISelectionWithStyle } from '@univerjs/sheets';
-import type { ICurrentEditCellParam, IEditorBridgeServiceVisibleParam } from '../../services/editor-bridge.service';
-import { DisposableCollection, DOCS_NORMAL_EDITOR_UNIT_ID_KEY, FOCUSING_FX_BAR_EDITOR, FOCUSING_SHEET, ICommandService, IContextService, Inject, IUniverInstanceService, RxDisposable, toDisposable, UniverInstanceType } from '@univerjs/core';
-import { DocSelectionRenderService } from '@univerjs/docs-ui';
+import type { IRenderContext, IRenderModule } from '@univerjs/engine-render';
+import type { ISelectionWithStyle, ISetWorksheetActiveOperationParams } from '@univerjs/sheets';
+import {
+    CanceledError,
+    DisposableCollection,
+    ICommandService,
+    Inject,
+    IUniverInstanceService,
+    Optional,
+    RxDisposable,
+    SheetTypes,
+    UniverInstanceType,
+} from '@univerjs/core';
 import { DeviceInputEventType, IRenderManagerService } from '@univerjs/engine-render';
 import {
     ClearSelectionFormatCommand,
     SetWorksheetActiveOperation,
     SheetsSelectionsService,
 } from '@univerjs/sheets';
-import { filter, merge } from 'rxjs';
+import { merge } from 'rxjs';
+import type { ICurrentEditCellParam } from '../../services/editor-bridge.service';
+import type { ISheetObjectParam } from '../utils/component-tools';
 import { SetZoomRatioCommand } from '../../commands/commands/set-zoom-ratio.command';
 import { SetActivateCellEditOperation } from '../../commands/operations/activate-cell-edit.operation';
 import { SetCellEditVisibleOperation } from '../../commands/operations/cell-edit.operation';
 import { IEditorBridgeService } from '../../services/editor-bridge.service';
+import { ISheetEmbedRuntimeFocusCoordinator } from '../../services/sheet-embed-integration.service';
 import { SheetSkeletonManagerService } from '../../services/sheet-skeleton-manager.service';
-import { getSheetObject } from '../utils/component-tools';
+import { getSheetObject, isFocusedSheetRender } from '../utils/component-tools';
 
 // TODO: wzhudev: this should be merged with Edit EditingRenderController.
 
@@ -46,14 +56,17 @@ export class EditorBridgeRenderController extends RxDisposable implements IRende
         @ICommandService private readonly _commandService: ICommandService,
         @IEditorBridgeService private readonly _editorBridgeService: IEditorBridgeService,
         @Inject(SheetsSelectionsService) private readonly _selectionManagerService: SheetsSelectionsService,
-        @IContextService private readonly _contextService: IContextService,
+        @Inject(SheetSkeletonManagerService) private readonly _sheetSkeletonManagerService: SheetSkeletonManagerService,
         @IRenderManagerService private readonly _renderManagerService: IRenderManagerService,
-        @Inject(SheetSkeletonManagerService) private readonly _sheetSkeletonManagerService: SheetSkeletonManagerService
+        @Optional(ISheetEmbedRuntimeFocusCoordinator) private readonly _embedRuntimeFocusCoordinator?: ISheetEmbedRuntimeFocusCoordinator
     ) {
         super();
 
         this.disposeWithMe(this._instanceSrv.getCurrentTypeOfUnit$(UniverInstanceType.UNIVER_SHEET).subscribe((workbook) => {
             if (workbook && workbook.getUnitId() === this._context.unitId) {
+                if (this._d) {
+                    return;
+                }
                 this._d = this._init();
             } else {
                 this._disposeCurrent();
@@ -61,13 +74,46 @@ export class EditorBridgeRenderController extends RxDisposable implements IRende
         }));
     }
 
+    private _getSheetType(): SheetTypes | undefined {
+        return this._context.unit.getActiveSheet()?.getConfig().type;
+    }
+
+    override dispose(): void {
+        this._disposeCurrent();
+        super.dispose();
+    }
+
     private _init(): IDisposable {
         const d = new DisposableCollection();
         this._initSelectionChangeListener(d);
-        this._initEventListener(d);
         this._commandExecutedListener(d);
-        this._initialKeyboardListener(d);
+        d.add(this._context.unit.activeSheet$.subscribe((worksheet) => {
+            if (this._isFocusedRender() && worksheet?.getConfig().type === SheetTypes.CHART &&
+                this._editorBridgeService.getEditLocation()?.unitId === this._context.unitId &&
+                !this._editorBridgeService.isVisible().visible) {
+                this._editorBridgeService.refreshEditCellState();
+            }
+        }));
+        d.add(this._sheetSkeletonManagerService.projectionChanged$.subscribe((sheetId) => {
+            const editLocation = this._editorBridgeService.getEditLocation();
+            if (this._isFocusedRender() && editLocation?.unitId === this._context.unitId &&
+                editLocation.sheetId === sheetId && !this._editorBridgeService.isVisible().visible) {
+                this._editorBridgeService.refreshEditCellState();
+            }
+        }));
+        const focusChanges = this._renderManagerService.focusedRenderChanged$;
+        if (focusChanges) {
+            d.add(focusChanges.subscribe((unitId) => {
+                if (unitId === this._context.unitId) {
+                    this.refreshEditorPosition(true);
+                }
+            }));
+        }
         return d;
+    }
+
+    private _isFocusedRender(): boolean {
+        return isFocusedSheetRender(this._context, this._renderManagerService);
     }
 
     private _disposeCurrent(): void {
@@ -76,19 +122,27 @@ export class EditorBridgeRenderController extends RxDisposable implements IRende
     }
 
     private _initSelectionChangeListener(d: DisposableCollection) {
+        const selections = this._selectionManagerService.getWorkbookSelections(this._context.unitId);
         d.add(merge(
-            this._selectionManagerService.selectionMoveEnd$,
-            this._selectionManagerService.selectionSet$,
-            this._selectionManagerService.selectionMoveStart$
+            selections.selectionSet$,
+            selections.selectionMoveStart$
         ).subscribe((params) => this._updateEditorPosition(params)));
+        d.add(selections.selectionMoveEnd$.subscribe((params) => {
+            this._updateEditorPosition(params);
+        }));
     }
 
-    private _updateEditorPosition(params: Nullable<ISelectionWithStyle[]>) {
-        if (this._editorBridgeService.isVisible().visible) return;
+    private _updateEditorPosition(params: Nullable<ISelectionWithStyle[]>, force = false) {
+        if (this._getSheetType() === SheetTypes.CHART || !this._isFocusedRender() || this._editorBridgeService.isVisible().visible) {
+            return;
+        }
 
         const primary = params?.[params.length - 1]?.primary;
         if (primary) {
             const sheetObject = this._getSheetObject();
+            if (!sheetObject) {
+                return;
+            }
             const { scene, engine } = sheetObject;
             const unitId = this._context.unitId;
             const sheetId = this._context.unit.getActiveSheet()?.getSheetId();
@@ -106,6 +160,9 @@ export class EditorBridgeRenderController extends RxDisposable implements IRende
                     isMergedMainCell: mergeInfo.isMergedMainCell,
                 }
                 : primary;
+            if (!force && isSameEditCell(this._editorBridgeService.getEditLocation(), unitId, sheetId, newPrimary)) {
+                return;
+            }
             this._commandService.executeCommand<ICurrentEditCellParam>(SetActivateCellEditOperation.id, {
                 scene,
                 engine,
@@ -116,129 +173,75 @@ export class EditorBridgeRenderController extends RxDisposable implements IRende
         }
     }
 
-    refreshEditorPosition() {
+    refreshEditorPosition(force = false) {
         const workbookSelections = this._selectionManagerService.getWorkbookSelections(this._context.unitId);
         if (workbookSelections) {
             const selections = workbookSelections.getCurrentSelections();
             if (selections) {
-                this._updateEditorPosition([...selections]);
+                this._updateEditorPosition([...selections], force);
             }
-        }
-    }
-
-    private _initEventListener(d: DisposableCollection) {
-        const sheetObject = this._getSheetObject();
-        const { spreadsheet, spreadsheetColumnHeader, spreadsheetLeftTopPlaceholder, spreadsheetRowHeader } = sheetObject;
-
-        d.add(spreadsheet.onDblclick$.subscribeEvent((evt) => {
-            if (evt.button === 2) {
-                return;
-            }
-
-            this._commandService.executeCommand(SetCellEditVisibleOperation.id, {
-                visible: true,
-                eventType: DeviceInputEventType.Dblclick,
-                unitId: this._context.unitId,
-            } as IEditorBridgeServiceVisibleParam);
-        }));
-
-        d.add(spreadsheet.onPointerDown$.subscribeEvent({
-            next: this._tryHideEditor.bind(this),
-            priority: -1,
-        }));
-        d.add(spreadsheetColumnHeader.onPointerDown$.subscribeEvent({
-            next: this._tryHideEditor.bind(this),
-            priority: -1,
-        }));
-        d.add(spreadsheetLeftTopPlaceholder.onPointerDown$.subscribeEvent({
-            next: this._tryHideEditor.bind(this),
-            priority: -1,
-        }));
-        d.add(spreadsheetRowHeader.onPointerDown$.subscribeEvent({
-            next: this._tryHideEditor.bind(this),
-            priority: -1,
-        }));
-    }
-
-    /**
-     * Should activate the editor when the user inputs text.
-     * @param d DisposableCollection
-     */
-    private _initialKeyboardListener(d: DisposableCollection) {
-        let disposable: Nullable<IDisposable> = null;
-        const addEvent = (render: IRender) => {
-            const docSelectionRenderService = render.with(DocSelectionRenderService);
-            if (docSelectionRenderService) {
-                disposable = toDisposable(docSelectionRenderService.onInputBefore$.subscribe((config) => {
-                    if (!this._isCurrentSheetFocused()) {
-                        return;
-                    }
-                    const isFocusFormulaEditor = this._contextService.getContextValue(FOCUSING_FX_BAR_EDITOR);
-                    const isFocusSheets = this._contextService.getContextValue(FOCUSING_SHEET);
-                    const unitId = render.unitId;
-                    if (this._editorBridgeService.isVisible().visible) return;
-                    if (unitId && isFocusSheets && !isFocusFormulaEditor) {
-                        this._showEditorByKeyboard(config);
-                    }
-                }));
-
-                d.add(disposable);
-            }
-        };
-
-        const render = this._renderManagerService.getRenderById(DOCS_NORMAL_EDITOR_UNIT_ID_KEY);
-        if (render) {
-            addEvent(render);
-        } else {
-            this.disposeWithMe(this._renderManagerService.created$.pipe(filter((render) => render.unitId === DOCS_NORMAL_EDITOR_UNIT_ID_KEY)).subscribe((render) => {
-                disposable?.dispose();
-                addEvent(render);
-            }));
         }
     }
 
     private _commandExecutedListener(d: DisposableCollection) {
         const refreshCommandSet = new Set([ClearSelectionFormatCommand.id, SetZoomRatioCommand.id]);
         d.add(this._commandService.onCommandExecuted((command: ICommandInfo) => {
-            if (refreshCommandSet.has(command.id)) {
+            if (this._isFocusedRender() && refreshCommandSet.has(command.id)) {
                 if (this._editorBridgeService.isVisible().visible) return;
                 this._editorBridgeService.refreshEditCellState();
             }
-
-            // if (command.id === SetRangeValuesMutation.id) {
-            //     const params = command.params as ISetRangeValuesMutationParams;
-            //     const { cellValue, unitId, subUnitId } = params;
-            //     if (!cellValue) return;
-            //     const editCell = this._editorBridgeService.getEditLocation();
-            //     if (editCell) {
-            //         const { unitId: editingUnitId, sheetId: editingSheetId, row, column } = editCell;
-            //         if (unitId === editingUnitId && subUnitId === editingSheetId && cellValue && cellValue[row] && Object.prototype.hasOwnProperty.call(cellValue[row], column)) {
-            //             this._editorBridgeService.refreshEditCellState();
-            //         }
-            //     }
-            // }
         }));
 
         d.add(this._commandService.beforeCommandExecuted((command: ICommandInfo, options?: IExecutionOptions) => {
             if (options?.fromCollab) return;
-            if (command.id === SetWorksheetActiveOperation.id) {
+            if (this._isFocusedRender() && command.id === SetWorksheetActiveOperation.id) {
+                const params = command.params as ISetWorksheetActiveOperationParams;
+                const target = params.unitId === this._context.unitId
+                    ? this._context.unit.getSheetBySheetId(params.subUnitId)
+                    : null;
+                if (target?.getConfig().type === SheetTypes.CHART &&
+                    this._editorBridgeService.getEditLocation()?.unitId === this._context.unitId) {
+                    this._closeEditorForChart();
+                    return;
+                }
                 this._tryHideEditor();
             }
         }));
     }
 
-    private _showEditorByKeyboard(config: Nullable<IEditorInputConfig>) {
-        const event = config?.event as InputEvent;
-        if (config == null || (!event.data && event.inputType !== 'InsertParagraph')) {
+    private _closeEditorForChart() {
+        if (!this._editorBridgeService.isVisible().visible) {
             return;
         }
-
-        this._commandService.syncExecuteCommand(SetCellEditVisibleOperation.id, {
-            visible: true,
-            eventType: DeviceInputEventType.Keyboard,
-            keycode: event.which,
-            unitId: this._context.unitId,
-        });
+        const edit = this._editorBridgeService.getEditLocation();
+        const workbook = this._context.unit;
+        const worksheet = edit && workbook.getSheetBySheetId(edit.sheetId);
+        if (!worksheet || (worksheet.getConfig().type ?? SheetTypes.GRID) !== SheetTypes.GRID) {
+            this._hideEditor();
+            return;
+        }
+        if (this._instanceSrv.getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET) !== workbook) {
+            throw new CanceledError();
+        }
+        if (workbook.getActiveSheet() !== worksheet) {
+            const keepVisible = this._editorBridgeService.isForceKeepVisible();
+            this._editorBridgeService.enableForceKeepVisible();
+            try {
+                // Restore the captured Grid synchronously so the close path cannot asynchronously steal Chart activation.
+                if (!this._commandService.syncExecuteCommand(SetWorksheetActiveOperation.id, {
+                    unitId: this._context.unitId,
+                    subUnitId: worksheet.getSheetId(),
+                }) || workbook.getActiveSheet() !== worksheet) {
+                    throw new CanceledError();
+                }
+            } finally {
+                if (!keepVisible) {
+                    this._editorBridgeService.disableForceKeepVisible();
+                }
+            }
+        }
+        this._editorBridgeService.disableForceKeepVisible();
+        this._hideEditor();
     }
 
     private _tryHideEditor() {
@@ -247,8 +250,21 @@ export class EditorBridgeRenderController extends RxDisposable implements IRende
         if (this._editorBridgeService.isForceKeepVisible()) {
             return;
         }
+        if (this._isEmbeddedFormulaEditorActive()) {
+            return;
+        }
 
         this._hideEditor();
+    }
+
+    private _isEmbeddedFormulaEditorActive(): boolean {
+        if (this._embedRuntimeFocusCoordinator?.isChildUnitInActiveSession(this._context.unitId) !== true) {
+            return false;
+        }
+
+        const dataStream = this._editorBridgeService.getEditCellState()?.documentLayoutObject.documentModel?.getSnapshot().body?.dataStream;
+
+        return typeof dataStream === 'string' && dataStream.startsWith('=');
     }
 
     private _hideEditor() {
@@ -261,11 +277,23 @@ export class EditorBridgeRenderController extends RxDisposable implements IRende
         });
     }
 
-    private _getSheetObject() {
-        return getSheetObject(this._context.unit, this._context)!;
-    }
+    private _getSheetObject(): Nullable<ISheetObjectParam> {
+        if (!this._context.unit) {
+            return null;
+        }
 
-    private _isCurrentSheetFocused(): boolean {
-        return this._instanceSrv.getFocusedUnit()?.getUnitId() === this._context.unitId;
+        return getSheetObject(this._context.unit, this._context);
     }
+}
+
+function isSameEditCell(
+    current: ReturnType<IEditorBridgeService['getEditLocation']>,
+    unitId: string,
+    sheetId: string,
+    primary: ISelectionCell
+): boolean {
+    return current?.unitId === unitId &&
+        current.sheetId === sheetId &&
+        current.row === primary.startRow &&
+        current.column === primary.startColumn;
 }

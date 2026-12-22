@@ -16,9 +16,11 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { CURSOR_TYPE, RENDER_CLASS_TYPE } from '../basics/const';
+import { getDrawingGroupState, transformObjectOutOfGroup } from '../basics/group-transform';
 import { Vector2 } from '../basics/vector2';
 import { DrawingGroupObject } from '../drawing-group';
 import { Group } from '../group';
+import { Image } from '../shape/image';
 import { Rect } from '../shape/rect';
 
 function createContext() {
@@ -43,6 +45,11 @@ function createContext() {
         lineDashOffset: 0,
         lineJoin: 'round',
         miterLimit: 0,
+        shadowColor: '',
+        shadowBlur: 0,
+        shadowOffsetX: 0,
+        shadowOffsetY: 0,
+        filter: 'none',
     } as any;
 }
 
@@ -86,14 +93,12 @@ describe('drawing group', () => {
             height: 60,
         });
 
-        const child = new Rect('child', {
-            left: 0,
-            top: 0,
-            width: 20,
-            height: 20,
-            fill: '#333333',
+        const child = new Image('child', {
+            left: 10,
+            top: 12,
+            width: 50,
+            height: 40,
         });
-        vi.spyOn(child, 'isHit').mockReturnValue(true);
         vi.spyOn(child, 'render').mockImplementation(() => child);
 
         drawingGroup.addObjects(child);
@@ -125,6 +130,16 @@ describe('drawing group', () => {
         });
         const childRenderSpy = vi.spyOn(child, 'render').mockImplementation(() => child);
         drawingGroup.addObject(child);
+        drawingGroup.setOuterShadow({
+            shadowColor: 'rgba(0, 0, 0, 0.5)',
+            shadowBlur: 12,
+            shadowOffsetX: 4,
+            shadowOffsetY: 0,
+        });
+        drawingGroup.setGlow({
+            color: '#5b9bd5',
+            radius: 4,
+        });
 
         const ctx = createContext();
         drawingGroup.render(ctx, {
@@ -133,6 +148,185 @@ describe('drawing group', () => {
 
         expect(ctx.transform).toHaveBeenCalled();
         expect(childRenderSpy).toHaveBeenCalled();
+        expect(ctx.filter).toContain('drop-shadow(0px 0px 2px #5b9bd5)');
+        expect(ctx.shadowColor).toBe('rgba(0, 0, 0, 0.5)');
+        expect(ctx.shadowBlur).toBe(12);
+        expect(ctx.shadowOffsetX).toBe(4);
+    });
+
+    it('maps children of nested drawing groups through the parent rendered bound', () => {
+        const outerGroup = new DrawingGroupObject('outer-group');
+        outerGroup.transformByState({
+            left: 0,
+            top: 0,
+            width: 500,
+            height: 500,
+        });
+        outerGroup.setBaseBound({
+            left: 0,
+            top: 0,
+            width: 10,
+            height: 10,
+        });
+
+        const innerGroup = new DrawingGroupObject('inner-group');
+        innerGroup.transformByState({
+            left: 1,
+            top: 1,
+            width: 2,
+            height: 2,
+        });
+        innerGroup.setBaseBound({
+            left: 100,
+            top: 100,
+            width: 50,
+            height: 50,
+        });
+
+        const child = new Rect('nested-child', {
+            left: 100,
+            top: 100,
+            width: 50,
+            height: 50,
+            fill: '#333333',
+        });
+
+        innerGroup.addObject(child);
+        outerGroup.addObject(innerGroup);
+
+        expect(innerGroup.getRealBound().width).toBe(100);
+        expect(child.getRealBound().width).toBe(100);
+    });
+
+    it('maps a rotated child through an anisotropically resized drawing group', () => {
+        const drawingGroup = new DrawingGroupObject('rotated-child-group');
+        drawingGroup.transformByState({
+            left: 10,
+            top: 20,
+            width: 200,
+            height: 100,
+        });
+        drawingGroup.setBaseBound({
+            left: 0,
+            top: 0,
+            width: 100,
+            height: 200,
+        });
+
+        const child = new Rect('rotated-child', {
+            left: -50,
+            top: 50,
+            width: 200,
+            height: 100,
+            angle: 90,
+            fill: '#333333',
+        });
+        drawingGroup.addObject(child);
+
+        const bound = child.getRealBound();
+        expect(bound.left).toBeCloseTo(-50, 6);
+        expect(bound.top).toBeCloseTo(-100, 6);
+        expect(bound.width).toBeCloseTo(100, 6);
+        expect(bound.height).toBeCloseTo(200, 6);
+
+        const ungrouped = transformObjectOutOfGroup(
+            child.getState(),
+            drawingGroup.getState(),
+            drawingGroup.width,
+            drawingGroup.height,
+            drawingGroup.getBaseBound()
+        );
+        expect(ungrouped.left).toBeCloseTo(bound.left + drawingGroup.left + drawingGroup.width / 2, 6);
+        expect(ungrouped.top).toBeCloseTo(bound.top + drawingGroup.top + drawingGroup.height / 2, 6);
+        expect(ungrouped.width).toBeCloseTo(bound.width, 6);
+        expect(ungrouped.height).toBeCloseTo(bound.height, 6);
+    });
+
+    it('encloses and hit-tests rotated children using axis-adjusted drawing group state', () => {
+        const img0 = new Image('img-0', { left: 100, top: 100, width: 100, height: 40, angle: 0 });
+        const img90 = new Image('img-90', { left: 200, top: 200, width: 200, height: 40, angle: 90 });
+        const groupState = getDrawingGroupState(0, 0, [img0.getState(), img90.getState()]);
+
+        const group = new DrawingGroupObject('rotated-hit-group');
+        group.setBaseBound({
+            left: groupState.left,
+            top: groupState.top,
+            width: groupState.width,
+            height: groupState.height,
+        });
+        group.transformByState(groupState);
+        group.addObjects(img0, img90);
+
+        expect(groupState.width).toBe(220);
+        expect(groupState.height).toBe(220);
+        // Bottom region of the 90° vertical bar (x: 280..320, y: 120..320) must be hittable.
+        expect(group.isHit(Vector2.create(300, 300))).toBe(true);
+    });
+
+    it('hit-tests visible pixels of 45° rotated children that extend beyond the axis-adjusted group frame', () => {
+        const firstImage = new Image('img-45-1', { left: 100, top: 100, width: 200, height: 20, angle: 45 });
+        const secondImage = new Image('img-45-2', { left: 100, top: 150, width: 200, height: 20, angle: 45 });
+        const groupState = getDrawingGroupState(0, 0, [firstImage.getState(), secondImage.getState()]);
+
+        const group = new DrawingGroupObject('rotated-45-hit-group');
+        group.setBaseBound({
+            left: groupState.left,
+            top: groupState.top,
+            width: groupState.width,
+            height: groupState.height,
+        });
+        group.transformByState(groupState);
+        group.addObjects(firstImage, secondImage);
+
+        // Excel-style axis-adjusted selection frame spans x: 190..210, y: 10..260.
+        expect(groupState).toMatchObject({ left: 190, top: 10, width: 20, height: 250 });
+
+        const visiblePointOnFirstImage = Vector2.create(230, 140);
+        expect(firstImage.isHit(visiblePointOnFirstImage)).toBe(true);
+        expect(group.isHit(visiblePointOnFirstImage)).toBe(true);
+
+        // Empty areas inside and outside the group frame must not hit.
+        expect(group.isHit(Vector2.create(200, 20))).toBe(false);
+        expect(group.isHit(Vector2.create(1000, 1000))).toBe(false);
+
+        // Hidden children must not be hit.
+        firstImage.hide();
+        expect(group.isHit(visiblePointOnFirstImage)).toBe(false);
+    });
+
+    it('keeps plain Group unrotated dimensions consistent across resize with rotated children', () => {
+        const rect90 = new Rect('plain-group-rot90', {
+            left: 10,
+            top: 20,
+            width: 200,
+            height: 40,
+            angle: 90,
+        });
+        const plainGroup = new Group('plain-group', rect90);
+
+        expect(plainGroup.width).toBe(200);
+        expect(plainGroup.height).toBe(40);
+
+        plainGroup.resize(240, 60);
+        expect(rect90.width).toBe(240);
+        expect(rect90.height).toBe(60);
+        expect(plainGroup.width).toBe(240);
+        expect(plainGroup.height).toBe(60);
+    });
+
+    it('renders zero-height line group children without NaN', () => {
+        const lineGroup = new DrawingGroupObject('zero-height-group');
+        lineGroup.setBaseBound({ left: 100, top: 100, width: 200, height: 0 });
+        lineGroup.transformByState({ left: 150, top: 130, width: 400, height: 0 });
+
+        const line = new Rect('horizontal-line', { left: 100, top: 100, width: 100, height: 0 });
+        lineGroup.addObject(line);
+
+        const bound = line.getRealBound();
+        expect(bound.left).toBe(-200);
+        expect(bound.top).toBe(0);
+        expect(bound.width).toBe(200);
+        expect(bound.height).toBe(0);
     });
 
     it('covers group object management, transform recalculation and dispose flow', () => {

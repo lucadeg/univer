@@ -15,9 +15,11 @@
  */
 
 import type { Dependency } from '@univerjs/core';
-import type { IUniverSheetsConditionalFormattingConfig } from './config/config';
 import { DependentOn, ICommandService, IConfigService, Inject, Injector, merge, Plugin, touchDependencies, UniverInstanceType } from '@univerjs/core';
 import { UniverFormulaEnginePlugin } from '@univerjs/engine-formula';
+import { UniverSheetsPlugin } from '@univerjs/sheets';
+import { UniverSheetsFormulaPlugin } from '@univerjs/sheets-formula';
+import type { IUniverSheetsConditionalFormattingConfig } from './config/config';
 import pkg from '../package.json';
 import { SHEET_CONDITIONAL_FORMATTING_PLUGIN } from './base/const';
 import { AddCfCommand } from './commands/commands/add-cf.command';
@@ -34,12 +36,20 @@ import {
     defaultPluginConfig,
     SHEETS_CONDITIONAL_FORMATTING_PLUGIN_CONFIG_KEY,
 } from './config/config';
+import { ConditionalFormattingCellContentController } from './controllers/cf-cell-content.controller';
+import { ConditionalFormattingFormulaRefRangeController } from './controllers/cf-formula-ref-range.controller';
+import { ConditionalFormattingPermissionController } from './controllers/cf-permission.controller';
+import { ConditionalFormattingAutoFillController } from './controllers/cf.auto-fill.controller';
+import { ConditionalFormattingClearController } from './controllers/cf.clear.controller';
+import { ConditionalFormattingRangeIndexModel } from './models/conditional-formatting-range-index-model';
 import { ConditionalFormattingRuleModel } from './models/conditional-formatting-rule-model';
 import { ConditionalFormattingViewModel } from './models/conditional-formatting-view-model';
 import { ConditionalFormattingFormulaService } from './services/conditional-formatting-formula.service';
+import { ConditionalFormattingRangeTransformService } from './services/conditional-formatting-range-transform.service';
+import { ConditionalFormattingStyleComposer } from './services/conditional-formatting-style-composer.service';
 import { ConditionalFormattingService } from './services/conditional-formatting.service';
 
-@DependentOn(UniverFormulaEnginePlugin)
+@DependentOn(UniverFormulaEnginePlugin, UniverSheetsPlugin, UniverSheetsFormulaPlugin)
 export class UniverSheetsConditionalFormattingPlugin extends Plugin {
     static override pluginName = SHEET_CONDITIONAL_FORMATTING_PLUGIN;
     static override packageName = pkg.name;
@@ -65,8 +75,16 @@ export class UniverSheetsConditionalFormattingPlugin extends Plugin {
         ([
             [ConditionalFormattingService],
             [ConditionalFormattingFormulaService],
+            [ConditionalFormattingRangeTransformService],
+            [ConditionalFormattingStyleComposer],
             [ConditionalFormattingRuleModel],
+            [ConditionalFormattingAutoFillController],
+            [ConditionalFormattingCellContentController],
+            [ConditionalFormattingClearController],
+            [ConditionalFormattingFormulaRefRangeController],
+            [ConditionalFormattingRangeIndexModel],
             [ConditionalFormattingViewModel],
+            [ConditionalFormattingPermissionController],
         ] as Dependency[]).forEach((dependency) => {
             this._injector.add(dependency);
         });
@@ -89,8 +107,14 @@ export class UniverSheetsConditionalFormattingPlugin extends Plugin {
 
     override onStarting(): void {
         this._injector.get(ConditionalFormattingService);
+        this._injector.get(ConditionalFormattingPermissionController);
         touchDependencies(this._injector, [
+            [ConditionalFormattingAutoFillController],
+            [ConditionalFormattingCellContentController],
+            [ConditionalFormattingClearController],
+            [ConditionalFormattingFormulaRefRangeController],
             [ConditionalFormattingService],
+            [ConditionalFormattingRangeIndexModel],
             [ConditionalFormattingViewModel],
         ]);
     }

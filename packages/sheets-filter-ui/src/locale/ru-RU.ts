@@ -17,22 +17,29 @@
 import type enUS from './en-US';
 
 const locale: typeof enUS = {
-    'sheets-filter': {
+    'sheets-filter-ui': {
         toolbar: {
             'smart-toggle-filter-tooltip': 'Переключить фильтр',
             'clear-filter-criteria': 'Очистить условия фильтра',
             're-calc-filter-conditions': 'Пересчитать условия фильтра',
         },
-        command: {
-            'not-valid-filter-range': 'Выбранный диапазон содержит только одну строку и не подходит для фильтра.',
-        },
         shortcut: {
             'smart-toggle-filter': 'Переключить фильтр',
+        },
+        permission: {
+            filterErr: 'Диапазон защищён, и у вас нет прав на фильтрацию. Чтобы отфильтровать, обратитесь к создателю.',
         },
         panel: {
             'clear-filter': 'Очистить фильтр',
             cancel: 'Отмена',
             confirm: 'Подтвердить',
+            mobile: {
+                resize: 'Изменить размер панели фильтра',
+                back: 'Назад',
+                column: 'Столбец {0}',
+                'previous-column': 'Предыдущий столбец',
+                'next-column': 'Следующий столбец',
+            },
             'by-values': 'По значениям',
             'by-colors': 'По цветам',
             'filter-by-cell-fill-color': 'Фильтр по цвету заливки ячейки',
@@ -42,6 +49,8 @@ const locale: typeof enUS = {
             'filter-only': 'Только фильтр',
             'search-placeholder': 'Используйте пробел для разделения ключевых слов',
             'select-all': 'Выбрать все',
+            'clear-selection': 'Снять выделение',
+            'selection-count': 'Выбрано {0} из {1}',
             'input-values-placeholder': 'Введите значения',
             and: 'И',
             or: 'ИЛИ',
@@ -67,9 +76,6 @@ const locale: typeof enUS = {
             between: 'Между',
             'not-between': 'Не между',
             custom: 'Пользовательский',
-        },
-        msg: {
-            'filter-header-forbidden': 'Вы не можете переместить строку заголовка фильтра.',
         },
         date: {
             1: 'Январь',

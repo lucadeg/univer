@@ -18,18 +18,25 @@ import type {
     BooleanNumber,
     GridType,
     IDocStyleBase,
+    IDocumentData,
     IDocumentLayout,
+    IDocumentStyle,
     IOffset,
+    IParagraph,
     IParagraphStyle,
     IReferenceSource,
     IScale,
     ISectionBreakBase,
     ISize,
-    ITextStyle,
     ITransformState,
     LocaleService,
 } from '@univerjs/core';
-
+import type { IDocumentCompatibilityPolicy } from '../components/docs/document-compatibility';
+import type {
+    IDocumentLayoutParagraphStyle,
+    IDocumentLayoutRenderConfig,
+    IDocumentLayoutTextStyle,
+} from '../components/docs/document-layout-presentation';
 import type { DataStreamTreeNode } from '../components/docs/view-model/data-stream-tree-node';
 import type { DocumentViewModel } from '../components/docs/view-model/document-view-model';
 import type {
@@ -92,8 +99,10 @@ export interface IFontLocale {
 }
 
 export interface IDocsConfig extends IReferenceSource, IDocumentLayout {
+    lineGap?: number;
     localeService: LocaleService;
-    documentTextStyle?: ITextStyle;
+    documentTextStyle?: IDocumentLayoutTextStyle;
+    documentCompatibilityPolicy?: IDocumentCompatibilityPolicy;
     headerTreeMap: Map<string, DocumentViewModel>;
     footerTreeMap: Map<string, DocumentViewModel>;
 }
@@ -111,6 +120,18 @@ export interface IFooterIds {
 }
 
 export interface ISectionBreakConfig extends IDocStyleBase, ISectionBreakBase, IDocsConfig {
+    glyphStylePool?: ILayoutGlyphStylePool;
+    getBaseParagraphStyle?: (snapshot: IDocumentData, paragraph: Pick<IParagraph, 'paragraphStyle' | 'styleId'>) => Readonly<IParagraphStyle>;
+    renderConfig?: IDocumentLayoutRenderConfig;
+    sectionId: string;
+    /** Cell continuation pages retain their segment and physical row-slice budgets. */
+    cellTableId?: string;
+    /** Absolute final paragraph mark excluded by this cell's w:hideMark property. */
+    cellHiddenEndMarkIndex?: number;
+    cellPageHeights?: readonly number[];
+    fontFamilyFallbacks?: Record<string, string>;
+    fontFamilyClasses?: IDocumentStyle['fontFamilyClasses'];
+    eastAsiaFontScheme?: IDocumentStyle['eastAsiaFontScheme'];
     headerIds?: IHeaderIds;
     footerIds?: IFooterIds;
     useFirstPageHeaderFooter?: BooleanNumber;
@@ -127,26 +148,59 @@ export interface IParagraphTableCache {
 
 export interface IParagraphConfig {
     paragraphIndex: number;
+    isInsideTable?: boolean;
+    documentCompatibilityPolicy?: IDocumentCompatibilityPolicy;
+    useWordStyleLineHeight?: boolean;
+    paragraphMarkNormalLineHeight?: number;
+    usePptxFontSizeLineHeight?: boolean;
+    usePptxNominalFontLineHeight?: boolean;
+    usePptxCompatibleLineSpacing?: boolean;
+    usePptxPercentageLineSpacing?: boolean;
+    pptxPercentageFontSize?: number;
+    usePptxNormAutofitLineHeight?: boolean;
+    pptxEmptyParagraphFontSize?: number;
+    pptxHasExplicitEndParaFontSize?: boolean;
+    sumPptxParagraphSpacing?: boolean;
+    docxFallbackAnchorLeft?: IDocumentLayoutParagraphStyle['indentStart'];
     paragraphNonInlineSkeDrawings?: Map<string, IDocumentSkeletonDrawing>;
     paragraphInlineSkeDrawings?: Map<string, IDocumentSkeletonDrawing>;
+    topBottomCustomBlockFlowBottom?: number;
     skeTablesInParagraph?: IParagraphTableCache[];
     // headerAndFooterAffectSkeDrawings?: Map<string, IDocumentSkeletonDrawing>;
     bulletSkeleton?: IDocumentSkeletonBullet;
     // pageContentWidth: number;
     // pageContentHeight: number;
-    paragraphStyle?: IParagraphStyle;
-    skeHeaders: Map<string, Map<number, IDocumentSkeletonHeaderFooter>>;
-    skeFooters: Map<string, Map<number, IDocumentSkeletonHeaderFooter>>;
+    paragraphStyle?: IDocumentLayoutParagraphStyle;
+    borderTopSpace?: number;
+    borderBottomSpace?: number;
+    skeHeaders: Map<string, Map<number | string, IDocumentSkeletonHeaderFooter>>;
+    skeFooters: Map<string, Map<number | string, IDocumentSkeletonHeaderFooter>>;
     pDrawingAnchor?: Map<number, IDocumentSkeletonDrawingAnchor>;
     // sectionBreakConfig: ISectionBreakConfig;
 }
 
+export interface ILayoutStyleCache<T> {
+    buckets: Map<string, T | T[]>;
+    size: number;
+}
+
+export interface ILayoutGlyphStylePool {
+    fontStyles: ILayoutStyleCache<IDocumentSkeletonFontStyle>;
+    textStyles: ILayoutStyleCache<IDocumentLayoutTextStyle>;
+}
+
 export interface IFontCreateConfig {
+    glyphStylePool?: ILayoutGlyphStylePool;
+    stackedText?: boolean;
     fontStyle: IDocumentSkeletonFontStyle;
-    textStyle: ITextStyle;
+    textStyle: IDocumentLayoutTextStyle;
+    eastAsiaFontScheme?: IDocumentStyle['eastAsiaFontScheme'];
     charSpace: number;
     snapToGrid: BooleanNumber;
+    documentCompatibilityPolicy?: IDocumentCompatibilityPolicy;
     gridType?: GridType;
+    balanceSingleByteDoubleByteWidth?: BooleanNumber;
+    balanceSpaceWidth?: boolean;
     pageWidth?: number;
 }
 
@@ -163,6 +217,10 @@ export interface IFontCreateConfig {
 
 export interface INodeInfo {
     node: IDocumentSkeletonGlyph;
+    /** Editable offset of a caret placed on retained, offset-shifted body text. */
+    caretOffset?: number;
+    /** The pointer is inside the glyph's content box, excluding line spacing and paragraph margins. */
+    isInsideGlyph?: boolean;
     ratioX: number;
     ratioY: number;
     segmentId: string;
@@ -178,6 +236,7 @@ export interface INodeSearch {
     page: number;
     segmentPage: number; // The index of the page where the header and footer reside.
     pageType: DocumentSkeletonPageType;
+    segmentId?: string;
     path: (string | number)[];
 }
 

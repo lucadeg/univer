@@ -18,8 +18,9 @@ import type { Univer } from '../../univer';
 import type { IWorkbookData } from '../typedef';
 import type { Workbook } from '../workbook';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { BooleanNumber } from '../../types/enum';
+import { DateSystem } from '../../types/enum';
 import { LocaleType } from '../../types/enum/locale-type';
+import { WorksheetHiddenState } from '../typedef';
 import { createCoreTestBed } from './create-core-test-bed';
 
 describe('Test workbook', () => {
@@ -66,7 +67,7 @@ describe('Test workbook', () => {
 
             expect(saved).toEqual(workbook.getSnapshot());
             expect(saved).not.toBe(workbook.getSnapshot());
-            expect(workbook.getName()).toBe('');
+            expect(workbook.name).toBe('');
 
             workbook.setName('Renamed');
             workbook.setRev(5);
@@ -77,6 +78,21 @@ describe('Test workbook', () => {
             expect(workbook.getRev()).toBe(6);
             expect(workbook.getCustomMetadata()).toEqual({ owner: 'tester' });
             expect(workbook.getConfig()).toBe(workbook.getSnapshot());
+        });
+
+        it('should resolve the workbook date system without materializing legacy metadata', () => {
+            expect(workbook.getDateSystem()).toBe(DateSystem.Date1900);
+            expect(workbook.save().dateSystem).toBeUndefined();
+
+            const date1904TestBed = createCoreTestBed({
+                ...workbook.save(),
+                id: 'date-1904',
+                dateSystem: DateSystem.Date1904,
+            });
+
+            expect(date1904TestBed.sheet.getDateSystem()).toBe(DateSystem.Date1904);
+            expect(date1904TestBed.sheet.save().dateSystem).toBe(DateSystem.Date1904);
+            date1904TestBed.univer.dispose();
         });
 
         it('should manage sheets and lookups', () => {
@@ -116,7 +132,7 @@ describe('Test workbook', () => {
                 styles: {},
                 sheetOrder: ['s1', 's2'],
                 sheets: {
-                    s1: { id: 's1', name: 'Hidden', hidden: BooleanNumber.TRUE },
+                    s1: { id: 's1', name: 'Hidden', hidden: WorksheetHiddenState.VERY_HIDDEN },
                     s2: { id: 's2', name: 'Visible' },
                 },
             };
@@ -128,6 +144,8 @@ describe('Test workbook', () => {
             expect(hiddenWorkbook.getActiveSheet().getSheetId()).toBe('s2');
             expect(hiddenWorkbook.getActiveSheetIndex()).toBe(1);
             expect(hiddenWorkbook.getHiddenWorksheets()).toEqual(['s1']);
+            expect(hiddenWorkbook.getHiddenWorksheets(false)).toEqual([]);
+            expect(hiddenWorkbook.getSheetBySheetId('s1')?.getHiddenState()).toBe(WorksheetHiddenState.VERY_HIDDEN);
             expect(hiddenWorkbook.getUnhiddenWorksheets()).toEqual(['s2']);
             expect(hiddenWorkbook.checkSheetName('visible')).toBe(true);
 

@@ -18,7 +18,7 @@ import type { IMutationInfo, IRange } from '@univerjs/core';
 import type { ISetRangeValuesMutationParams } from '@univerjs/sheets';
 import { SetRangeValuesMutation } from '@univerjs/sheets';
 import { describe, expect, it } from 'vitest';
-import { getRepeatRange, mergeSetRangeValues, spilitLargeSetRangeValuesMutations } from '../utils';
+import { convertTextToTable, getRepeatRange, mergeSetRangeValues, spilitLargeSetRangeValuesMutations } from '../utils';
 
 describe('test getRepeatRange', () => {
     it('repeat row 2 times', () => {
@@ -175,6 +175,15 @@ describe('test "mergeSetRangeValues"', () => {
             { id: SetRangeValuesMutation.id, params: { unitId: '1', subUnitId: '3', cellValue: { 1: { 2: { v: 'value' } } } } },
             { id: 'whatever', params: {} },
         ]);
+    });
+
+    it('does not merge setRangeValues mutations with different style override behavior', () => {
+        const mutations: IMutationInfo[] = [
+            { id: SetRangeValuesMutation.id, params: { unitId: '1', subUnitId: '2', isOverrideStyle: true, cellValue: { 1: { 2: { s: { fs: 12 } } } } } },
+            { id: SetRangeValuesMutation.id, params: { unitId: '1', subUnitId: '2', cellValue: { 1: { 3: { s: { bl: 1 } } } } } },
+        ];
+
+        expect(mergeSetRangeValues(mutations)).toStrictEqual(mutations);
     });
 
     it('If some setRangeValues appear discontinuously, they will be merged separately.', () => {
@@ -359,5 +368,23 @@ describe('test "spilitLargeSetRangeValuesMutations"', () => {
         });
 
         expect(result).toHaveLength(4); // 100 rows / 25 rows per chunk = 4 chunks
+    });
+});
+
+describe('test convertTextToTable', () => {
+    it('keeps quoted multiline TSV cells inside a single table cell', () => {
+        const tsv = '"line1\nline2"\t"say ""hi"""\r\nrow2\t<tag>';
+
+        expect(convertTextToTable(tsv)).toBe(
+            '<table><tr><td>line1<br>line2</td><td>say "hi"</td></tr><tr><td>row2</td><td>&lt;tag&gt;</td></tr></table>'
+        );
+    });
+
+    it.each(['"unfinished', '"finished"suffix'])('keeps malformed quoted fields as plain text (%s)', (field) => {
+        const tsv = `${field}\tB1\r\nA2\tB2`;
+
+        expect(convertTextToTable(tsv)).toBe(
+            `<table><tr><td>${field}</td><td>B1</td></tr><tr><td>A2</td><td>B2</td></tr></table>`
+        );
     });
 });

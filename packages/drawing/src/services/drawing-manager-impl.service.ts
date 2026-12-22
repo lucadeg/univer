@@ -14,20 +14,48 @@
  * limitations under the License.
  */
 
-import type { IDrawingGroupNestedIds, IDrawingGroupNestedParam, IDrawingParam, IDrawingSearch, Nullable } from '@univerjs/core';
-import type { JSONOp, JSONOpList } from 'ot-json1';
+import type {
+    ICommandInfo,
+    IDrawingGroupNestedIds,
+    IDrawingGroupNestedParam,
+    IDrawingParam,
+    IDrawingSearch,
+    Nullable,
+} from '@univerjs/core';
 import type { Observable } from 'rxjs';
-import type { IDrawingGroupUpdateParam, IDrawingMap, IDrawingMapItemData, IDrawingOrderMapParam, IDrawingOrderUpdateParam, IDrawingSubunitMap, IDrawingVisibleParam, IUnitDrawingService } from './drawing-manager.service';
-import { DrawingTypeEnum, sortRules, sortRulesByDesc } from '@univerjs/core';
-import * as json1 from 'ot-json1';
+import {
+    Disposable,
+    DrawingTypeEnum,
+    JSON1,
+    normalizeDrawingOrderIndex,
+    remove,
+    sortRules,
+    sortRulesByDesc,
+    toDisposable,
+} from '@univerjs/core';
 import { Subject } from 'rxjs';
+import type {
+    IDrawingGroupUpdateParam,
+    IDrawingMap,
+    IDrawingMapItemData,
+    IDrawingOrderMapParam,
+    IDrawingOrderUpdateParam,
+    IDrawingSubunitMap,
+    IDrawingVisibleParam,
+    IUnitDrawingService,
+} from './drawing-manager.service';
 
-export interface IDrawingJsonUndo1 {
+type JSONOp = JSON1.JSONOp;
+type JSONOpList = JSON1.JSONOpList;
+
+export interface IDrawingJsonUndo1<
+    TObjects = IDrawingSearch[] | IDrawingOrderMapParam | IDrawingGroupUpdateParam | IDrawingGroupUpdateParam[]
+> {
     undo: JSONOp;
     redo: JSONOp;
     unitId: string;
     subUnitId: string;
-    objects: IDrawingSearch[] | IDrawingOrderMapParam | IDrawingGroupUpdateParam | IDrawingGroupUpdateParam[];
+    objects: TObjects;
 }
 
 export interface IDrawingJson1Type {
@@ -42,10 +70,154 @@ enum DrawingMapItemType {
     order = 'order',
 }
 
+function isNonEmptyOp(op: JSONOp): boolean {
+    return Array.isArray(op) && op.length > 0;
+}
+
+function isJsonValueEqual(left: unknown, right: unknown): boolean {
+    if (left === right) {
+        return true;
+    }
+
+    if (Array.isArray(left) || Array.isArray(right)) {
+        if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) {
+            return false;
+        }
+
+        return left.every((item, index) => isJsonValueEqual(item, right[index]));
+    }
+
+    if (!isPlainObject(left) || !isPlainObject(right)) {
+        return false;
+    }
+
+    const leftKeys = Object.keys(left);
+    const rightKeys = Object.keys(right);
+    if (leftKeys.length !== rightKeys.length) {
+        return false;
+    }
+
+    return leftKeys.every((key) => Object.prototype.hasOwnProperty.call(right, key) && isJsonValueEqual(left[key], right[key]));
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function hasOnlyEnumerableOwnProperties(value: Record<string, unknown>): boolean {
+    return Object.getOwnPropertyNames(value).every((key) => Object.prototype.propertyIsEnumerable.call(value, key));
+}
+
+function createJsonRemoveOp(path: Array<number | string>, value: JSON1.Doc): JSONOp {
+    return JSON1.type.writeCursor().writeAtPath(path, 'r', value).get();
+}
+
+function normalizeJsonDocument(value: unknown): JSON1.Doc | undefined {
+    if (value === undefined) {
+        return undefined;
+    }
+
+    if (value === null || typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') {
+        return value;
+    }
+
+    if (Array.isArray(value)) {
+        return value.map((item) => normalizeJsonDocument(item) ?? null);
+    }
+
+    if (!isPlainObject(value)) {
+        return undefined;
+    }
+
+    const normalizedValue: Record<string, JSON1.Doc> = {};
+    Object.entries(value).forEach(([key, item]) => {
+        const normalizedItem = normalizeJsonDocument(item);
+        if (normalizedItem !== undefined) {
+            normalizedValue[key] = normalizedItem;
+        }
+    });
+    return normalizedValue;
+}
+
+function appendJsonUpdateOps(
+    ops: JSONOp[],
+    path: Array<number | string>,
+    newValue: unknown,
+    oldValue: unknown,
+    hasOldValue: boolean
+): void {
+    const normalizedOldValue = normalizeJsonDocument(oldValue);
+    const normalizedNewValue = normalizeJsonDocument(newValue);
+    const hasNormalizedOldValue = hasOldValue && normalizedOldValue !== undefined;
+
+    if (hasNormalizedOldValue && isJsonValueEqual(normalizedOldValue, normalizedNewValue)) {
+        return;
+    }
+
+    if (
+        hasNormalizedOldValue &&
+        isPlainObject(oldValue) &&
+        isPlainObject(newValue) &&
+        hasOnlyEnumerableOwnProperties(oldValue) &&
+        hasOnlyEnumerableOwnProperties(newValue)
+    ) {
+        for (const key of new Set([...Object.keys(oldValue), ...Object.keys(newValue)])) {
+            appendJsonUpdateOps(
+                ops,
+                [...path, key],
+                newValue[key],
+                oldValue[key],
+                Object.prototype.hasOwnProperty.call(oldValue, key) && oldValue[key] !== undefined
+            );
+        }
+        return;
+    }
+
+    const op = !hasNormalizedOldValue
+        ? normalizedNewValue === undefined ? null : JSON1.insertOp(path, normalizedNewValue)
+        : normalizedNewValue === undefined
+            ? createJsonRemoveOp(path, normalizedOldValue)
+            : JSON1.replaceOp(path, normalizedOldValue, normalizedNewValue);
+    if (op && isNonEmptyOp(op)) {
+        ops.push(op);
+    }
+}
+
+function assertSafeDrawingKeys(...keys: string[]): void {
+    for (const key of keys) {
+        if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+            throw new Error('Invalid drawing key');
+        }
+    }
+}
+
+function getOwn<T>(record: Record<string, T> | undefined, key: string): T | undefined {
+    return record != null && Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
+}
+
+function validateDrawingData<T extends IDrawingParam>(data: IDrawingSubunitMap<T>): void {
+    for (const subUnitId of Object.keys(data)) {
+        assertSafeDrawingKeys(subUnitId);
+        const subUnit = data[subUnitId];
+        if (subUnit?.data) {
+            Object.keys(subUnit.data).forEach((key) => assertSafeDrawingKeys(key));
+        }
+        if (subUnit?.order) {
+            subUnit.order.forEach((key) => assertSafeDrawingKeys(key));
+        }
+    }
+}
+
+interface IDrawingRefreshMetadata {
+    behindText?: unknown;
+    sheetTransform?: unknown;
+    axisAlignSheetTransform?: unknown;
+}
+
 /**
  * unitId -> subUnitId -> drawingId -> drawingParam
  */
-export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawingService<T> {
+export class UnitDrawingService<T extends IDrawingParam & IDrawingRefreshMetadata> extends Disposable implements IUnitDrawingService<T> {
     drawingManagerData: IDrawingMap<T> = {};
 
     private _oldDrawingManagerData: IDrawingMap<T> = {};
@@ -103,7 +275,8 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
     private _visible: boolean = true;
     private _editable: boolean = true;
 
-    dispose(): void {
+    override dispose(): void {
+        super.dispose();
         this._remove$.complete();
         this._add$.complete();
         this._update$.complete();
@@ -122,7 +295,7 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
         this._visible$.next(visibleParams);
     }
 
-    refreshTransform(updateParams: T[]) {
+    refreshTransform(updateParams: T[], notify = true) {
         updateParams.forEach((updateParam) => {
             const param = this._getCurrentBySearch(updateParam);
             if (param == null) {
@@ -130,19 +303,46 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
             }
 
             param.transform = updateParam.transform;
-            param.transforms = updateParam.transforms;
-            param.isMultiTransform = updateParam.isMultiTransform;
+            // Cell anchors must describe the same bounds as the refreshed pixel transform.
+            if (Object.prototype.hasOwnProperty.call(updateParam, 'sheetTransform')) {
+                if (updateParam.sheetTransform === undefined) {
+                    delete param.sheetTransform;
+                } else {
+                    param.sheetTransform = updateParam.sheetTransform;
+                }
+            }
+            if (Object.prototype.hasOwnProperty.call(updateParam, 'axisAlignSheetTransform')) {
+                param.axisAlignSheetTransform = updateParam.axisAlignSheetTransform;
+            }
+            if (Object.prototype.hasOwnProperty.call(updateParam, 'transforms')) {
+                param.transforms = updateParam.transforms;
+            }
+            if (Object.prototype.hasOwnProperty.call(updateParam, 'isMultiTransform')) {
+                param.isMultiTransform = updateParam.isMultiTransform;
+            }
+
+            if ('selectable' in updateParam) {
+                param.selectable = updateParam.selectable;
+            }
+            if ('behindText' in updateParam) {
+                param.behindText = updateParam.behindText;
+            }
+            if ('hidden' in updateParam) {
+                param.hidden = updateParam.hidden;
+            }
         });
 
-        this.refreshTransformNotification(updateParams);
+        if (notify) {
+            this.refreshTransformNotification(updateParams);
+        }
     }
 
     getDrawingDataForUnit(unitId: string) {
-        return this.drawingManagerData[unitId] || {};
+        return getOwn(this.drawingManagerData, unitId) || {};
     }
 
     removeDrawingDataForUnit(unitId: string) {
-        const subUnits = this.drawingManagerData[unitId];
+        const subUnits = getOwn(this.drawingManagerData, unitId);
 
         if (subUnits == null) {
             return;
@@ -167,12 +367,14 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
     }
 
     registerDrawingData(unitId: string, data: IDrawingSubunitMap<T>) {
+        assertSafeDrawingKeys(unitId);
+        validateDrawingData(data);
         this.drawingManagerData[unitId] = data;
     }
 
     initializeNotification(unitId: string) {
         const drawings: T[] = [];
-        const data = this.drawingManagerData[unitId];
+        const data = getOwn(this.drawingManagerData, unitId);
 
         if (data == null) {
             return;
@@ -182,6 +384,9 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
             this._establishDrawingMap(unitId, subUnitId);
 
             const subUnitData = data[subUnitId];
+            if (subUnitData?.data == null) {
+                return;
+            }
 
             Object.keys(subUnitData.data).forEach((drawingId) => {
                 const drawing = subUnitData.data[drawingId];
@@ -202,6 +407,20 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
 
     // Use in doc only.
     setDrawingData(unitId: string, subUnitId: string, data: IDrawingMapItemData<T>) {
+        assertSafeDrawingKeys(unitId, subUnitId);
+        Object.keys(data).forEach((key) => assertSafeDrawingKeys(key));
+        this._establishDrawingMap(unitId, subUnitId);
+        const unitData = this.drawingManagerData[unitId];
+        const subUnitData = unitData[subUnitId];
+        // Docs replaces a whole subunit snapshot instead of applying JSON1. Isolate that subunit container so
+        // getOldDrawingByParam can still detect removed metadata fields after the current data is replaced.
+        this._oldDrawingManagerData = {
+            ...this.drawingManagerData,
+            [unitId]: {
+                ...unitData,
+                [subUnitId]: { ...subUnitData },
+            },
+        };
         this.drawingManagerData[unitId][subUnitId].data = data;
     }
 
@@ -216,8 +435,8 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
             invertOps.push(invertOp);
         });
 
-        const op = ops.reduce(json1.type.compose, null);
-        const invertOp = invertOps.reduce(json1.type.compose, null);
+        const op = ops.reduce(JSON1.type.compose, null);
+        const invertOp = invertOps.reduce(JSON1.type.compose, null);
 
         // this._add$.next(objects);
 
@@ -244,11 +463,25 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
         return this.getBatchRemoveOp(removeParams);
     }
 
-    getBatchRemoveOp(removeParams: IDrawingSearch[]): IDrawingJsonUndo1 {
-        // Expand group drawings to include all nested group nodes and leaf children.
-        // Non-group drawings are kept as-is.
+    private _getExpandedBatchRemoveParams(removeParams: IDrawingSearch[]): IDrawingSearch[] {
         const seenIds = new Set<string>();
         const allToRemove: IDrawingSearch[] = [];
+        const addDrawing = (drawing: IDrawingParam) => {
+            if (seenIds.has(drawing.drawingId)) {
+                return;
+            }
+
+            seenIds.add(drawing.drawingId);
+            allToRemove.push({ unitId: drawing.unitId, subUnitId: drawing.subUnitId, drawingId: drawing.drawingId });
+        };
+        const addSearch = (search: IDrawingSearch) => {
+            if (seenIds.has(search.drawingId)) {
+                return;
+            }
+
+            seenIds.add(search.drawingId);
+            allToRemove.push(search);
+        };
         removeParams.forEach((removeParam) => {
             const drawing = this.getDrawingByParam(removeParam);
             if (drawing?.drawingType === DrawingTypeEnum.DRAWING_GROUP) {
@@ -256,22 +489,29 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
                 if (nested) {
                     const { flatChildren, groups } = nested;
                     [...(flatChildren ?? []), ...groups].forEach((d) => {
-                        if (!seenIds.has(d.drawingId)) {
-                            seenIds.add(d.drawingId);
-                            allToRemove.push({ unitId: d.unitId, subUnitId: d.subUnitId, drawingId: d.drawingId });
-                        }
+                        addDrawing(d);
                     });
-                } else if (!seenIds.has(removeParam.drawingId)) {
-                    seenIds.add(removeParam.drawingId);
-                    allToRemove.push(removeParam);
+                } else {
+                    addDrawing(drawing);
                 }
-            } else if (!seenIds.has(removeParam.drawingId)) {
-                seenIds.add(removeParam.drawingId);
-                allToRemove.push(removeParam);
+            } else if (drawing) {
+                addDrawing(drawing);
+            } else {
+                addSearch(removeParam);
             }
         });
 
-        const { unitId, subUnitId } = allToRemove[0] ?? removeParams[0];
+        return allToRemove;
+    }
+
+    getBatchRemoveOp(removeParams: IDrawingSearch[]): IDrawingJsonUndo1 {
+        // Expand group drawings to include all nested group nodes and leaf children.
+        // Non-group drawings are kept as-is.
+        const allToRemove = this._getExpandedBatchRemoveParams(removeParams);
+        const { unitId, subUnitId } = allToRemove[0] ?? removeParams[0] ?? { unitId: '', subUnitId: '' };
+        if (allToRemove.length === 0) {
+            return { undo: null as unknown as JSONOp, redo: null as unknown as JSONOp, unitId, subUnitId, objects: [] };
+        }
 
         // Sort ascending by order index so that, with the unshift trick below,
         // composition applies removals from highest index to lowest (back-to-front).
@@ -303,27 +543,36 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
             ops.unshift(op);
             invertOps.push(invertOp);
         });
-        const op = ops.reduce(json1.type.compose, null);
-        const invertOp = invertOps.reduce(json1.type.compose, null);
+        const op = ops.reduce(JSON1.type.compose, null);
+        const invertOp = invertOps.reduce(JSON1.type.compose, null);
 
         // this._remove$.next(objects);
 
         return { undo: invertOp, redo: op, unitId, subUnitId, objects: allToRemove };
     }
 
-    getBatchUpdateOp(updateParams: T[]): IDrawingJsonUndo1 {
+    getBatchUpdateOp(updateParams: T[]): IDrawingJsonUndo1<IDrawingSearch[]> {
         const objects: IDrawingSearch[] = [];
         const ops: JSONOp[] = [];
         const invertOps: JSONOp[] = [];
         updateParams.forEach((updateParam) => {
             const { op, invertOp } = this._updateByParam(updateParam);
+            if (!isNonEmptyOp(op)) {
+                return;
+            }
+
             objects.push({ unitId: updateParam.unitId, subUnitId: updateParam.subUnitId, drawingId: updateParam.drawingId });
             ops.push(op);
             invertOps.push(invertOp);
         });
 
-        const op = ops.reduce(json1.type.compose, null);
-        const invertOp = invertOps.reduce(json1.type.compose, null);
+        if (ops.length === 0) {
+            const { unitId, subUnitId } = updateParams[0];
+            return { undo: null as unknown as JSONOp, redo: null as unknown as JSONOp, unitId, subUnitId, objects };
+        }
+
+        const op = ops.reduce(JSON1.type.compose, null);
+        const invertOp = invertOps.reduce(JSON1.type.compose, null);
 
         // this._update$.next(objects);
 
@@ -367,9 +616,9 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
             ops.push(this._getGroupDrawingOp(groupParam));
         });
 
-        const op = ops.reduce(json1.type.compose, null);
+        const op = ops.reduce(JSON1.type.compose, null);
 
-        const invertOp = json1.type.invertWithDoc(op, this.drawingManagerData as unknown as json1.Doc);
+        const invertOp = JSON1.type.invertWithDoc(op, this.drawingManagerData as unknown as JSON1.Doc);
 
         return { undo: invertOp, redo: op, unitId, subUnitId, objects: groupParams };
     }
@@ -381,9 +630,9 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
             ops.push(this._getUngroupDrawingOp(groupParam));
         });
 
-        const op = ops.reduce(json1.type.compose, null);
+        const op = ops.reduce(JSON1.type.compose, null);
 
-        const invertOp = json1.type.invertWithDoc(op, this.drawingManagerData as unknown as json1.Doc);
+        const invertOp = JSON1.type.invertWithDoc(op, this.drawingManagerData as unknown as JSON1.Doc);
 
         return { undo: invertOp, redo: op, unitId, subUnitId, objects: groupParams };
     }
@@ -467,7 +716,7 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
         const ops: JSONOp[] = [];
 
         ops.push(
-            json1.insertOp([groupUnitId, groupSubUnitId, DrawingMapItemType.data, groupDrawingId], parent as unknown as json1.Doc)
+            JSON1.insertOp([groupUnitId, groupSubUnitId, DrawingMapItemType.data, groupDrawingId], parent as unknown as JSON1.Doc)
         );
         let maxChildIndex = Number.NEGATIVE_INFINITY;
         children.forEach((child) => {
@@ -484,10 +733,10 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
         }
 
         ops.push(
-            json1.insertOp([groupUnitId, groupSubUnitId, DrawingMapItemType.order, maxChildIndex], groupDrawingId)
+            JSON1.insertOp([groupUnitId, groupSubUnitId, DrawingMapItemType.order, maxChildIndex], groupDrawingId)
         );
 
-        return ops.reduce(json1.type.compose, null);
+        return ops.reduce(JSON1.type.compose, null);
     }
 
     private _getUngroupDrawingOp(groupParam: IDrawingGroupUpdateParam): JSONOp {
@@ -503,43 +752,35 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
             );
         });
         ops.push(
-            json1.removeOp([groupUnitId, groupSubUnitId, DrawingMapItemType.data, groupDrawingId], true)
+            JSON1.removeOp([groupUnitId, groupSubUnitId, DrawingMapItemType.data, groupDrawingId], true)
         );
         ops.push(
-            json1.removeOp([groupUnitId, groupSubUnitId, DrawingMapItemType.order, this._getDrawingOrder(groupUnitId, groupSubUnitId).indexOf(groupDrawingId)], true)
+            JSON1.removeOp([groupUnitId, groupSubUnitId, DrawingMapItemType.order, this._getDrawingOrder(groupUnitId, groupSubUnitId).indexOf(groupDrawingId)], true)
         );
 
-        return ops.reduce(json1.type.compose, null);
+        return ops.reduce(JSON1.type.compose, null);
     }
 
     applyJson1(unitId: string, subUnitId: string, jsonOp: JSONOp) {
-        this._establishDrawingMap(unitId, subUnitId);
-        // this._fillMissingFields(jsonOp);
-        this._oldDrawingManagerData = { ...this.drawingManagerData };
-        this.drawingManagerData = json1.type.apply(this.drawingManagerData as unknown as json1.Doc, jsonOp) as unknown as IDrawingMap<T>;
+        assertSafeDrawingKeys(unitId, subUnitId);
+        JSON1.type.checkValidOp(jsonOp);
+        const unitData = getOwn(this.drawingManagerData, unitId);
+        // Stage initialization locally so a rejected operation leaves both snapshots unchanged.
+        const data = {
+            ...this.drawingManagerData,
+            [unitId]: {
+                ...unitData,
+                [subUnitId]: getOwn(unitData, subUnitId) ?? { data: {}, order: [] },
+            },
+        };
+        const nextData = JSON1.type.apply(data as unknown as JSON1.Doc, jsonOp) as unknown as IDrawingMap<T>;
+        for (const id of Object.keys(nextData)) {
+            assertSafeDrawingKeys(id);
+            validateDrawingData(nextData[id]);
+        }
+        this._oldDrawingManagerData = this.drawingManagerData;
+        this.drawingManagerData = nextData;
     }
-
-    // private _fillMissingFields(jsonOp: JSONOp) {
-    //     if (jsonOp == null) {
-    //         return;
-    //     }
-
-    //     let object: { [key: string]: {} } = this.drawingManagerData;
-    //     for (let i = 0; i < jsonOp.length; i++) {
-    //         const op = jsonOp[i];
-    //         if (Array.isArray(op)) {
-    //             const opKey = op[0] as string;
-    //             if (!(opKey in object)) {
-    //                 object[opKey] = null as unknown as never;
-    //             }
-    //         } else if (typeof op === 'string') {
-    //             object = object[op];
-    //             if (object == null) {
-    //                 break;
-    //             }
-    //         }
-    //     }
-    // }
 
     featurePluginUpdateNotification(updateParams: T[]) {
         this._featurePluginUpdate$.next(updateParams);
@@ -618,6 +859,9 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
 
     // Use in doc only.
     setDrawingOrder(unitId: string, subUnitId: string, order: string[]) {
+        assertSafeDrawingKeys(unitId, subUnitId);
+        order.forEach((key) => assertSafeDrawingKeys(key));
+        this._establishDrawingMap(unitId, subUnitId);
         this.drawingManagerData[unitId][subUnitId].order = order;
     }
 
@@ -635,7 +879,7 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
             if (index === -1 || index === orders.length - 1) {
                 return;
             }
-            const op = json1.moveOp([unitId, subUnitId, DrawingMapItemType.order, index], [unitId, subUnitId, DrawingMapItemType.order, index + 1]);
+            const op = JSON1.moveOp([unitId, subUnitId, DrawingMapItemType.order, index], [unitId, subUnitId, DrawingMapItemType.order, index + 1]);
             ops.push(op);
             if (!newIds.includes(orders[index + 1])) {
                 newIds.push(orders[index + 1]);
@@ -643,8 +887,8 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
             // this._moveDrawingOrder(unitId, subUnitId, drawingId, index + 1);
         });
 
-        const op = ops.reduce(json1.type.compose, null);
-        const invertOp = json1.type.invertWithDoc(op, this.drawingManagerData as unknown as json1.Doc);
+        const op = ops.reduce(JSON1.type.compose, null);
+        const invertOp = JSON1.type.invertWithDoc(op, this.drawingManagerData as unknown as JSON1.Doc);
 
         // this._order$.next({ unitId, subUnitId, drawingIds: this.getDrawingOrder(unitId, subUnitId) });
 
@@ -662,15 +906,15 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
                 return;
             }
             // this._moveDrawingOrder(unitId, subUnitId, drawingId, index - 1);
-            const op = json1.moveOp([unitId, subUnitId, DrawingMapItemType.order, index], [unitId, subUnitId, DrawingMapItemType.order, index - 1]);
+            const op = JSON1.moveOp([unitId, subUnitId, DrawingMapItemType.order, index], [unitId, subUnitId, DrawingMapItemType.order, index - 1]);
             ops.push(op);
             if (!newIds.includes(orders[index - 1])) {
                 newIds.push(orders[index - 1]);
             }
         });
 
-        const op = ops.reduce(json1.type.compose, null);
-        const invertOp = json1.type.invertWithDoc(op, this.drawingManagerData as unknown as json1.Doc);
+        const op = ops.reduce(JSON1.type.compose, null);
+        const invertOp = JSON1.type.invertWithDoc(op, this.drawingManagerData as unknown as JSON1.Doc);
 
         // this._order$.next({ unitId, subUnitId, drawingIds: this.getDrawingOrder(unitId, subUnitId) });
 
@@ -687,7 +931,7 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
             const { drawingId } = orderDrawingId;
             const index = this._getDrawingCount(unitId, subUnitId) - 1;
 
-            const op = json1.moveOp([unitId, subUnitId, DrawingMapItemType.order, this._getDrawingOrder(unitId, subUnitId).indexOf(drawingId)], [unitId, subUnitId, DrawingMapItemType.order, index]);
+            const op = JSON1.moveOp([unitId, subUnitId, DrawingMapItemType.order, this._getDrawingOrder(unitId, subUnitId).indexOf(drawingId)], [unitId, subUnitId, DrawingMapItemType.order, index]);
             ops.push(op);
             if (!newIds.includes(orders[index])) {
                 newIds.push(orders[index]);
@@ -695,8 +939,8 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
             // this._moveDrawingOrder(unitId, subUnitId, drawingId, index + 1);
         });
 
-        const op = ops.reduce(json1.type.compose, null);
-        const invertOp = json1.type.invertWithDoc(op, this.drawingManagerData as unknown as json1.Doc);
+        const op = ops.reduce(JSON1.type.compose, null);
+        const invertOp = JSON1.type.invertWithDoc(op, this.drawingManagerData as unknown as JSON1.Doc);
 
         return { undo: invertOp, redo: op, unitId, subUnitId, objects: { ...orderParams, drawingIds: newIds } };
     }
@@ -710,7 +954,7 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
         orderSearchParams.forEach((orderSearchParam) => {
             const { drawingId } = orderSearchParam;
 
-            const op = json1.moveOp([unitId, subUnitId, DrawingMapItemType.order, this._getDrawingOrder(unitId, subUnitId).indexOf(drawingId)], [unitId, subUnitId, DrawingMapItemType.order, 0]);
+            const op = JSON1.moveOp([unitId, subUnitId, DrawingMapItemType.order, this._getDrawingOrder(unitId, subUnitId).indexOf(drawingId)], [unitId, subUnitId, DrawingMapItemType.order, 0]);
             ops.push(op);
 
             if (!newIds.includes(orders[0])) {
@@ -718,10 +962,43 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
             }
         });
 
-        const op = ops.reduce(json1.type.compose, null);
-        const invertOp = json1.type.invertWithDoc(op, this.drawingManagerData as unknown as json1.Doc);
+        const op = ops.reduce(JSON1.type.compose, null);
+        const invertOp = JSON1.type.invertWithDoc(op, this.drawingManagerData as unknown as JSON1.Doc);
 
         return { undo: invertOp, redo: op, unitId, subUnitId, objects: { ...orderParams, drawingIds: newIds } };
+    }
+
+    getDrawingOrderOp(orderParams: IDrawingOrderMapParam, zOrder: number): Nullable<IDrawingJsonUndo1> {
+        const { unitId, subUnitId, drawingIds } = orderParams;
+        if (drawingIds.length !== 1) {
+            return null;
+        }
+
+        const orders = this.getDrawingOrder(unitId, subUnitId);
+        const drawingId = drawingIds[0];
+        const currentIndex = orders.indexOf(drawingId);
+        const targetIndex = normalizeDrawingOrderIndex(zOrder, orders.length);
+        if (currentIndex < 0 || currentIndex === targetIndex) {
+            return null;
+        }
+
+        const op = JSON1.moveOp(
+            [unitId, subUnitId, DrawingMapItemType.order, currentIndex],
+            [unitId, subUnitId, DrawingMapItemType.order, targetIndex]
+        );
+        const invertOp = JSON1.type.invertWithDoc(op, this.drawingManagerData as unknown as JSON1.Doc);
+        const affectedDrawingIds = orders.slice(
+            Math.min(currentIndex, targetIndex),
+            Math.max(currentIndex, targetIndex) + 1
+        );
+
+        return {
+            undo: invertOp,
+            redo: op,
+            unitId,
+            subUnitId,
+            objects: { ...orderParams, drawingIds: affectedDrawingIds },
+        };
     }
 
     private _getDrawingCount(unitId: string, subUnitId: string) {
@@ -752,7 +1029,7 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
             return;
         }
         const { unitId, subUnitId, drawingId } = searchParam;
-        return this.drawingManagerData[unitId]?.[subUnitId]?.data?.[drawingId] as T;
+        return getOwn(getOwn(getOwn(this.drawingManagerData, unitId), subUnitId)?.data, drawingId);
     }
 
     private _getOldBySearch(searchParam: Nullable<IDrawingSearch>): Nullable<T> {
@@ -760,15 +1037,19 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
             return;
         }
         const { unitId, subUnitId, drawingId } = searchParam;
-        return this._oldDrawingManagerData[unitId]?.[subUnitId]?.data?.[drawingId] as T;
+        return getOwn(getOwn(getOwn(this._oldDrawingManagerData, unitId), subUnitId)?.data, drawingId);
     }
 
     private _establishDrawingMap(unitId: string, subUnitId: string, drawingId?: string) {
-        if (!this.drawingManagerData[unitId]) {
+        assertSafeDrawingKeys(unitId, subUnitId);
+        if (drawingId != null) {
+            assertSafeDrawingKeys(drawingId);
+        }
+        if (!getOwn(this.drawingManagerData, unitId)) {
             this.drawingManagerData[unitId] = {};
         }
 
-        if (!this.drawingManagerData[unitId][subUnitId]) {
+        if (!getOwn(this.drawingManagerData[unitId], subUnitId)) {
             this.drawingManagerData[unitId][subUnitId] = {
                 data: {},
                 order: [],
@@ -778,7 +1059,7 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
         if (drawingId == null) {
             return null;
         }
-        return this.drawingManagerData[unitId][subUnitId].data?.[drawingId];
+        return getOwn(this.drawingManagerData[unitId][subUnitId].data, drawingId);
     }
 
     private _addByParam(insertParam: T): { op: JSONOp; invertOp: JSONOp } {
@@ -790,11 +1071,11 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
 
         // this._insertDrawingOrder({ unitId, subUnitId, drawingId });
 
-        const op1 = json1.insertOp([unitId, subUnitId, DrawingMapItemType.data, drawingId], insertParam as unknown as json1.Doc);
-        const op2 = json1.insertOp([unitId, subUnitId, DrawingMapItemType.order, this._getDrawingOrder(unitId, subUnitId).length], drawingId);
-        const op = [op1, op2].reduce(json1.type.compose, null);
+        const op1 = JSON1.insertOp([unitId, subUnitId, DrawingMapItemType.data, drawingId], insertParam as unknown as JSON1.Doc);
+        const op2 = JSON1.insertOp([unitId, subUnitId, DrawingMapItemType.order, this._getDrawingOrder(unitId, subUnitId).length], drawingId);
+        const op = [op1, op2].reduce(JSON1.type.compose, null);
 
-        const invertOp = json1.type.invertWithDoc(op, this.drawingManagerData as unknown as json1.Doc);
+        const invertOp = JSON1.type.invertWithDoc(op, this.drawingManagerData as unknown as JSON1.Doc);
 
         return { op, invertOp };
     }
@@ -815,11 +1096,11 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
 
         // this._removeDrawingOrder({ unitId, subUnitId, drawingId });
 
-        const op1 = json1.removeOp([unitId, subUnitId, DrawingMapItemType.data, drawingId], true);
-        const op2 = json1.removeOp([unitId, subUnitId, DrawingMapItemType.order, this._getDrawingOrder(unitId, subUnitId).indexOf(drawingId)], true);
-        const op = [op1, op2].reduce(json1.type.compose, null);
+        const op1 = JSON1.removeOp([unitId, subUnitId, DrawingMapItemType.data, drawingId], true);
+        const op2 = JSON1.removeOp([unitId, subUnitId, DrawingMapItemType.order, this._getDrawingOrder(unitId, subUnitId).indexOf(drawingId)], true);
+        const op = [op1, op2].reduce(JSON1.type.compose, null);
 
-        const invertOp = json1.type.invertWithDoc(op, this.drawingManagerData as unknown as json1.Doc);
+        const invertOp = JSON1.type.invertWithDoc(op, this.drawingManagerData as unknown as JSON1.Doc);
 
         return { op, invertOp };
     }
@@ -842,9 +1123,13 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
 
         // this.drawingManagerInfo[unitId][subUnitId][drawingId] = newObject;
 
-        const op = ops.reduce(json1.type.compose, null);
+        if (ops.length === 0) {
+            return { op: [] as unknown as JSONOp, invertOp: [] as unknown as JSONOp };
+        }
 
-        const invertOp = json1.type.invertWithDoc(op, this.drawingManagerData as unknown as json1.Doc);
+        const op = ops.reduce(JSON1.type.compose, null);
+
+        const invertOp = JSON1.type.invert(op);
 
         return { op, invertOp };
     }
@@ -862,26 +1147,20 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
         const ops: JSONOp[] = [];
         Object.keys(newParam as IDrawingParam).forEach((key) => {
             const newVal = newParam[key as keyof IDrawingParam];
-
+            const hasOldKey = Object.prototype.hasOwnProperty.call(oldParam, key);
             const oldVal = oldParam[key as keyof IDrawingParam];
-
-            if (oldVal === newVal) {
-                return;
-            }
-
-            ops.push(
-                json1.replaceOp([unitId, subUnitId, DrawingMapItemType.data, drawingId, key], oldVal as unknown as json1.Doc, newVal as unknown as json1.Doc)
-            );
+            const path = [unitId, subUnitId, DrawingMapItemType.data, drawingId, key];
+            appendJsonUpdateOps(ops, path, newVal, oldVal, hasOldKey);
         });
         return ops;
     }
 
     private _getDrawingData(unitId: string, subUnitId: string) {
-        return this.drawingManagerData[unitId]?.[subUnitId]?.data || {};
+        return getOwn(getOwn(this.drawingManagerData, unitId), subUnitId)?.data || {};
     }
 
     private _getDrawingOrder(unitId: string, subUnitId: string) {
-        return this.drawingManagerData[unitId]?.[subUnitId]?.order || [];
+        return getOwn(getOwn(this.drawingManagerData, unitId), subUnitId)?.order || [];
     }
 
     getDrawingVisible() {
@@ -901,4 +1180,15 @@ export class UnitDrawingService<T extends IDrawingParam> implements IUnitDrawing
     }
 }
 
-export class DrawingManagerService extends UnitDrawingService<IDrawingParam> { }
+export class DrawingManagerService extends UnitDrawingService<IDrawingParam> {
+    private readonly _commandChecks: Array<(command: ICommandInfo) => boolean> = [];
+
+    registerCommandCheck(check: (command: ICommandInfo) => boolean) {
+        this._commandChecks.push(check);
+        return this.disposeWithMe(toDisposable(() => remove(this._commandChecks, check)));
+    }
+
+    canExecuteCommand(command: ICommandInfo): boolean {
+        return this._commandChecks.every((check) => check(command));
+    }
+}

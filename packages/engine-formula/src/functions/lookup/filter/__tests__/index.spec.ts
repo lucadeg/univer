@@ -14,17 +14,22 @@
  * limitations under the License.
  */
 
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { Filter } from '../index';
+import { getRegisteredFunction } from '../../../__tests__/registered-function-case';
 import { ErrorType } from '../../../../basics/error-type';
-import { ArrayValueObject } from '../../../../engine/value-object/array-value-object';
+import { ArrayValueObject, transformToValueObject } from '../../../../engine/value-object/array-value-object';
 import { ErrorValueObject } from '../../../../engine/value-object/base-value-object';
-import { NumberValueObject } from '../../../../engine/value-object/primitive-object';
+import { NullValueObject, NumberValueObject, StringValueObject } from '../../../../engine/value-object/primitive-object';
 import { getObjectValue } from '../../../util';
 import { FUNCTION_NAMES_LOOKUP } from '../../function-names';
-import { Filter } from '../index';
 
 describe('Test filter function', () => {
-    const testFunction = new Filter(FUNCTION_NAMES_LOOKUP.FILTER);
+    let testFunction: Filter;
+
+    beforeEach(() => {
+        testFunction = getRegisteredFunction(FUNCTION_NAMES_LOOKUP.FILTER);
+    });
 
     describe('Filter', () => {
         it('Value is normal', async () => {
@@ -76,6 +81,42 @@ describe('Test filter function', () => {
                 ['empty2'],
                 ['empty3'],
             ]);
+        });
+
+        it('filters columns when include is a single row', async () => {
+            const array = ArrayValueObject.create('{1,2,3;4,5,6}');
+            const include = ArrayValueObject.create('{true,false,1}');
+
+            const resultObject = testFunction.calculate(array, include);
+
+            expect(getObjectValue(resultObject)).toStrictEqual([
+                [1, 3],
+                [4, 6],
+            ]);
+        });
+
+        it('handles scalar masks and distinguishes omitted and empty-string fallbacks', () => {
+            const value = NumberValueObject.create(42);
+            expect(getObjectValue(testFunction.calculate(value, StringValueObject.create('true')))).toEqual([[42]]);
+            expect(getObjectValue(testFunction.calculate(value, StringValueObject.create('1')))).toBe(ErrorType.VALUE);
+            expect(getObjectValue(testFunction.calculate(value, NumberValueObject.create(0), NullValueObject.create()))).toBe(ErrorType.CALC);
+            expect(getObjectValue(testFunction.calculate(value, NumberValueObject.create(0), StringValueObject.create('')))).toBe('');
+        });
+
+        it('returns include conversion errors before building a filtered result', async () => {
+            const array = ArrayValueObject.create('{1,2,3;4,5,6}');
+            const includeWithError = ArrayValueObject.create({
+                calculateValueList: transformToValueObject([[1], [ErrorType.NA]]),
+                rowCount: 2,
+                columnCount: 1,
+                unitId: '',
+                sheetId: '',
+                row: 0,
+                column: 0,
+            });
+
+            expect(getObjectValue(testFunction.calculate(array, ArrayValueObject.create('{"test",1,1}')))).toBe(ErrorType.VALUE);
+            expect(getObjectValue(testFunction.calculate(array, includeWithError))).toBe(ErrorType.NA);
         });
     });
 });

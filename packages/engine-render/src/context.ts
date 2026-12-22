@@ -15,9 +15,9 @@
  */
 
 import type { Nullable } from '@univerjs/core';
+import { Tools } from '@univerjs/core';
 import type { ICanvasColorService } from './services/canvas-color.service';
 import type { IRenderConfig } from './services/render-config';
-import { Tools } from '@univerjs/core';
 import { fixLineWidthByScale, getColor } from './basics/tools';
 
 export interface IUniverRenderingContextOptions {
@@ -28,6 +28,9 @@ export class UniverRenderingContext2D implements CanvasRenderingContext2D {
     __mode = 'rendering';
 
     private _transformCache: Nullable<DOMMatrix>;
+    private _cacheScale = false;
+    private _bitmapMutationId = 0;
+    private _bitmapMutationTrackingDepth = 0;
     readonly canvas: HTMLCanvasElement;
 
     _context: CanvasRenderingContext2D;
@@ -55,8 +58,24 @@ export class UniverRenderingContext2D implements CanvasRenderingContext2D {
         this._id = id;
     }
 
+    detectBitmapMutation(callback: () => void) {
+        const mutationId = this._bitmapMutationId;
+        this._bitmapMutationTrackingDepth++;
+        try {
+            callback();
+        } finally {
+            this._bitmapMutationTrackingDepth--;
+        }
+        return mutationId !== this._bitmapMutationId;
+    }
+
+    private _markBitmapMutation() {
+        if (this._bitmapMutationTrackingDepth > 0) {
+            this._bitmapMutationId++;
+        }
+    }
+
     isContextLost(): boolean {
-        // @ts-ignore
         return this._context.isContextLost();
     }
 
@@ -222,6 +241,14 @@ export class UniverRenderingContext2D implements CanvasRenderingContext2D {
         this._context.direction = val;
     }
 
+    get lang() {
+        return this._context.lang ?? 'inherit';
+    }
+
+    set lang(val: string) {
+        this._context.lang = val;
+    }
+
     get font() {
         if (this._normalizedCachedFont) {
             return this._normalizedCachedFont;
@@ -251,56 +278,46 @@ export class UniverRenderingContext2D implements CanvasRenderingContext2D {
 
     // fontStretch: CanvasFontStretch;
     get fontStretch() {
-        // @ts-ignore
         return this._context.fontStretch;
     }
 
     set fontStretch(val: CanvasFontStretch) {
-        // @ts-ignore
         this._context.fontStretch = val;
     }
 
     // fontVariantCaps: CanvasFontVariantCaps;
     get fontVariantCaps() {
-        // @ts-ignore
         return this._context.fontVariantCaps;
     }
 
     set fontVariantCaps(val: CanvasFontVariantCaps) {
-        // @ts-ignore
         this._context.fontVariantCaps = val;
     }
 
     // letterSpacing: string;
     get letterSpacing() {
-        // @ts-ignore
         return this._context.letterSpacing;
     }
 
     set letterSpacing(val: string) {
-        // @ts-ignore
         this._context.letterSpacing = val;
     }
 
     // textRendering: CanvasTextRendering;
     get textRendering() {
-        // @ts-ignore
         return this._context.textRendering;
     }
 
     set textRendering(val: CanvasTextRendering) {
-        // @ts-ignore
         this._context.textRendering = val;
     }
 
     // wordSpacing: string;
     get wordSpacing() {
-        // @ts-ignore
         return this._context.wordSpacing;
     }
 
     set wordSpacing(val: string) {
-        // @ts-ignore
         this._context.wordSpacing = val;
     }
 
@@ -327,7 +344,9 @@ export class UniverRenderingContext2D implements CanvasRenderingContext2D {
      * DOMMatrix.a DOMMatrix.d would affect by ctx.rotate()
      */
     protected _getScale() {
-        const transform = this.getTransform();
+        const transform = this._cacheScale
+            ? (this._transformCache ??= this.getTransform())
+            : this.getTransform();
         const { a, b, c, d } = transform;
 
         const scaleX = Math.sqrt(a * a + b * b);
@@ -342,6 +361,19 @@ export class UniverRenderingContext2D implements CanvasRenderingContext2D {
 
     getScale() {
         return this._getScale();
+    }
+
+    /** Reuse scale queries during drawing; transform methods still invalidate the cached matrix. */
+    withCachedScale(draw: () => void): void {
+        const previous = this._cacheScale;
+        this._cacheScale = true;
+        this._transformCache = null;
+        try {
+            draw();
+        } finally {
+            this._cacheScale = previous;
+            this._transformCache = null;
+        }
     }
 
     getContextAttributes(): CanvasRenderingContext2DSettings {
@@ -367,7 +399,30 @@ export class UniverRenderingContext2D implements CanvasRenderingContext2D {
         h: number,
         radii?: number | DOMPointInit | Array<number | DOMPointInit>
     ): void {
-        this._context.roundRect(x, y, w, h, radii);
+        if (typeof this._context.roundRect === 'function') {
+            this._context.roundRect(x, y, w, h, radii);
+            return;
+        }
+
+        // shortcut: Chrome 88 fallback supports numeric radii; expand it if callers need per-corner radii.
+        const radius = typeof radii === 'number' ? Math.min(radii, w / 2, h / 2) : 0;
+        if (!(radius > 0) || !Number.isFinite(radius)) {
+            this._context.rect(x, y, w, h);
+            return;
+        }
+
+        const right = x + w;
+        const bottom = y + h;
+        this._context.moveTo(x + radius, y);
+        this._context.lineTo(right - radius, y);
+        this._context.quadraticCurveTo(right, y, right, y + radius);
+        this._context.lineTo(right, bottom - radius);
+        this._context.quadraticCurveTo(right, bottom, right - radius, bottom);
+        this._context.lineTo(x + radius, bottom);
+        this._context.quadraticCurveTo(x, bottom, x, bottom - radius);
+        this._context.lineTo(x, y + radius);
+        this._context.quadraticCurveTo(x, y, x + radius, y);
+        this._context.closePath();
     }
 
     roundRectByPrecision(
@@ -387,8 +442,7 @@ export class UniverRenderingContext2D implements CanvasRenderingContext2D {
     }
 
     getTransform() {
-        const m = this._transformCache || this._context.getTransform();
-        return m;
+        return this._context.getTransform();
     }
 
     resetTransform() {
@@ -399,7 +453,9 @@ export class UniverRenderingContext2D implements CanvasRenderingContext2D {
     drawFocusIfNeeded(element: Element): void;
     drawFocusIfNeeded(path: Path2D, element: Element): void;
     drawFocusIfNeeded(...args: [any]) {
-        return this._context.drawFocusIfNeeded(...args);
+        const result = this._context.drawFocusIfNeeded(...args);
+        this._markBitmapMutation();
+        return result;
     }
 
     /**
@@ -409,6 +465,7 @@ export class UniverRenderingContext2D implements CanvasRenderingContext2D {
     reset() {
         this._transformCache = null;
         this._context.reset();
+        this._markBitmapMutation();
     }
 
     /**
@@ -493,6 +550,7 @@ export class UniverRenderingContext2D implements CanvasRenderingContext2D {
      */
     clearRect(x: number, y: number, width: number, height: number) {
         this._context.clearRect(x, y, width, height);
+        this._markBitmapMutation();
     }
 
     /**
@@ -646,6 +704,7 @@ export class UniverRenderingContext2D implements CanvasRenderingContext2D {
         } else if (a.length === 9) {
             _context.drawImage(args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8]);
         }
+        this._markBitmapMutation();
     }
 
     /**
@@ -696,6 +755,7 @@ export class UniverRenderingContext2D implements CanvasRenderingContext2D {
         // this._context.fill();
 
         this._context.fill(...args);
+        this._markBitmapMutation();
     }
 
     /**
@@ -704,6 +764,7 @@ export class UniverRenderingContext2D implements CanvasRenderingContext2D {
      */
     fillRect(x: number, y: number, width: number, height: number) {
         this._context.fillRect(x, y, width, height);
+        this._markBitmapMutation();
     }
 
     /**
@@ -726,6 +787,7 @@ export class UniverRenderingContext2D implements CanvasRenderingContext2D {
      */
     strokeRect(x: number, y: number, width: number, height: number) {
         this._context.strokeRect(x, y, width, height);
+        this._markBitmapMutation();
     }
 
     /**
@@ -758,6 +820,7 @@ export class UniverRenderingContext2D implements CanvasRenderingContext2D {
         } else {
             this._context.fillText(text, x, y);
         }
+        this._markBitmapMutation();
     }
 
     /**
@@ -776,6 +839,7 @@ export class UniverRenderingContext2D implements CanvasRenderingContext2D {
         } else {
             this._context.fillText(text, x, y);
         }
+        this._markBitmapMutation();
     }
 
     /**
@@ -868,6 +932,7 @@ export class UniverRenderingContext2D implements CanvasRenderingContext2D {
      */
     putImageData(imageData: ImageData, dx: number, dy: number) {
         this._context.putImageData(imageData, dx, dy);
+        this._markBitmapMutation();
     }
 
     /**
@@ -919,20 +984,7 @@ export class UniverRenderingContext2D implements CanvasRenderingContext2D {
      * @method
      */
     setLineDash(segments: number[]) {
-        // works for Chrome and IE11
-
-        if (this._context.setLineDash) {
-            this._context.setLineDash(segments);
-        } else if ('mozDash' in this._context) {
-            // verified that this works in firefox
-            (<any> this._context.mozDash) = segments;
-        } else if ('webkitLineDash' in this._context) {
-            // does not currently work for Safari
-
-            (<any> this._context.webkitLineDash) = segments;
-        }
-
-        // no support for IE9 and IE10
+        this._context.setLineDash(segments);
     }
 
     /**
@@ -967,6 +1019,7 @@ export class UniverRenderingContext2D implements CanvasRenderingContext2D {
         } else {
             this._context.stroke();
         }
+        this._markBitmapMutation();
     }
 
     /**
@@ -975,6 +1028,7 @@ export class UniverRenderingContext2D implements CanvasRenderingContext2D {
      */
     strokeText(text: string, x: number, y: number, maxWidth?: number) {
         this._context.strokeText(text, x, y, maxWidth);
+        this._markBitmapMutation();
     }
 
     /**

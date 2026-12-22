@@ -18,6 +18,22 @@ import type enUS from './en-US';
 
 const locale: typeof enUS = {
     design: {
+        Accessibility: {
+            notifications: '通知',
+            clearInput: '清除輸入',
+            closeBadge: '關閉徽章',
+            close: '關閉',
+            menu: '選單',
+            previous: '上一個',
+            next: '下一個',
+            imageGallery: '圖片庫',
+            image: '第 {0} 張圖片，共 {1} 張',
+            zoomIn: '放大',
+            zoomOut: '縮小',
+            resetZoom: '重設縮放',
+            increment: '增加',
+            decrement: '減少',
+        },
         Confirm: {
             cancel: '取消',
             confirm: '確定',
@@ -42,24 +58,31 @@ const locale: typeof enUS = {
                 '十一月',
                 '十二月',
             ],
-        },
-        Select: {
-            empty: '無',
+            ariaLabels: {
+                previousMonth: '上一個月',
+                nextMonth: '下一個月',
+                selectYear: '選擇年份',
+                selectMonth: '選擇月份',
+            },
         },
         ColorPicker: {
-            more: '更多顏色',
+            hue: '色相',
+            opacity: '不透明度',
+            spectrum: '色譜',
+            more: '其他色彩',
             cancel: '取消',
             confirm: '確定',
         },
         GradientColorPicker: {
+            add: '新增漸層停駐點',
             linear: '線性',
             radial: '徑向',
             angular: '角向',
             diamond: '菱形',
             offset: '偏移',
             angle: '角度',
-            flip: '翻轉',
             delete: '刪除',
+            transparency: '透明度',
         },
     },
 };

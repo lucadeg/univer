@@ -14,12 +14,11 @@
  * limitations under the License.
  */
 
-import type { IRange } from '../../sheets/typedef';
 import { describe, expect, it } from 'vitest';
+import type { IRange } from '../../sheets/typedef';
 import { Range } from '../../sheets/range';
 import { AbsoluteRefType } from '../../sheets/typedef';
 import { ObjectMatrix } from '../object-matrix';
-import { multiSubtractMultiRanges } from '../object-matrix-query';
 import { Rectangle } from '../rectangle';
 
 function rangesToMatrix(ranges: IRange[]) {
@@ -31,6 +30,13 @@ function rangesToMatrix(ranges: IRange[]) {
         });
     });
 
+    return matrix.getMatrix();
+}
+
+function subtractedRangesToMatrix(ranges: IRange[], rangesToSubtract: IRange[]) {
+    const matrix = new ObjectMatrix<number>();
+    ranges.forEach((range) => Range.foreach(range, (row, col) => matrix.setValue(row, col, 1)));
+    rangesToSubtract.forEach((range) => Range.foreach(range, (row, col) => matrix.realDeleteValue(row, col)));
     return matrix.getMatrix();
 }
 
@@ -95,6 +101,26 @@ describe('test "Rectangle"', () => {
         ]);
     });
 
+    it('detects shared cells between range lists in either order', () => {
+        const area = { startColumn: 2, endColumn: 4, startRow: 6, endRow: 8 };
+        const corner = cellToRange(8, 4);
+        const adjacent = cellToRange(8, 5);
+        const distant = cellToRange(20, 20);
+        expect(Rectangle.doAnyRangesIntersect([], [area])).toBe(false);
+        expect(Rectangle.doAnyRangesIntersect([area], [])).toBe(false);
+        expect(Rectangle.doAnyRangesIntersect([area], [adjacent, corner])).toBe(true);
+        expect(Rectangle.doAnyRangesIntersect([adjacent, corner], [area])).toBe(true);
+        expect(Rectangle.doAnyRangesIntersect([area, distant], [adjacent, corner])).toBe(true);
+        expect(Rectangle.doAnyRangesIntersect([area, distant], [adjacent, cellToRange(9, 4)])).toBe(false);
+    });
+
+    it('preserves intersection results for source lists with an unresolved coordinate', () => {
+        const cell = cellToRange(1, 2);
+        const unresolved = { ...cell, endRow: Number.NaN };
+        expect(Rectangle.doAnyRangesIntersect([cell, unresolved], [cell])).toBe(false);
+        expect(Rectangle.doAnyRangesIntersect([cell], [unresolved, cell])).toBe(true);
+    });
+
     it('test getRelativeRange', () => {
         const relativeRange = Rectangle.getRelativeRange({ startRow: 5, endRow: 6, startColumn: 5, endColumn: 6 }, cellToRange(10, 10));
         expect(relativeRange).toEqual({
@@ -134,8 +160,7 @@ describe('multiSubtractMulti', () => {
         const ranges2: IRange[] = [
             { startColumn: 2, endColumn: 4, startRow: 2, endRow: 4 },
         ];
-        const expected: IRange[] = multiSubtractMultiRanges(ranges1, ranges2);
-        expect(rangesToMatrix(Rectangle.subtractMulti(ranges1, ranges2))).toEqual(rangesToMatrix(expected));
+        expect(rangesToMatrix(Rectangle.subtractMulti(ranges1, ranges2))).toEqual(subtractedRangesToMatrix(ranges1, ranges2));
     });
 
     it('should handle subtracting multiple ranges from a single range', () => {
@@ -146,8 +171,7 @@ describe('multiSubtractMulti', () => {
             { startColumn: 2, endColumn: 5, startRow: 2, endRow: 5 },
             { startColumn: 6, endColumn: 8, startRow: 6, endRow: 8 },
         ];
-        const expected: IRange[] = multiSubtractMultiRanges(ranges1, ranges2);
-        expect(rangesToMatrix(Rectangle.subtractMulti(ranges1, ranges2))).toEqual(rangesToMatrix(expected));
+        expect(rangesToMatrix(Rectangle.subtractMulti(ranges1, ranges2))).toEqual(subtractedRangesToMatrix(ranges1, ranges2));
     });
 
     it('should handle non-overlapping subtraction ranges', () => {
@@ -157,8 +181,7 @@ describe('multiSubtractMulti', () => {
         const ranges2: IRange[] = [
             { startColumn: 6, endColumn: 8, startRow: 6, endRow: 8 },
         ];
-        const expected: IRange[] = multiSubtractMultiRanges(ranges1, ranges2);
-        expect(rangesToMatrix(Rectangle.subtractMulti(ranges1, ranges2))).toEqual(rangesToMatrix(expected));
+        expect(rangesToMatrix(Rectangle.subtractMulti(ranges1, ranges2))).toEqual(subtractedRangesToMatrix(ranges1, ranges2));
     });
 
     it('should handle subtraction ranges that completely overlap', () => {
@@ -168,8 +191,7 @@ describe('multiSubtractMulti', () => {
         const ranges2: IRange[] = [
             { startColumn: 1, endColumn: 5, startRow: 1, endRow: 5 },
         ];
-        const expected: IRange[] = multiSubtractMultiRanges(ranges1, ranges2);
-        expect(rangesToMatrix(Rectangle.subtractMulti(ranges1, ranges2))).toEqual(rangesToMatrix(expected));
+        expect(rangesToMatrix(Rectangle.subtractMulti(ranges1, ranges2))).toEqual(subtractedRangesToMatrix(ranges1, ranges2));
     });
 
     it('should handle empty ranges', () => {
@@ -177,8 +199,7 @@ describe('multiSubtractMulti', () => {
         const ranges2: IRange[] = [
             { startColumn: 2, endColumn: 4, startRow: 2, endRow: 4 },
         ];
-        const expected: IRange[] = multiSubtractMultiRanges(ranges1, ranges2);
-        expect(rangesToMatrix(Rectangle.subtractMulti(ranges1, ranges2))).toEqual(rangesToMatrix(expected));
+        expect(rangesToMatrix(Rectangle.subtractMulti(ranges1, ranges2))).toEqual(subtractedRangesToMatrix(ranges1, ranges2));
     });
 
     it('should handle empty subtraction ranges', () => {
@@ -186,7 +207,6 @@ describe('multiSubtractMulti', () => {
             { startColumn: 1, endColumn: 5, startRow: 1, endRow: 5 },
         ];
         const ranges2: IRange[] = [];
-        const expected: IRange[] = multiSubtractMultiRanges(ranges1, ranges2);
-        expect(rangesToMatrix(Rectangle.subtractMulti(ranges1, ranges2))).toEqual(rangesToMatrix(expected));
+        expect(rangesToMatrix(Rectangle.subtractMulti(ranges1, ranges2))).toEqual(subtractedRangesToMatrix(ranges1, ranges2));
     });
 });

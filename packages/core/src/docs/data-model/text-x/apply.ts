@@ -14,15 +14,16 @@
  * limitations under the License.
  */
 
-import type { IDocumentBody } from '../../../types/interfaces';
+import type { IDocumentBody } from '../../../types/interfaces/i-document-data';
 import type { TextXAction } from './action-types';
 import { MemoryCursor } from '../../../common/memory-cursor';
-import { Tools } from '../../../shared';
 import { UpdateDocsAttributeType } from '../../../shared/command-enum';
+import { Tools } from '../../../shared/tools';
 import { TextXActionType } from './action-types';
 import { updateAttributeByDelete } from './apply-utils/delete-apply';
 import { updateAttributeByInsert } from './apply-utils/insert-apply';
 import { updateAttribute } from './apply-utils/update-apply';
+import { applyRangeUpdates, getRangeUpdates, validateRangeUpdates } from './custom-range-update';
 
 function updateApply(
     doc: IDocumentBody,
@@ -61,20 +62,34 @@ function insertApply(
 }
 
 export function textXApply(doc: IDocumentBody, actions: TextXAction[]): IDocumentBody {
+    if (actions.some((action) => action.t !== TextXActionType.RETAIN && action.valueRangeId !== undefined &&
+        (typeof action.valueRangeId !== 'string' || !action.valueRangeId))) {
+        throw new Error('Invalid scalar value range identity.');
+    }
+    const updates = getRangeUpdates(actions);
+    if (updates.length) {
+        const resultLength = actions.reduce((length, action) => {
+            if (action.t === TextXActionType.INSERT) {
+                return length + action.len;
+            }
+            if (action.t === TextXActionType.DELETE) {
+                return length - action.len;
+            }
+            return length;
+        }, doc.dataStream.length);
+        validateRangeUpdates(updates, resultLength);
+    }
     const memoryCursor = new MemoryCursor();
 
     memoryCursor.reset();
 
     actions.forEach((action) => {
-        // Since updateApply modifies the action(used in undo/redo),
-        // so make a deep copy here.
-        const clonedAction = Tools.deepClone(action);
-
-        switch (clonedAction.t) {
+        switch (action.t) {
             case TextXActionType.RETAIN: {
-                const { coverType, body, len } = clonedAction;
+                const { coverType, body, len } = action;
                 if (body != null) {
-                    updateApply(doc, body, len, memoryCursor.cursor, coverType);
+                    // Attribute apply mutates its payload while normalizing ranges.
+                    updateApply(doc, Tools.deepClone(body), len, memoryCursor.cursor, coverType);
                 }
 
                 memoryCursor.moveCursor(len);
@@ -82,22 +97,29 @@ export function textXApply(doc: IDocumentBody, actions: TextXAction[]): IDocumen
             }
 
             case TextXActionType.INSERT: {
-                const { body, len } = clonedAction;
+                const { body, len } = action;
+                // Plain typing only reads dataStream. Structural inserts still clone their local metadata payload.
+                const insertBody = onlyHasDataStream(body) ? body : Tools.deepClone(body);
 
-                insertApply(doc, body!, len, memoryCursor.cursor);
+                insertApply(doc, insertBody, len, memoryCursor.cursor);
                 memoryCursor.moveCursor(len);
                 break;
             }
 
             case TextXActionType.DELETE: {
-                const { len } = clonedAction;
+                const { len } = action;
                 deleteApply(doc, len, memoryCursor.cursor);
                 break;
             }
             default:
-                throw new Error(`Unknown action type for action: ${clonedAction}.`);
+                throw new Error(`Unknown action type for action: ${action}.`);
         }
     });
 
+    applyRangeUpdates(doc, updates);
     return doc;
+}
+
+function onlyHasDataStream(body: IDocumentBody): boolean {
+    return Object.keys(body).length === 1 && typeof body.dataStream === 'string';
 }

@@ -14,17 +14,22 @@
  * limitations under the License.
  */
 
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { PercentileInc } from '../index';
+import { getRegisteredFunction } from '../../../__tests__/registered-function-case';
 import { ErrorType } from '../../../../basics/error-type';
 import { ArrayValueObject, transformToValueObject } from '../../../../engine/value-object/array-value-object';
 import { ErrorValueObject } from '../../../../engine/value-object/base-value-object';
 import { BooleanValueObject, NullValueObject, NumberValueObject, StringValueObject } from '../../../../engine/value-object/primitive-object';
 import { getObjectValue } from '../../../util';
 import { FUNCTION_NAMES_STATISTICAL } from '../../function-names';
-import { PercentileInc } from '../index';
 
 describe('Test percentileInc function', () => {
-    const testFunction = new PercentileInc(FUNCTION_NAMES_STATISTICAL.PERCENTILE_INC);
+    let testFunction: PercentileInc;
+
+    beforeEach(() => {
+        testFunction = getRegisteredFunction(FUNCTION_NAMES_STATISTICAL.PERCENTILE_INC);
+    });
 
     describe('PercentileInc', () => {
         it('Value is normal', () => {
@@ -90,6 +95,9 @@ describe('Test percentileInc function', () => {
             });
             const result2 = testFunction.calculate(array2, k);
             expect(getObjectValue(result2)).toBe(ErrorType.NUM);
+
+            const result3 = testFunction.calculate(BooleanValueObject.create(false), k);
+            expect(getObjectValue(result3)).toBe(0);
         });
 
         it('K value test', () => {

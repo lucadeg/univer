@@ -14,15 +14,30 @@
  * limitations under the License.
  */
 
-import type { IStyleData, Nullable } from '@univerjs/core';
-import type { IAverageHighlightCell, IFormulaHighlightCell, IHighlightCell, INumberHighlightCell, IRankHighlightCell, ITextHighlightCell, ITimePeriodHighlightCell } from '../type';
-import type { IContext } from './base-calculate-unit';
+import type { Nullable } from '@univerjs/core';
 import { CellValueType, dateKit, Range, Tools } from '@univerjs/core';
-import { ERROR_TYPE_SET, FormulaResultStatus } from '@univerjs/engine-formula';
+import { ERROR_TYPE_SET, FormulaResultStatus, normalizeTextForComparison, upperCaseKeepingPositions } from '@univerjs/engine-formula';
+import type {
+    IAverageHighlightCell,
+    IFormulaHighlightCell,
+    IHighlightCell,
+    INumberHighlightCell,
+    IRankHighlightCell,
+    ITextHighlightCell,
+    ITimePeriodHighlightCell,
+} from '../type';
+import type { IContext } from './base-calculate-unit';
 import { CFNumberOperator, CFSubRuleType, CFTextOperator, CFTimePeriodOperator } from '../../base/const';
 import { ConditionalFormattingFormulaService } from '../../services/conditional-formatting-formula.service';
 import { BaseCalculateUnit, CalculateEmitStatus } from './base-calculate-unit';
-import { compareWithNumber, filterRange, getCellValue, isFloatsEqual, isNullable, serialTimeToTimestamp } from './utils';
+import {
+    compareWithNumber,
+    filterRange,
+    getCellValue,
+    isFloatsEqual,
+    isNullable,
+    serialTimeToTimestamp,
+} from './utils';
 
 interface IConfig {
     value: any;
@@ -39,7 +54,34 @@ const sortRangesByTopLeft = <T extends { startRow: number; startColumn: number }
     return a.startColumn - b.startColumn;
 });
 
-export class HighlightCellCalculateUnit extends BaseCalculateUnit<Nullable<IConfig>, Nullable<IStyleData>> {
+/**
+ * Case folding for the rules Excel builds from SEARCH: "Text that contains" and "Text that does
+ * not contain" ignore case but compare ligatures as they are written, so a cell "Straße" does
+ * not contain "STRASSE". Upper-casing without changing the length matches SEARCH: it keeps the
+ * Greek final sigma equal to sigma and a dotted İ distinct from a plain i, which lower-casing
+ * would turn into an i followed by a combining dot.
+ */
+function foldForSearch(text: string): string {
+    return upperCaseKeepingPositions(text);
+}
+
+/**
+ * Case folding for the rules Excel builds from "=": "Begins with", "Ends with", "Equal to" and
+ * "Not equal to" compare the cell with the rule text, or with LEFT or RIGHT of it, using "=".
+ * That comparison also folds linguistic ligatures ("Straße" equals "STRASSE"), composes Unicode
+ * normalization (NFC and NFD compare equal) and, as the search folding above, treats the Greek
+ * final sigma as sigma.
+ */
+function foldForEquality(text: string): string {
+    return normalizeTextForComparison(text).replace(/ς/g, 'σ');
+}
+
+const isExcelEqual = (left: string, right: string) => foldForEquality(left) === foldForEquality(right);
+
+// Duplicate and unique values compare text case-insensitively, as Excel does: "Apple" duplicates "apple".
+const duplicateKey = (value: unknown) => (typeof value === 'string' ? value.toLowerCase() : value);
+
+export class HighlightCellCalculateUnit extends BaseCalculateUnit<Nullable<IConfig>, boolean> {
     // eslint-disable-next-line max-lines-per-function
     override preComputing(row: number, col: number, context: IContext): void {
         const ruleConfig = context.rule.rule as IHighlightCell;
@@ -70,12 +112,8 @@ export class HighlightCellCalculateUnit extends BaseCalculateUnit<Nullable<IConf
                             const cell = context.getCellValue(row, col);
                             const v = getCellValue(cell);
                             if (!isNullable(v)) {
-                                const cache = cacheMap.get(v);
-                                if (cache) {
-                                    cacheMap.set(v, cache + 1);
-                                } else {
-                                    cacheMap.set(v, 1);
-                                }
+                                const key = duplicateKey(v);
+                                cacheMap.set(key, (cacheMap.get(key) ?? 0) + 1);
                             }
                         });
                     });
@@ -96,7 +134,7 @@ export class HighlightCellCalculateUnit extends BaseCalculateUnit<Nullable<IConf
                     const configRule = context.rule.rule as IRankHighlightCell;
                     if (configRule.isPercent) {
                         if (configRule.isBottom) {
-                            allValue = allValue.toReversed();
+                            allValue = allValue.slice().reverse();
                         }
 
                         // Calculate the index directly based on the threshold percentage.
@@ -107,12 +145,14 @@ export class HighlightCellCalculateUnit extends BaseCalculateUnit<Nullable<IConf
                         return { value: allValue[safeIndex], type: ruleConfig.subType };
                     }
 
-                    const targetIndex = Math.floor(Tools.clamp(configRule.isBottom ? (configRule.value - 1) : configRule.value, 0, allValue.length));
                     if (configRule.isBottom) {
-                        return { value: allValue[allValue.length - targetIndex - 1], type: ruleConfig.subType };
-                    } else {
-                        return { value: allValue[Math.max(targetIndex - 1, 0)], type: ruleConfig.subType };
+                        // The Nth smallest value; when N exceeds the count, every value is in the bottom N.
+                        const fromEnd = Math.floor(Tools.clamp(configRule.value - 1, 0, allValue.length - 1));
+                        return { value: allValue[allValue.length - fromEnd - 1], type: ruleConfig.subType };
                     }
+
+                    const targetIndex = Math.floor(Tools.clamp(configRule.value, 0, allValue.length));
+                    return { value: allValue[Math.max(targetIndex - 1, 0)], type: ruleConfig.subType };
                 }
                 case CFSubRuleType.formula: {
                     const _ruleConfig = ruleConfig as IFormulaHighlightCell;
@@ -135,19 +175,21 @@ export class HighlightCellCalculateUnit extends BaseCalculateUnit<Nullable<IConf
                     const subRuleConfig = ruleConfig as ITimePeriodHighlightCell;
                     switch (subRuleConfig.operator) {
                         case CFTimePeriodOperator.last7Days: {
+                            const today = dateKit().startOf('day');
                             return {
                                 value: {
-                                    start: dateKit().subtract(7, 'day').valueOf(),
-                                    end: dateKit().valueOf(),
+                                    start: today.subtract(6, 'day').valueOf(),
+                                    end: today.endOf('day').valueOf(),
                                 },
                                 type: ruleConfig.subType,
                             };
                         }
                         case CFTimePeriodOperator.lastMonth: {
+                            const month = dateKit().startOf('month').subtract(1, 'month');
                             return {
                                 value: {
-                                    start: dateKit().startOf('month').subtract(1, 'month').valueOf(),
-                                    end: dateKit().endOf('month').subtract(1, 'month').valueOf(),
+                                    start: month.valueOf(),
+                                    end: month.endOf('month').valueOf(),
                                 },
                                 type: ruleConfig.subType,
                             };
@@ -162,10 +204,11 @@ export class HighlightCellCalculateUnit extends BaseCalculateUnit<Nullable<IConf
                             };
                         }
                         case CFTimePeriodOperator.nextMonth: {
+                            const month = dateKit().startOf('month').add(1, 'month');
                             return {
                                 value: {
-                                    start: dateKit().startOf('month').add(1, 'month').valueOf(),
-                                    end: dateKit().endOf('month').add(1, 'month').valueOf(),
+                                    start: month.valueOf(),
+                                    end: month.endOf('month').valueOf(),
                                 },
                                 type: ruleConfig.subType,
                             };
@@ -240,30 +283,27 @@ export class HighlightCellCalculateUnit extends BaseCalculateUnit<Nullable<IConf
         const run = () => {
             switch (ruleConfig.subType) {
                 case CFSubRuleType.number: {
-                    const v = cellValue && Number(cellValue.v);
-                    const isNumber = cellValue?.t === CellValueType.NUMBER;
                     const subRuleConfig = ruleConfig as INumberHighlightCell;
-                    if (!isNumber) {
-                        if ([CFNumberOperator.notEqual, CFNumberOperator.notBetween].includes(subRuleConfig.operator)) {
-                            return true;
-                        }
+                    const value = cellValue?.v;
+                    if (cellValue?.t !== CellValueType.FORCE_STRING && (ERROR_TYPE_SET as Set<unknown>).has(value)) {
                         return false;
                     }
-
-                    if (isNullable(v) || Number.isNaN(v)) {
-                        return;
+                    // Excel compares an empty cell as zero. Text (including a formula's
+                    // empty string) and booleans sort above numbers without coercion.
+                    if (value != null && (cellValue?.t === CellValueType.BOOLEAN || (cellValue?.t !== CellValueType.NUMBER && typeof value !== 'number'))) {
+                        return [CFNumberOperator.notEqual, CFNumberOperator.notBetween, CFNumberOperator.greaterThan, CFNumberOperator.greaterThanOrEqual].includes(subRuleConfig.operator);
                     }
-
-                    return compareWithNumber({ operator: subRuleConfig.operator, value: subRuleConfig.value || 0 }, v || 0);
+                    return compareWithNumber({ operator: subRuleConfig.operator, value: subRuleConfig.value ?? 0 }, Number(value ?? 0));
                 }
                 case CFSubRuleType.text: {
                     const subRuleConfig = ruleConfig as ITextHighlightCell;
                     const value = getCellValue(cellValue);
                     const v = isNullable(value) ? '' : String(value);
-                    const condition = subRuleConfig.value || '';
+                    const ruleText = subRuleConfig.value || '';
                     switch (subRuleConfig.operator) {
                         case CFTextOperator.beginsWith: {
-                            return v.startsWith(condition);
+                            // Excel compares LEFT(cell, LEN(rule text)) with the rule text.
+                            return isExcelEqual(v.slice(0, ruleText.length), ruleText);
                         }
                         case CFTextOperator.containsBlanks: {
                             return /^\s*$/.test(v);
@@ -278,19 +318,20 @@ export class HighlightCellCalculateUnit extends BaseCalculateUnit<Nullable<IConf
                             return !(ERROR_TYPE_SET as Set<unknown>).has(v);
                         }
                         case CFTextOperator.containsText: {
-                            return v.indexOf(condition) > -1;
+                            return foldForSearch(v).includes(foldForSearch(ruleText));
                         }
                         case CFTextOperator.notContainsText: {
-                            return v.indexOf(condition) === -1;
+                            return !foldForSearch(v).includes(foldForSearch(ruleText));
                         }
                         case CFTextOperator.endsWith: {
-                            return v.endsWith(condition);
+                            // Excel compares RIGHT(cell, LEN(rule text)) with the rule text.
+                            return isExcelEqual(v.slice(Math.max(0, v.length - ruleText.length)), ruleText);
                         }
                         case CFTextOperator.equal: {
-                            return v === condition;
+                            return isExcelEqual(v, ruleText);
                         }
                         case CFTextOperator.notEqual: {
-                            return v !== condition;
+                            return !isExcelEqual(v, ruleText);
                         }
                         default: {
                             return false;
@@ -302,7 +343,7 @@ export class HighlightCellCalculateUnit extends BaseCalculateUnit<Nullable<IConf
                     if (isNullable(value) || Number.isNaN(Number(value)) || cellValue?.t !== CellValueType.NUMBER || !preComputingResult) {
                         return;
                     }
-                    const v = serialTimeToTimestamp(Number(value));
+                    const v = serialTimeToTimestamp(Number(value), context.workbook.getDateSystem());
                     const { start, end } = preComputingResult.value!;
                     return v >= start && v <= end;
                 }
@@ -373,7 +414,7 @@ export class HighlightCellCalculateUnit extends BaseCalculateUnit<Nullable<IConf
                         return false;
                     }
                     const uniqueCache = preComputingResult.value;
-                    return uniqueCache.get(value) === 1;
+                    return uniqueCache.get(duplicateKey(value)) === 1;
                 }
                 case CFSubRuleType.duplicateValues: {
                     const value = getCellValue(cellValue);
@@ -381,7 +422,7 @@ export class HighlightCellCalculateUnit extends BaseCalculateUnit<Nullable<IConf
                     if (isNullable(value) || !preComputingResult) {
                         return false;
                     }
-                    const uniqueCacheValue = preComputingResult.value.get(value);
+                    const uniqueCacheValue = preComputingResult.value.get(duplicateKey(value));
 
                     return uniqueCacheValue && uniqueCacheValue !== 1;
                 }
@@ -416,7 +457,6 @@ export class HighlightCellCalculateUnit extends BaseCalculateUnit<Nullable<IConf
                 }
             }
         };
-        const result = run();
-        return result ? ruleConfig.style : {};
+        return !!run();
     }
 }

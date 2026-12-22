@@ -14,17 +14,23 @@
  * limitations under the License.
  */
 
-import { describe, expect, it } from 'vitest';
+import { DateSystem } from '@univerjs/core';
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { Sign } from '../index';
+import { getRegisteredFunction } from '../../../__tests__/registered-function-case';
 import { ErrorType } from '../../../../basics/error-type';
 import { ArrayValueObject, transformToValueObject } from '../../../../engine/value-object/array-value-object';
 import { ErrorValueObject } from '../../../../engine/value-object/base-value-object';
 import { BooleanValueObject, NullValueObject, NumberValueObject, StringValueObject } from '../../../../engine/value-object/primitive-object';
 import { getObjectValue } from '../../../util';
 import { FUNCTION_NAMES_MATH } from '../../function-names';
-import { Sign } from '../index';
 
 describe('Test sign function', () => {
-    const testFunction = new Sign(FUNCTION_NAMES_MATH.SIGN);
+    let testFunction: Sign;
+
+    beforeEach(() => {
+        testFunction = getRegisteredFunction(FUNCTION_NAMES_MATH.SIGN);
+    });
 
     describe('Sign', () => {
         it('Value is normal number', () => {
@@ -43,6 +49,13 @@ describe('Test sign function', () => {
             const number = StringValueObject.create('1.5');
             const result = testFunction.calculate(number);
             expect(getObjectValue(result)).toStrictEqual(1);
+        });
+
+        it('uses the date system bound to a string value', () => {
+            const number = StringValueObject.create('1904-1-1').withDateSystem(DateSystem.Date1904);
+            const result = testFunction.calculate(number);
+
+            expect(getObjectValue(result)).toBe(0);
         });
 
         it('Value is normal string', () => {

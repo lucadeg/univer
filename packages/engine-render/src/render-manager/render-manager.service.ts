@@ -14,20 +14,36 @@
  * limitations under the License.
  */
 
-import type { Dependency, DependencyIdentifier, ICreateUnitOptions, IDisposable, Nullable, UnitModel } from '@univerjs/core';
+import type {
+    Dependency,
+    DependencyIdentifier,
+    ICreateUnitOptions,
+    IDisposable,
+    Nullable,
+    UnitModel,
+} from '@univerjs/core';
 import type { Observable } from 'rxjs';
+import {
+    createIdentifier,
+    Disposable,
+    Inject,
+    Injector,
+    IUniverInstanceService,
+    remove,
+    ThemeService,
+    toDisposable,
+    UniverInstanceType,
+} from '@univerjs/core';
+import { merge, Subject } from 'rxjs';
 import type { BaseObject } from '../base-object';
 import type { DocComponent } from '../components/docs/doc-component';
 import type { SheetComponent } from '../components/sheets/sheet-component';
-import type { Slide } from '../components/slides/slide';
 import type { IRender } from './render-unit';
-import { createIdentifier, Disposable, Inject, Injector, IUniverInstanceService, remove, ThemeService, toDisposable, UniverInstanceType } from '@univerjs/core';
-import { Subject } from 'rxjs';
 import { Engine } from '../engine';
 import { Scene } from '../scene';
 import { RenderUnit } from './render-unit';
 
-export type RenderComponentType = SheetComponent | DocComponent | Slide | BaseObject;
+export type RenderComponentType = SheetComponent | DocComponent | BaseObject;
 
 export interface IRenderManagerService extends IDisposable {
     addRender(unitId: string, renderer: IRender): void;
@@ -37,34 +53,21 @@ export interface IRenderManagerService extends IDisposable {
      * @param unitId
      * @returns renderUnit:IRender
      */
-    createRender(unitId: string, createUnitOptions?: ICreateUnitOptions): IRender;
-    removeRender(unitId: string): void;
+    createRender(unitId: string, createUnitOptions?: ICreateUnitOptions, renderId?: string): IRender;
+    removeRender(renderId: string): void;
     /**
-     * Get RenderUnit By Id, RenderUnit implements IRender
-     * @param unitId
+     * Gets a renderer by its render ID. The primary renderer uses the unit ID.
      */
-    getRenderById(unitId: string): Nullable<IRender>;
-    /**
-     * Get RenderUnit By Id, RenderUnit implements IRender
-     * @param unitId
-     */
-    getRenderUnitById(unitId: string): Nullable<IRender>;
+    getRenderUnitById(renderId: string): Nullable<IRender>;
+    getFocusedRenderByUnitId?(unitId: string): Nullable<IRender>;
+    focusRender?(renderId: string): void;
     getAllRenderersOfType(type: UniverInstanceType): RenderUnit[];
     getRenderAll(): Map<string, IRender>;
     defaultEngine: Engine;
 
-    // DEPT@Jocs
-    // Editor should not be coupled in docs-ui. It should be an common service resident in @univerjs/ui.
-    // However, currently the refactor is not completed so we have to throw an event and let
-    // docs-ui to create the editor's renderer.
-
-    /** @deprecated */
-    createRender$: Observable<string>;
-    /** @deprecated this design is very very weird! Remove it. */
-    create(unitId: string): void;
-
     created$: Observable<IRender>;
     disposed$: Observable<string>;
+    focusedRenderChanged$?: Observable<string>;
 
     has(unitId: string): boolean;
 
@@ -74,6 +77,7 @@ export interface IRenderManagerService extends IDisposable {
      * @param dep
      */
     registerRenderModule<T extends UnitModel>(type: UniverInstanceType, dep: Dependency<T>): IDisposable;
+    registerRenderModule(type: UniverInstanceType, dep: Dependency): IDisposable;
 }
 
 const DEFAULT_SCENE_SIZE = { width: 1500, height: 1000 };
@@ -84,10 +88,10 @@ export class RenderManagerService extends Disposable implements IRenderManagerSe
     private _defaultEngine!: Engine;
 
     private _renderMap: Map<string, IRender> = new Map();
-
-    private readonly _createRender$ = new Subject<string>();
-    /** @deprecated */
-    readonly createRender$ = this._createRender$.asObservable();
+    private readonly _focusListeners = new Map<string, IDisposable>();
+    private readonly _focusedByUnit = new Map<string, string>();
+    private readonly _focusedRenderChanged$ = new Subject<string>();
+    readonly focusedRenderChanged$ = this._focusedRenderChanged$.asObservable();
 
     private readonly _renderCreated$ = new Subject<IRender>();
     readonly created$ = this._renderCreated$.asObservable();
@@ -111,17 +115,19 @@ export class RenderManagerService extends Disposable implements IRenderManagerSe
     ) {
         super();
 
-        this._initDarkModeListener();
+        this._initThemeListener();
     }
 
     override dispose(): void {
         super.dispose();
 
-        this._renderMap.forEach((item) => this._disposeItem(item));
+        this._renderMap.forEach((item, id) => this._disposeItem(item, true, id));
         this._renderDependencies.clear();
         this._renderMap.clear();
         this._renderCreated$.complete();
         this._renderDisposed$.complete();
+        this._focusedByUnit.clear();
+        this._focusedRenderChanged$.complete();
     }
 
     registerRenderModules(type: UniverInstanceType, deps: Dependency[]): IDisposable {
@@ -130,17 +136,18 @@ export class RenderManagerService extends Disposable implements IRenderManagerSe
         }
 
         const dependencies = this._renderDependencies.get(type)!;
-        dependencies.push(...deps);
+        const registeredDeps = deps.filter((dep) => !hasRenderDependency(dependencies, dep));
+        dependencies.push(...registeredDeps);
 
         for (const [_, render] of this._renderMap) {
             const renderType = render.type;
             if (renderType === type) {
-                this._tryAddRenderDependencies(render, deps);
+                this._tryAddRenderDependencies(render, registeredDeps);
             }
         }
 
         return toDisposable(() => {
-            deps.forEach((dep) => remove(dependencies, dep));
+            registeredDeps.forEach((dep) => remove(dependencies, dep));
         });
     }
 
@@ -149,12 +156,18 @@ export class RenderManagerService extends Disposable implements IRenderManagerSe
      * @param type
      * @param depCtor
      */
+    registerRenderModule<T extends UnitModel>(type: UniverInstanceType, depCtor: Dependency<T>): IDisposable;
+    registerRenderModule(type: UniverInstanceType, depCtor: Dependency): IDisposable;
     registerRenderModule(type: UniverInstanceType, depCtor: Dependency): IDisposable {
         if (!this._renderDependencies.has(type)) {
             this._renderDependencies.set(type, []);
         }
 
         const dependencies = this._renderDependencies.get(type)!;
+        if (hasRenderDependency(dependencies, depCtor)) {
+            return toDisposable(() => {});
+        }
+
         dependencies.push(depCtor);
 
         for (const [_, render] of this._renderMap) {
@@ -176,8 +189,8 @@ export class RenderManagerService extends Disposable implements IRenderManagerSe
         return Array.from(this._renderDependencies.get(type) ?? []);
     }
 
-    private _initDarkModeListener(): void {
-        this.disposeWithMe(this._themeService.darkMode$.subscribe(() => {
+    private _initThemeListener(): void {
+        this.disposeWithMe(merge(this._themeService.currentTheme$, this._themeService.darkMode$).subscribe(() => {
             this.getRenderAll().forEach((renderer) => {
                 renderer.components.forEach((component) => {
                     component.makeForceDirty(true);
@@ -187,17 +200,27 @@ export class RenderManagerService extends Disposable implements IRenderManagerSe
         }));
     }
 
-    create(unitId: string) {
-        this._createRender$.next(unitId);
-    }
-
     /**
      * create renderUnit & init deps from renderDependencies
      * @param unitId
      * @returns renderUnit:IRender
      */
-    createRender(unitId: string, createUnitOptions?: ICreateUnitOptions): IRender {
-        const renderer = this._createRender(unitId, this._injector.createInstance(Engine, unitId, undefined), true, createUnitOptions);
+    createRender(unitId: string, createUnitOptions?: ICreateUnitOptions, renderId = unitId): IRender {
+        if (renderId !== unitId && (
+            !this.getRenderUnitById(unitId) || this._univerInstanceService.getUnit(renderId) || this._renderMap.has(renderId)
+        )) {
+            throw new Error('A secondary renderer requires an existing primary renderer and a unique render ID.');
+        }
+        const parentInjector = createUnitOptions?.renderParentInjector ?? this._injector;
+        const engine = parentInjector.createInstance(Engine, renderId, undefined);
+        const isMainScene = renderId === unitId && createUnitOptions?.embeddedRender !== true;
+        const renderer = this._createRender(unitId, engine, isMainScene, createUnitOptions, parentInjector, renderId);
+        if (renderer.type === UniverInstanceType.UNIVER_SHEET) {
+            const canvas = engine.getCanvasElement();
+            const focus = () => this.focusRender(renderId);
+            canvas.addEventListener('pointerdown', focus, true);
+            this._focusListeners.set(renderId, toDisposable(() => canvas.removeEventListener('pointerdown', focus, true)));
+        }
         this._renderCreated$.next(renderer);
         return renderer;
     }
@@ -232,8 +255,15 @@ export class RenderManagerService extends Disposable implements IRenderManagerSe
      * @param isMainScene
      * @returns renderUnit:IRender
      */
-    protected _createRender(unitId: string, engine: Engine, isMainScene: boolean = true, createUnitOptions?: ICreateUnitOptions): IRender {
-        const existItem = this.getRenderById(unitId);
+    protected _createRender(
+        unitId: string,
+        engine: Engine,
+        isMainScene = true,
+        createUnitOptions?: ICreateUnitOptions,
+        parentInjector: Injector = this._injector,
+        renderId = unitId
+    ): IRender {
+        const existItem = this.getRenderUnitById(renderId);
         let shouldDestroyEngine = true;
 
         if (existItem != null) {
@@ -243,11 +273,11 @@ export class RenderManagerService extends Disposable implements IRenderManagerSe
             }
         }
 
-        this._disposeItem(existItem, shouldDestroyEngine);
+        this._disposeItem(existItem, shouldDestroyEngine, renderId);
 
         const { width, height } = DEFAULT_SCENE_SIZE;
 
-        const scene = new Scene(SCENE_NAMESPACE + unitId, engine, {
+        const scene = new Scene(SCENE_NAMESPACE + renderId, engine, {
             width,
             height,
         });
@@ -259,23 +289,34 @@ export class RenderManagerService extends Disposable implements IRenderManagerSe
             const type = this._univerInstanceService.getUnitType(unitId);
             const ctorOfDeps = this._getRenderDepsByType(type);
 
-            renderUnit = this._injector.createInstance(RenderUnit, {
+            renderUnit = parentInjector.createInstance(RenderUnit, {
                 unit,
+                renderId,
                 engine,
                 scene,
                 isMainScene,
                 createUnitOptions,
             });
-            this._addRenderUnit(unitId, renderUnit);
+            this._addRenderUnit(renderId, renderUnit);
 
-            // init deps
-            this._tryAddRenderDependencies(renderUnit, ctorOfDeps);
+            try {
+                // init deps
+                this._tryAddRenderDependencies(renderUnit, ctorOfDeps);
+            } catch (error) {
+                try {
+                    this._disposeItem(renderUnit, true, renderId);
+                } finally {
+                    this._renderMap.delete(renderId);
+                }
+                throw error;
+            }
         } else {
             // For slide pages
             renderUnit = {
                 isThumbNail: true,
                 type: UniverInstanceType.UNIVER_SLIDE,
                 unitId,
+                renderId,
                 engine,
                 scene,
                 mainComponent: null,
@@ -286,7 +327,7 @@ export class RenderManagerService extends Disposable implements IRenderManagerSe
                     return null;
                 },
             } as IRender;
-            this._addRenderUnit(unitId, renderUnit);
+            this._addRenderUnit(renderId, renderUnit);
         }
 
         return renderUnit;
@@ -300,43 +341,60 @@ export class RenderManagerService extends Disposable implements IRenderManagerSe
         this._renderMap.set(unitId, renderUnit);
     }
 
-    removeRender(unitId: string): void {
-        const item = this._renderMap.get(unitId);
-        if (item != null) {
-            this._disposeItem(item);
+    removeRender(renderId: string): void {
+        const item = this._renderMap.get(renderId);
+        if (!item) {
+            return;
         }
-
-        this._renderMap.delete(unitId);
+        if (item.unitId === renderId) {
+            for (const [id, renderer] of this._renderMap) {
+                if (id !== renderId && renderer.unitId === renderId) {
+                    this.removeRender(id);
+                }
+            }
+        }
+        this._renderMap.delete(renderId);
+        this._disposeItem(item, true, renderId);
     }
 
     has(unitId: string): boolean {
         return this._renderMap.has(unitId);
     }
 
-    /**
-     * @deprecated use getRenderUnitById instead
-     * Get RenderUnit from this._renderMap.
-     * @param unitId
-     * @returns RenderUnit, aka IRender
-     */
-    getRenderById(unitId: string): Nullable<IRender> {
+    getRenderUnitById(unitId: string): Nullable<IRender> {
         return this._renderMap.get(unitId);
     }
 
-    getRenderUnitById(unitId: string): Nullable<IRender> {
-        return this._renderMap.get(unitId);
+    getFocusedRenderByUnitId(unitId: string): Nullable<IRender> {
+        return this._renderMap.get(this._focusedByUnit.get(unitId) ?? unitId);
+    }
+
+    focusRender(renderId: string): void {
+        const render = this._renderMap.get(renderId);
+        if (render && (this._focusedByUnit.get(render.unitId) ?? render.unitId) !== renderId) {
+            this._focusedByUnit.set(render.unitId, renderId);
+            this._focusedRenderChanged$.next(render.unitId);
+        }
     }
 
     getRenderAll(): Map<string, IRender> {
         return this._renderMap;
     }
 
-    private _disposeItem(item: Nullable<IRender>, shouldDestroyEngine: boolean = true): void {
+    private _disposeItem(item: Nullable<IRender>, shouldDestroyEngine: boolean, renderId: string): void {
         if (item == null) {
             return;
         }
 
         const { engine, scene, components } = item;
+        this._focusListeners.get(renderId)?.dispose();
+        this._focusListeners.delete(renderId);
+        if (this._focusedByUnit.get(item.unitId) === renderId) {
+            this._focusedByUnit.delete(item.unitId);
+            if (renderId !== item.unitId) {
+                this._focusedRenderChanged$.next(item.unitId);
+            }
+        }
 
         // `mainComponent` is one of the `components` so it does not to be disposed again
         components?.forEach((component) => component.dispose());
@@ -350,15 +408,33 @@ export class RenderManagerService extends Disposable implements IRenderManagerSe
             engine.dispose();
         }
 
-        this._renderDisposed$.next(item.unitId);
+        this._renderDisposed$.next(renderId);
     }
+}
+
+function hasRenderDependency(dependencies: Dependency[], dep: Dependency): boolean {
+    const identifier = getRenderDependencyIdentifier(dep);
+    const key = getRenderDependencyIdentifierKey(identifier);
+    return dependencies.some((registered) => getRenderDependencyIdentifierKey(getRenderDependencyIdentifier(registered)) === key);
+}
+
+function getRenderDependencyIdentifier(dep: Dependency): DependencyIdentifier<unknown> {
+    return (Array.isArray(dep) ? dep[0] : dep) as DependencyIdentifier<unknown>;
+}
+
+function getRenderDependencyIdentifierKey(identifier: DependencyIdentifier<unknown>): DependencyIdentifier<unknown> | string {
+    const decoratorName = (identifier as unknown as { decoratorName?: unknown }).decoratorName;
+    if (typeof decoratorName === 'string' && decoratorName) {
+        return `identifier:${decoratorName}`;
+    }
+
+    return identifier;
 }
 
 export const IRenderManagerService = createIdentifier<IRenderManagerService>('engine-render.render-manager.service');
 
 export function isDisposable(thing: unknown): thing is IDisposable {
-    // eslint-disable-next-line ts/no-explicit-any
-    return !!thing && typeof (thing as any).dispose === 'function';
+    return !!thing && typeof (thing as Partial<IDisposable>).dispose === 'function';
 }
 
 export function getCurrentTypeOfRenderer(
@@ -372,6 +448,11 @@ export function getCurrentTypeOfRenderer(
     }
 
     return renderManageService.getRenderUnitById(currentUnit.getUnitId());
+}
+
+/** Resolves the renderer that last received input, or the primary renderer. */
+export function getFocusedRenderForUnit(renderManager: IRenderManagerService, unitId: string): Nullable<IRender> {
+    return renderManager.getFocusedRenderByUnitId?.(unitId) ?? renderManager.getRenderUnitById(unitId);
 }
 
 export function withCurrentTypeOfRenderer<T>(

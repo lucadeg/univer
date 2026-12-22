@@ -14,12 +14,11 @@
  * limitations under the License.
  */
 
+import type { IScrollState } from '../../../../services/sheet-bar/type';
 import { Animate } from './animate';
+import { calculateSheetTabDragSort, reorderItems } from './sheet-tab-drag-sort';
+import { keepLastTextIndex, keepTextSelected, startSheetTabNameEditor } from './sheet-tab-name-editor';
 
-export interface IScrollState {
-    leftEnd: boolean;
-    rightEnd: boolean;
-}
 export interface ISlideTabBarConfig {
     slideTabBarSelector: string;
     slideTabBarItemSelector: string;
@@ -30,11 +29,11 @@ export interface ISlideTabBarConfig {
     onChangeName: (id: string, name: string) => void;
     onChangeTab: (event: MouseEvent, id: string) => void;
     onScroll: (state: IScrollState) => void;
-    onNameCheckAlert: (text: string) => boolean;
+    onNameCheckAlert: (text: string, id?: string) => boolean;
     onNameChangeCheck: () => boolean;
 }
 
-export interface SlideTabItemAnimate {
+export interface ISlideTabItemAnimate {
     translateX: (x: number) => void;
     cancel: () => void;
 }
@@ -116,110 +115,48 @@ export class SlideTabItem {
         return this.getTranslateXDirection();
     }
 
-    // eslint-disable-next-line max-lines-per-function
     setEditor(callback?: (event: FocusEvent) => void): void {
-        if (!this._slideTabBar.getConfig().onNameChangeCheck()) {
+        if (this._editMode) {
             return;
         }
-        let compositionFlag = true;
-        if (this._editMode === false) {
-            const input = this._slideTabItem.querySelector('span');
 
-            const pasteAction = (e: ClipboardEvent) => {
-                e.preventDefault();
-                const text = e.clipboardData?.getData('text/plain');
-                if (text) {
-                    const savedText = text.replace(/\s/g, '');
-                    document.execCommand('insertText', false, savedText);
-                }
-            };
-
-            const blurAction = (focusEvent: FocusEvent) => {
-                if (this.nameCheck()) return;
-
-                this._editMode = false;
-
-                if (input) {
-                    input.removeAttribute('contentEditable');
-                    input.removeEventListener('focusout', blurAction);
-                    input.removeEventListener('compositionstart', compositionstartAction);
-                    input.removeEventListener('compositionend', compositionendAction);
-                    input.removeEventListener('input', inputAction);
-                    input.removeEventListener('keydown', keydownAction);
-                    input.removeEventListener('paste', pasteAction);
-                }
-
-                // Event must be removed before updateItems
+        startSheetTabNameEditor({
+            slideTabItem: this._slideTabItem,
+            canStart: () => this._slideTabBar.getConfig().onNameChangeCheck(),
+            checkName: (name) => this._slideTabBar.getConfig().onNameCheckAlert(name, this.getId()),
+            setEditMode: (editing) => {
+                this._editMode = editing;
+            },
+            beforeCommit: () => {
                 this._slideTabBar.removeListener();
                 this._slideTabBar.updateItems();
-                if (this._slideTabBar.getConfig().onChangeName) {
-                    const text = input?.innerText || '';
-                    const id = this.getId();
-                    this._slideTabBar.getConfig().onChangeName(id, text);
-                }
-
-                if (callback) {
-                    callback(focusEvent);
-                }
-            };
-
-            const keydownAction = (e: KeyboardEvent) => {
-                if (!input) return;
-                e.stopPropagation();
-
-                if (e.key === 'Enter') {
-                    input.blur();
-                    e.preventDefault();
-                }
-            };
-
-            const compositionstartAction = () => {
-                compositionFlag = false;
-            };
-
-            const compositionendAction = () => {
-                compositionFlag = true;
-            };
-
-            const inputAction = (e: Event) => {
-                if (!input) return;
-                const maxLength = 31;
-
-                setTimeout(() => {
-                    if (compositionFlag) {
-                        const text = input.innerText;
-                        if (text.length > maxLength) {
-                            input.innerText = text.substring(0, maxLength);
-                            SlideTabBar.keepLastIndex(input);
-                        }
+            },
+            onCommit: (name, focusEvent) => {
+                try {
+                    this._slideTabBar.getConfig().onChangeName(this.getId(), name);
+                    if (callback) {
+                        callback(focusEvent);
                     }
-                }, 0);
-            };
-
-            if (input) {
-                input.setAttribute('contentEditable', 'true');
-                input.addEventListener('focusout', blurAction);
-                input.addEventListener('compositionstart', compositionstartAction);
-                input.addEventListener('compositionend', compositionendAction);
-                input.addEventListener('input', inputAction);
-                input.addEventListener('keydown', keydownAction);
-                input.addEventListener('paste', pasteAction);
-                this._editMode = true;
-                SlideTabBar.keepSelectAll(input);
-            }
-        }
+                } finally {
+                    this._slideTabBar.addListener();
+                }
+            },
+            onCancel: () => {
+                this._slideTabBar.addListener();
+            },
+        });
     }
 
     nameCheck() {
         const input = this._slideTabItem.querySelector('span');
         if (!input) return false;
 
-        const text = input.innerText;
-        const checkAlert = this._slideTabBar.getConfig().onNameCheckAlert(text);
+        const text = input.textContent ?? '';
+        const checkAlert = this._slideTabBar.getConfig().onNameCheckAlert(text, this.getId());
         return checkAlert;
     }
 
-    animate(): SlideTabItemAnimate {
+    animate(): ISlideTabItemAnimate {
         return {
             translateX: (x: number) => {
                 if (this._translateX !== x) {
@@ -316,7 +253,7 @@ export class SlideTabItem {
 
     addEventListener<K extends keyof HTMLElementEventMap>(
         type: K,
-        action: (this: HTMLElement, ev: HTMLElementEventMap[K]) => any,
+        action: (this: HTMLElement, ev: HTMLElementEventMap[K]) => void,
         options?: boolean | AddEventListenerOptions
     ) {
         this._slideTabItem.addEventListener(type, action, options);
@@ -324,7 +261,7 @@ export class SlideTabItem {
 
     removeEventListener<K extends keyof HTMLElementEventMap>(
         type: K,
-        action: (this: HTMLElement, ev: HTMLElementEventMap[K]) => any,
+        action: (this: HTMLElement, ev: HTMLElementEventMap[K]) => void,
         options?: boolean | AddEventListenerOptions
     ) {
         this._slideTabItem.removeEventListener(type, action, options);
@@ -365,28 +302,24 @@ export class SlideTabItem {
 export class SlideScrollbar {
     protected _slideTabBar: SlideTabBar;
 
-    protected _scrollX: number;
-
     constructor(slideTabBar: SlideTabBar) {
-        const primeval = slideTabBar.primeval();
-        this._scrollX = primeval.scrollLeft;
         this._slideTabBar = slideTabBar;
     }
 
     scrollX(x: number) {
         const primeval = this._slideTabBar.primeval();
-        primeval.scrollLeft = x;
-        this._scrollX = primeval.scrollLeft;
+        const viewportWidth = primeval.parentElement?.clientWidth ?? primeval.clientWidth;
+        const maxScrollX = Math.max(0, primeval.scrollWidth - viewportWidth);
+        primeval.scrollLeft = Math.min(maxScrollX, Math.max(0, x));
     }
 
     scrollRight() {
         const primeval = this._slideTabBar.primeval();
-        primeval.scrollLeft = primeval.scrollWidth;
-        this._scrollX = primeval.scrollLeft;
+        this.scrollX(primeval.scrollWidth);
     }
 
     getScrollX(): number {
-        return this._scrollX;
+        return this._slideTabBar.primeval().scrollLeft;
     }
 }
 
@@ -413,15 +346,99 @@ export class SlideTabBar {
 
     protected _activeTabItem: SlideTabItem | null = null;
 
-    protected _moveAction: (e: MouseEvent) => void;
+    protected _moveAction = (moveEvent: MouseEvent) => {
+        if (this._activeTabItem) {
+            this._moveActionX = moveEvent.pageX - this._downActionX;
+            if (this._moveActionX <= -this._leftMoveX) {
+                this._moveActionX = -this._leftMoveX;
+            } else if (this._moveActionX >= this._rightMoveX) {
+                this._moveActionX = this._rightMoveX;
+            }
+            this._scrollIncremental = 0;
+            this._scrollLeft(moveEvent);
+            this._scrollRight(moveEvent);
+        }
+    };
 
-    protected _upAction: (e: MouseEvent) => void;
+    protected _upAction = (upEvent: MouseEvent) => {
+        // Clear timer
+        if (this._longPressTimer) {
+            clearTimeout(this._longPressTimer);
+            this._longPressTimer = null;
+        }
+
+        if (!this._activeTabItem) return;
+
+        if (this._activeTabItem.isEditMode()) {
+            const activeSlideItemElement = this._activeTabItem.getSlideTabItem();
+            const pointerId = (upEvent as PointerEvent).pointerId;
+            if (pointerId != null && activeSlideItemElement.hasPointerCapture(pointerId)) {
+                activeSlideItemElement.releasePointerCapture(pointerId);
+            }
+            this._activeTabItem.removeEventListener('pointerup', this._upAction);
+            return;
+        }
+
+        // When blurring after editing the table name, _activeTabItemIndex and _compareIndex may not be equal, causing slideEnd to be triggered
+        const isFromScroll = this._autoScrollTime !== null;
+
+        this._closeAutoScroll();
+        this._activeTabItem.disableFixed();
+        this.updateItems();
+
+        // Restore the mouse cursor
+        const activeSlideItemElement = this._activeTabItem?.getSlideTabItem();
+        if (!activeSlideItemElement) return;
+
+        activeSlideItemElement.style.cursor = '';
+        activeSlideItemElement.releasePointerCapture((upEvent as PointerEvent).pointerId);
+
+        this._activeTabItem?.removeEventListener('pointermove', this._moveAction);
+        this._activeTabItem?.removeEventListener('pointerup', this._upAction);
+        if (
+            this._config.onSlideEnd &&
+            this._activeTabItemIndex !== this._compareIndex &&
+            isFromScroll
+        ) {
+            this.removeListener();
+            this._config.onSlideEnd(upEvent, this._compareIndex || 0);
+        }
+
+        this._scrollIncremental = 0;
+        this._downActionX = 0;
+        this._moveActionX = 0;
+        this._dragStartScrollX = this._slideScrollbar.getScrollX();
+        this._compareIndex = 0;
+    };
 
     protected _downAction: (e: MouseEvent) => void;
 
-    protected _wheelAction: (e: WheelEvent) => void;
+    protected _wheelAction = (wheelEvent: WheelEvent) => {
+        const viewportWidth = this._slideTabBar.parentElement?.clientWidth ?? this._slideTabBar.clientWidth;
+        if (this._slideTabBar.scrollWidth <= viewportWidth) {
+            return;
+        }
+
+        const dominantDelta = Math.abs(wheelEvent.deltaX) > Math.abs(wheelEvent.deltaY)
+            ? wheelEvent.deltaX
+            : wheelEvent.deltaY;
+        if (dominantDelta === 0) {
+            return;
+        }
+
+        const deltaModeMultiplier = wheelEvent.deltaMode === WheelEvent.DOM_DELTA_LINE
+            ? 16
+            : wheelEvent.deltaMode === WheelEvent.DOM_DELTA_PAGE
+                ? viewportWidth
+                : 1;
+
+        wheelEvent.preventDefault();
+        this.setScroll(dominantDelta * deltaModeMultiplier);
+    };
 
     protected _scrollIncremental: number = 0;
+
+    protected _dragStartScrollX: number = 0;
 
     protected _compareDirection: number = 0;
 
@@ -451,7 +468,6 @@ export class SlideTabBar {
      */
     protected _rightMoveX: number = 0;
 
-    // eslint-disable-next-line max-lines-per-function
     constructor(config: Partial<ISlideTabBarConfig>) {
         if (config.slideTabBarContainer == null) {
             throw new Error('not found slide-tab-bar root element');
@@ -468,11 +484,16 @@ export class SlideTabBar {
 
         this._initConfig();
 
+        this._downAction = this._createDownAction();
+
+        this.addListener();
+    }
+
+    private _createDownAction(): (event: MouseEvent) => void {
         let lastPageX = 0;
         let lastPageY = 0;
         let lastTime = 0;
-        // eslint-disable-next-line max-lines-per-function
-        this._downAction = (downEvent: MouseEvent) => {
+        return (downEvent: MouseEvent) => {
             // Waiting for the rename of the previous TAB
             if (this._activeTabItem?.isEditMode()) {
                 return;
@@ -485,7 +506,7 @@ export class SlideTabBar {
             }
 
             const slideItemId = (downEvent.target as HTMLElement)
-                ?.closest(`${config.slideTabBarItemSelector}`)
+                ?.closest(this._config.slideTabBarItemSelector)
                 ?.getAttribute('data-id');
             const slideItemIndex = this._slideTabItems.findIndex((item) => item.getId() === slideItemId);
 
@@ -495,7 +516,6 @@ export class SlideTabBar {
             if (this._activeTabItemIndex !== slideItemIndex) {
                 this._activeTabItem?.removeEventListener('pointermove', this._moveAction);
                 this._activeTabItem?.removeEventListener('pointerup', this._upAction);
-                this.removeListener();
                 this._config.onChangeTab(downEvent, slideItemId);
                 return;
             }
@@ -504,6 +524,7 @@ export class SlideTabBar {
             this._downActionX = downEvent.pageX;
             this._moveActionX = 0;
             this._scrollIncremental = 0;
+            this._dragStartScrollX = this._slideScrollbar.getScrollX();
             this._activeTabItem = this._slideTabItems[slideItemIndex];
             if (!this._activeTabItem) {
                 console.error('Not found active slide-tab-item in sheet bar');
@@ -542,79 +563,22 @@ export class SlideTabBar {
             lastPageY = pageY;
             lastTime = current;
 
-            // Set a timer to delay dragging for 300 milliseconds
-            this._longPressTimer = setTimeout(() => {
-                if (!activeSlideItemElement || this._activeTabItem?.isEditMode()) return;
-
-                this._activeTabItem?.enableFixed();
-                this._startAutoScroll();
-                // Set the mouse cursor to drag
-                activeSlideItemElement.setPointerCapture((downEvent as PointerEvent).pointerId);
-                activeSlideItemElement.style.cursor = 'move';
-                this._activeTabItem?.addEventListener('pointermove', this._moveAction);
-            }, SlideTabBar.LongPressDelay);
+            this._startLongPress(downEvent, activeSlideItemElement);
         };
+    }
 
-        this._upAction = (upEvent: MouseEvent) => {
-            if (this._activeTabItem?.isEditMode()) {
-                return;
-            }
+    private _startLongPress(downEvent: MouseEvent, activeSlideItemElement: HTMLElement): void {
+        // Set a timer to delay dragging for 300 milliseconds
+        this._longPressTimer = setTimeout(() => {
+            if (!activeSlideItemElement || this._activeTabItem?.isEditMode()) return;
 
-            // Clear timer
-            if (this._longPressTimer) {
-                clearTimeout(this._longPressTimer);
-                this._longPressTimer = null;
-            }
-
-            if (!this._activeTabItem) return;
-
-            // When blurring after editing the table name, _activeTabItemIndex and _compareIndex may not be equal, causing slideEnd to be triggered
-            const isFromScroll = this._autoScrollTime !== null;
-
-            this._closeAutoScroll();
-            this._activeTabItem.disableFixed();
-            // this._sortedItems();
-            this.updateItems();
-
-            // Restore the mouse cursor
-            const activeSlideItemElement = this._activeTabItem?.getSlideTabItem();
-            if (!activeSlideItemElement) return;
-
-            activeSlideItemElement.style.cursor = '';
-            activeSlideItemElement.releasePointerCapture((upEvent as PointerEvent).pointerId);
-
-            this._activeTabItem?.removeEventListener('pointermove', this._moveAction);
-            this._activeTabItem?.removeEventListener('pointerup', this._upAction);
-            if (this._config.onSlideEnd && this._activeTabItemIndex !== this._compareIndex && isFromScroll) {
-                this.removeListener();
-                this._config.onSlideEnd(upEvent, this._compareIndex || 0);
-            }
-
-            this._scrollIncremental = 0;
-            this._downActionX = 0;
-            this._moveActionX = 0;
-            this._compareIndex = 0;
-        };
-
-        this._moveAction = (moveEvent) => {
-            if (this._activeTabItem) {
-                this._moveActionX = moveEvent.pageX - this._downActionX;
-                if (this._moveActionX <= -this._leftMoveX) {
-                    this._moveActionX = -this._leftMoveX;
-                } else if (this._moveActionX >= this._rightMoveX) {
-                    this._moveActionX = this._rightMoveX;
-                }
-                this._scrollIncremental = 0;
-                this._scrollLeft(moveEvent);
-                this._scrollRight(moveEvent);
-            }
-        };
-
-        this._wheelAction = (wheelEvent: WheelEvent) => {
-            this.setScroll(wheelEvent.deltaY);
-        };
-
-        this.addListener();
+            this._activeTabItem?.enableFixed();
+            this._startAutoScroll();
+            // Set the mouse cursor to drag
+            activeSlideItemElement.setPointerCapture((downEvent as PointerEvent).pointerId);
+            activeSlideItemElement.style.cursor = 'move';
+            this._activeTabItem?.addEventListener('pointermove', this._moveAction);
+        }, SlideTabBar.LongPressDelay);
     }
 
     static checkedSkipSlide(event: MouseEvent): boolean {
@@ -629,26 +593,11 @@ export class SlideTabBar {
     }
 
     static keepLastIndex(inputHtml: HTMLElement) {
-        setTimeout(() => {
-            const range = window.getSelection();
-            if (range) {
-                range.selectAllChildren(inputHtml);
-                range.collapseToEnd();
-            }
-        });
+        keepLastTextIndex(inputHtml);
     }
 
     static keepSelectAll(inputHtml: HTMLElement) {
-        setTimeout(() => {
-            const selection = window.getSelection();
-            if (!selection) return;
-
-            const range = document.createRange();
-            range.selectNodeContents(inputHtml);
-
-            selection.removeAllRanges();
-            selection.addRange(range);
-        });
+        keepTextSelected(inputHtml);
     }
 
     /**
@@ -656,9 +605,9 @@ export class SlideTabBar {
      * @param currentIndex
      */
     update(currentIndex: number) {
+        this.removeListener();
         this._config.currentIndex = currentIndex;
         this._initConfig();
-        this.removeListener();
         this.addListener();
         this.scrollToItem(currentIndex);
     }
@@ -696,17 +645,18 @@ export class SlideTabBar {
     }
 
     isLeftEnd(): boolean {
-        return this._slideTabBar.scrollLeft === 0;
+        return this._slideTabBar.scrollLeft <= 1;
     }
 
     isRightEnd(): boolean {
         const parent = this._slideTabBar.parentElement;
         if (!parent) return false;
-        return this._slideTabBar.scrollWidth - parent.clientWidth === this._slideTabBar.scrollLeft;
+        const maxScrollX = Math.max(0, this._slideTabBar.scrollWidth - parent.clientWidth);
+        return maxScrollX - this._slideTabBar.scrollLeft <= 1;
     }
 
     addListener() {
-        this._slideTabBar.addEventListener('wheel', this._wheelAction);
+        this._slideTabBar.addEventListener('wheel', this._wheelAction, { passive: false });
         this._slideTabItems.forEach((item) => {
             item.addEventListener('pointerdown', this._downAction);
         });
@@ -721,13 +671,6 @@ export class SlideTabBar {
 
     setScroll(x: number) {
         this._slideScrollbar.scrollX(this._slideScrollbar.getScrollX() + x);
-        if (x > 0) {
-            const left = this.calculateLeftScrollX();
-            this._slideScrollbar.scrollX(this._slideScrollbar.getScrollX() + left);
-        } else if (x < 0) {
-            const right = this.calculateRightScrollX();
-            this._slideScrollbar.scrollX(this._slideScrollbar.getScrollX() + right);
-        }
 
         this._config.onScroll({
             leftEnd: this.isLeftEnd(),
@@ -751,14 +694,14 @@ export class SlideTabBar {
     }
 
     scrollToItem(index?: number): void {
-        index = index ?? this._config.currentIndex;
+        const targetIndex = index ?? this._config.currentIndex;
         // Check index validity
-        if (index < 0 || index >= this._slideTabItems.length) {
+        if (targetIndex < 0 || targetIndex >= this._slideTabItems.length) {
             console.error('Index out of bounds');
             return;
         }
 
-        const right = this.calculateTabItemScrollX(index);
+        const right = this.calculateTabItemScrollX(targetIndex);
         this._slideScrollbar.scrollX(this._slideScrollbar.getScrollX() + right);
 
         // Trigger a scroll event
@@ -869,6 +812,7 @@ export class SlideTabBar {
 
         this._downActionX = 0;
         this._moveActionX = 0;
+        this._dragStartScrollX = this._slideScrollbar.getScrollX();
         this._compareDirection = 0;
         this._compareIndex = 0;
         this._slideTabItems = [];
@@ -896,24 +840,8 @@ export class SlideTabBar {
 
     protected _autoScrollFrame(): void {
         if (this._activeTabItem) {
-            this._compareDirection = this._activeTabItem.translateX(this._moveActionX);
-            switch (this._compareDirection) {
-                case 1: {
-                    this._slideScrollbar.scrollX(this._slideScrollbar.getScrollX() + this._scrollIncremental);
-                    this._compareRight();
-                    break;
-                }
-                case 0: {
-                    this._slideScrollbar.scrollX(this._slideScrollbar.getScrollX() + this._scrollIncremental);
-                    this._compareIndex = this._activeTabItemIndex;
-                    break;
-                }
-                case -1: {
-                    this._slideScrollbar.scrollX(this._slideScrollbar.getScrollX() + this._scrollIncremental);
-                    this._compareLeft();
-                    break;
-                }
-            }
+            this._slideScrollbar.scrollX(this._slideScrollbar.getScrollX() + this._scrollIncremental);
+            this._updateDragSortState();
         }
         this._autoScrollTime = requestAnimationFrame(() => {
             this._autoScrollFrame();
@@ -951,9 +879,7 @@ export class SlideTabBar {
 
     protected _sortedItems(): void {
         if (this._activeTabItem != null && this._activeTabItemIndex != null && this._compareIndex != null) {
-            // data array list sort
-            this._slideTabItems.splice(this._activeTabItemIndex, 1);
-            this._slideTabItems.splice(this._compareIndex, 0, this._activeTabItem);
+            this._slideTabItems = reorderItems(this._slideTabItems, this._activeTabItemIndex, this._compareIndex);
 
             // dom list sort
             if (this._config.slideTabBarItemAutoSort) {
@@ -969,76 +895,43 @@ export class SlideTabBar {
     }
 
     protected _compareLeft(): void {
-        if (this._activeTabItem && this._activeTabItemIndex) {
-            const splice = this._slideTabItems.findIndex((item) => item.equals(this._activeTabItem));
-            const length = this._slideTabItems.length;
-            const collect = [];
-
-            // collect compare item
-            for (let i = 0; i < splice; i++) {
-                if (i >= splice) {
-                    break;
-                }
-                collect.push(this._slideTabItems[i]);
-            }
-
-            // reset right
-            for (let i = splice + 1; i < length; i++) {
-                this._slideTabItems[i].animate().translateX(0);
-            }
-
-            // diff item midline
-            let notFound = true;
-            for (let i = collect.length - 1; i >= 0; i--) {
-                const item = collect[i];
-                // Left side border reaches the midline
-                if (SlideTabItem.leftLine(this._activeTabItem) < item.getMidLine()) {
-                    item.animate().translateX(this._activeTabItem.getWidth());
-                    this._compareIndex = i;
-                    notFound = false;
-                } else {
-                    item.animate().translateX(0);
-                    if (notFound) {
-                        this._compareIndex = this._activeTabItemIndex;
-                    }
-                }
-            }
-        }
+        this._updateDragSortState();
     }
 
     protected _compareRight(): void {
-        if (this._activeTabItem) {
-            const splice = this._slideTabItems.findIndex((item) => item.equals(this._activeTabItem));
-            const length = this._slideTabItems.length;
-            const collect = [];
+        this._updateDragSortState();
+    }
 
-            // collect compare item
-            for (let i = splice + 1; i < length; i++) {
-                collect.push(this._slideTabItems[i]);
-            }
-
-            // reset left
-            for (let i = 0; i < splice; i++) {
-                this._slideTabItems[i].animate().translateX(0);
-            }
-
-            // diff item midline
-            let notFound = true;
-            for (let i = 0; i < collect.length; i++) {
-                const item = collect[i];
-                // Right side border reaches the midline
-                if (SlideTabItem.rightLine(this._activeTabItem) > item.getMidLine()) {
-                    item.animate().translateX(-this._activeTabItem.getWidth());
-                    this._compareIndex = splice + i + 1;
-                    notFound = false;
-                } else {
-                    item.animate().translateX(0);
-                    if (notFound) {
-                        this._compareIndex = this._activeTabItemIndex;
-                    }
-                }
-            }
+    protected _updateDragSortState(): void {
+        if (!this._activeTabItem) {
+            return;
         }
+
+        const dragSortOffsetX = this._moveActionX + this._slideScrollbar.getScrollX() - this._dragStartScrollX;
+        const dragSortResult = calculateSheetTabDragSort(
+            this._slideTabItems.map((item) => ({
+                id: item.getId(),
+                left: item.getMidLine() - item.getWidth() / 2,
+                width: item.getWidth(),
+            })),
+            this._activeTabItemIndex,
+            dragSortOffsetX
+        );
+
+        this._compareIndex = dragSortResult.targetIndex;
+        dragSortResult.itemOffsets.forEach((offset, index) => {
+            const item = this._slideTabItems[index];
+            if (!item) {
+                return;
+            }
+
+            if (item.equals(this._activeTabItem)) {
+                this._compareDirection = item.translateX(this._moveActionX);
+                return;
+            }
+
+            item.animate().translateX(offset);
+        });
     }
 
     protected _initConfig(): void {

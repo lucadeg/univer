@@ -14,17 +14,18 @@
  * limitations under the License.
  */
 
-import type { IDrawingGroupNestedParam, IMutationInfo, Nullable } from '@univerjs/core';
+import type { IDisposable, IDrawingGroupNestedParam, IMutationInfo, Nullable } from '@univerjs/core';
 import type { IDrawingJsonUndo1 } from '@univerjs/drawing';
 import type { ISheetDrawing } from '@univerjs/sheets-drawing';
 import type { IPasteHookValueType, ISheetDiscreteRangeLocation } from '@univerjs/sheets-ui';
-import { Disposable, DrawingTypeEnum, Inject } from '@univerjs/core';
+import { Disposable, DrawingTypeEnum, Inject, toDisposable } from '@univerjs/core';
 import { IDrawingManagerService } from '@univerjs/drawing';
 import { IRenderManagerService } from '@univerjs/engine-render';
-import { attachRangeWithCoord, discreteRangeToRange, SheetSkeletonService } from '@univerjs/sheets';
-import { DrawingApplyType, ISheetDrawingService, SetDrawingApplyMutation, transformToAxisAlignPosition, transformToDrawingPosition } from '@univerjs/sheets-drawing';
-import { ISheetClipboardService, PREDEFINED_HOOK_NAME_PASTE } from '@univerjs/sheets-ui';
+import { attachRangeWithCoord, discreteRangeToRange, SheetPermissionCheckController, SheetSkeletonService } from '@univerjs/sheets';
+import { DrawingApplyType, ISheetDrawingService, SetDrawingApplyMutation, transformToAxisAlignPosition } from '@univerjs/sheets-drawing';
+import { COPY_TYPE, ISheetClipboardService, PREDEFINED_HOOK_NAME_PASTE } from '@univerjs/sheets-ui';
 import { cloneGroupParams } from '../commands/commands/utils';
+import { assertDrawingPastePermission } from '../services/drawing-permission';
 
 export interface IGroupFeaturePasteHookParams {
     /** Unit ID of the copy source */
@@ -41,7 +42,15 @@ export interface IGroupFeaturePasteHookParams {
     cloned: IDrawingGroupNestedParam;
 }
 
-export type GroupFeaturePasteHook = (params: IGroupFeaturePasteHookParams) => { redos: IMutationInfo[]; undos: IMutationInfo[] };
+export type GroupFeaturePasteHook = (params: IGroupFeaturePasteHookParams) => {
+    redos: IMutationInfo[];
+    undos: IMutationInfo[];
+    cancel?: boolean;
+};
+
+export interface IGroupFeaturePasteHookOptions {
+    beforeDrawing?: boolean;
+}
 
 const specialPastes: IPasteHookValueType[] = [
     PREDEFINED_HOOK_NAME_PASTE.SPECIAL_PASTE_COL_WIDTH,
@@ -51,7 +60,10 @@ const specialPastes: IPasteHookValueType[] = [
 ];
 
 export class SheetsDrawingGroupCopyPasteController extends Disposable {
-    private readonly _featurePasteHooks: GroupFeaturePasteHook[] = [];
+    private readonly _featurePasteHooks: Array<{
+        hook: GroupFeaturePasteHook;
+        beforeDrawing: boolean;
+    }> = [];
 
     private _copyInfo: Nullable<{
         unitId: string;
@@ -64,6 +76,7 @@ export class SheetsDrawingGroupCopyPasteController extends Disposable {
         @IRenderManagerService private readonly _renderManagerService: IRenderManagerService,
         @Inject(SheetSkeletonService) private readonly _sheetSkeletonService: SheetSkeletonService,
         @ISheetDrawingService private readonly _sheetDrawingService: ISheetDrawingService,
+        @Inject(SheetPermissionCheckController) private readonly _permissions: SheetPermissionCheckController,
         @IDrawingManagerService private readonly _drawingManagerService: IDrawingManagerService
     ) {
         super();
@@ -78,59 +91,73 @@ export class SheetsDrawingGroupCopyPasteController extends Disposable {
         this._sheetClipboardService.addClipboardHook({
             id: 'SHEET_DRAWING_GROUP',
 
-            onBeforeCopy: (_unitId, _subUnitId) => {
+            onBeforeCopyFocusedObject: (_unitId, _subUnitId) => {
                 this._copyInfo = null;
 
                 const focusDrawings = this._focusedDrawings;
-                if (focusDrawings.length === 0) return;
+                if (focusDrawings.length === 0) return false;
 
                 // Only handle the first focused group drawing.
                 const groupDrawing = focusDrawings.find((d) => d.drawingType === DrawingTypeEnum.DRAWING_GROUP);
-                if (!groupDrawing) return;
+                if (!groupDrawing) return false;
 
                 const groupNestedParam = this._drawingManagerService.getDrawingsByGroupNested({
                     unitId: groupDrawing.unitId,
                     subUnitId: groupDrawing.subUnitId,
                     drawingId: groupDrawing.drawingId,
                 });
-                if (!groupNestedParam) return;
+                if (!groupNestedParam) return false;
 
                 this._copyInfo = {
                     unitId: groupDrawing.unitId,
                     subUnitId: groupDrawing.subUnitId,
                     groupNestedParam,
                 };
+                return true;
             },
 
-            onPasteCells: (_pasteFrom, pasteTo, _data, payload) => {
-                if (!this._copyInfo) return { redos: [], undos: [] };
+            onPasteCells: (pasteFrom, pasteTo, _data, payload) => {
+                if (!payload.copyId || !pasteFrom || !this._copyInfo) return { redos: [], undos: [] };
 
                 const { pasteType } = payload;
                 if (specialPastes.includes(pasteType)) return { redos: [], undos: [] };
 
-                return this._generateGroupPasteMutations(pasteTo);
-            },
-
-            onPasteUnrecognized: (pasteTo) => {
-                if (!this._copyInfo) return { redos: [], undos: [] };
+                assertDrawingPastePermission(this._permissions, this._copyInfo, pasteTo, payload.copyType === COPY_TYPE.CUT);
                 return this._generateGroupPasteMutations(pasteTo);
             },
         });
     }
 
-    public registerFeaturePasteHook(hook: GroupFeaturePasteHook): void {
-        this._featurePasteHooks.push(hook);
+    public registerFeaturePasteHook(hook: GroupFeaturePasteHook): void;
+    public registerFeaturePasteHook(hook: GroupFeaturePasteHook, options: IGroupFeaturePasteHookOptions): IDisposable;
+    public registerFeaturePasteHook(hook: GroupFeaturePasteHook, options?: IGroupFeaturePasteHookOptions): IDisposable {
+        const entry = { hook, beforeDrawing: options?.beforeDrawing === true };
+        this._featurePasteHooks.push(entry);
+        return toDisposable(() => {
+            const index = this._featurePasteHooks.indexOf(entry);
+            if (index >= 0) {
+                this._featurePasteHooks.splice(index, 1);
+            }
+        });
     }
 
-    private _getGroupFeaturePasteMutations(params: IGroupFeaturePasteHookParams): { redos: IMutationInfo[]; undos: IMutationInfo[] } {
+    private _getGroupFeaturePasteMutations(
+        params: IGroupFeaturePasteHookParams,
+        beforeDrawing: boolean
+    ): { redos: IMutationInfo[]; undos: IMutationInfo[]; cancel: boolean } {
         const redos: IMutationInfo[] = [];
         const undos: IMutationInfo[] = [];
-        for (const hook of this._featurePasteHooks) {
-            const result = hook(params);
+        let cancel = false;
+        for (const entry of this._featurePasteHooks) {
+            if (entry.beforeDrawing !== beforeDrawing) {
+                continue;
+            }
+            const result = entry.hook(params);
             redos.push(...result.redos);
             undos.push(...result.undos);
+            cancel = cancel || result.cancel === true;
         }
-        return { redos, undos };
+        return { redos, undos, cancel };
     }
 
     private _generateGroupPasteMutations(pasteTo: ISheetDiscreteRangeLocation): { redos: IMutationInfo[]; undos: IMutationInfo[] } {
@@ -143,16 +170,23 @@ export class SheetsDrawingGroupCopyPasteController extends Disposable {
         if (!pasteToSkeleton) {
             return { redos: [], undos: [] };
         }
-
         const { groupNestedParam } = this._copyInfo;
-        // Root group is the last element of the post-order groups array.
         const origRootGroup = groupNestedParam.groups[groupNestedParam.groups.length - 1] as ISheetDrawing;
-
-        // Clone all drawing IDs.
         const { cloned, idMap } = cloneGroupParams(groupNestedParam);
         const newRootGroupId = cloned.groups[cloned.groups.length - 1].drawingId;
+        const featureParams = {
+            fromUnitId: this._copyInfo.unitId,
+            fromSubUnitId: this._copyInfo.subUnitId,
+            toUnitId: unitId,
+            toSubUnitId: subUnitId,
+            idMap,
+            cloned,
+        };
+        const beforeDrawingMutations = this._getGroupFeaturePasteMutations(featureParams, true);
+        if (beforeDrawingMutations.cancel) {
+            return { redos: [], undos: [] };
+        }
 
-        // Resolve the paste destination rectangle.
         const pasteRange = discreteRangeToRange(range);
         const pasteRect = attachRangeWithCoord(pasteToSkeleton, {
             startRow: pasteRange.startRow,
@@ -177,8 +211,7 @@ export class SheetsDrawingGroupCopyPasteController extends Disposable {
                     unitId,
                     subUnitId,
                     transform: newTransform,
-                    sheetTransform: transformToDrawingPosition(newTransform, pasteToSkeleton) ?? origRootGroup.sheetTransform,
-                    axisAlignSheetTransform: transformToAxisAlignPosition(newTransform, pasteToSkeleton) ?? origRootGroup.sheetTransform,
+                    axisAlignSheetTransform: transformToAxisAlignPosition(newTransform, pasteToSkeleton) ?? origRootGroup.axisAlignSheetTransform,
                 } as ISheetDrawing;
             }),
         ];
@@ -187,27 +220,22 @@ export class SheetsDrawingGroupCopyPasteController extends Disposable {
         // for each shape's groupId, which automatically reconstructs the full group hierarchy in
         // the scene from the data that was just written by applyJson1.
         const { undo: removeOp, redo: insertOp, objects } = this._sheetDrawingService.getBatchAddOp(allDrawings) as IDrawingJsonUndo1;
+        const afterDrawingMutations = this._getGroupFeaturePasteMutations(featureParams, false);
+        if (afterDrawingMutations.cancel) {
+            return { redos: [], undos: [] };
+        }
 
-        const redos: IMutationInfo[] = [{
+        const drawingRedo: IMutationInfo = {
             id: SetDrawingApplyMutation.id,
             params: { op: insertOp, unitId, subUnitId, objects, type: DrawingApplyType.INSERT },
-        }];
+        };
 
-        const undos: IMutationInfo[] = [{
+        const drawingUndo: IMutationInfo = {
             id: SetDrawingApplyMutation.id,
             params: { op: removeOp, unitId, subUnitId, objects, type: DrawingApplyType.REMOVE },
-        }];
-
-        const featureMutations = this._getGroupFeaturePasteMutations({
-            fromUnitId: this._copyInfo.unitId,
-            fromSubUnitId: this._copyInfo.subUnitId,
-            toUnitId: unitId,
-            toSubUnitId: subUnitId,
-            idMap,
-            cloned,
-        });
-        redos.push(...featureMutations.redos);
-        undos.push(...featureMutations.undos);
+        };
+        const redos = [...beforeDrawingMutations.redos, drawingRedo, ...afterDrawingMutations.redos];
+        const undos = [drawingUndo, ...beforeDrawingMutations.undos, ...afterDrawingMutations.undos];
 
         return { redos, undos };
     }

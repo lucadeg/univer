@@ -14,22 +14,21 @@
  * limitations under the License.
  */
 
-export { type IInsertFunction, type IInsertFunctionCommandParams, InsertFunctionCommand } from './commands/commands/insert-function.command';
-export { QuickSumCommand } from './commands/commands/quick-sum.command';
+export { InsertFunctionCommand } from './commands/commands/insert-function.command';
+export type { IInsertFunction, IInsertFunctionCommandParams } from './commands/commands/insert-function.command';
 export { CalculationMode, PLUGIN_CONFIG_KEY_BASE } from './config/config';
 export type { IUniverSheetsFormulaBaseConfig, IUniverSheetsFormulaRemoteConfig } from './config/config';
 export { FormulaAutoFillController } from './controllers/formula-auto-fill.controller';
+export { FormulaReorderController } from './controllers/formula-reorder.controller';
 export { ImageFormulaCellInterceptorController } from './controllers/image-formula-cell-interceptor.controller';
 export { TriggerCalculationController } from './controllers/trigger-calculation.controller';
+export { collectUnitQualifierFormulaPatches, UnitQualifierRenameController } from './controllers/unit-qualifier-rename.controller';
 export { UpdateDefinedNameController } from './controllers/update-defined-name.controller';
 export { UpdateFormulaController } from './controllers/update-formula.controller';
-export { UniverRemoteSheetsFormulaPlugin, UniverSheetsFormulaPlugin } from './plugin';
-export { DescriptionService, IDescriptionService } from './services/description.service';
-export type { ISearchItem, ISearchItemWithType } from './services/description.service';
+export { UniverSheetsFormulaPlugin } from './plugin';
 export { FormulaRefRangeService } from './services/formula-ref-range.service';
-export type { IRegisterAsyncFunction, IRegisterFunction, ISingleFunctionRegisterParams } from './services/register-function.service';
-export type { IRegisterFunctionParams, IUnregisterFunctionParams } from './services/register-function.service';
-export { RegisterFunctionService } from './services/register-function.service';
-export { IRegisterFunctionService } from './services/register-function.service';
-export { IRemoteRegisterFunctionService, RemoteRegisterFunctionService } from './services/remote/remote-register-function.service';
+export {
+    IRemoteRegisterFunctionService,
+    RemoteRegisterFunctionService,
+} from './services/remote/remote-register-function.service';
 export { calculateFormula } from './util/calculate';
